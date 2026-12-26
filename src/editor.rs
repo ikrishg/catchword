@@ -1524,8 +1524,11 @@ define_class!(
                     how = hidden(&st, ch, &mut run);
                 }
                 if how != 0 {
+                    // The last character of the file keeps a glyph, without a
+                    // width. Many Indic and Thai vowels are two glyphs, and the
+                    // Mac then reads past an end that has none, for ever.
                     new.get_or_insert_with(|| old.to_vec())[k] =
-                        if how == NOTHING { NSGlyphProperty::Null } else { NSGlyphProperty::ControlCharacter };
+                        if how == NOTHING && ch + 1 < len { NSGlyphProperty::Null } else { NSGlyphProperty::ControlCharacter };
                 }
             }
             let Some(mut new) = new else { return 0 };
@@ -1552,7 +1555,7 @@ define_class!(
             let how = if ci < st.length() { hidden(&st, ci, &mut NSRange::new(0, 0)) } else { 0 };
             match how {
                 PIPE | BREAK if self.ivars().has_rtl(ci) => NSControlCharacterAction::ParagraphBreak,
-                h if h > NOTHING => NSControlCharacterAction::Whitespace,
+                1.. => NSControlCharacterAction::Whitespace,
                 // Where letters run both ways and marks are hidden, the Mac can
                 // look for the next tab stop for ever. In a sentence a tab is
                 // only a space.
@@ -1575,6 +1578,7 @@ define_class!(
                     q.lines[i].objects.iter().find(|o| o.range.start == rel).map_or(1.0, |o| core.drawn(&q.lines[i], o, core.room(i, &q.lines[i], rel)).size.width)
                 }
                 0 => core.size.get() * 0.3,
+                NOTHING => 0.0,
                 _ => core.size.get() * 0.2,
             };
             NSRect::new(p, NSSize::new(w, 1.0))

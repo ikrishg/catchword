@@ -14,6 +14,27 @@ thread_local! {
     static STEPS: RefCell<VecDeque<String>> = const { RefCell::new(VecDeque::new()) };
 }
 
+/// Says where an exception of the Mac's own comes from; AppKit catches most.
+pub fn tell_exceptions() {
+    use objc2::runtime::AnyObject;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    unsafe extern "C" {
+        fn objc_setExceptionPreprocessor(f: extern "C" fn(*mut AnyObject) -> *mut AnyObject) -> *const std::ffi::c_void;
+    }
+    extern "C" fn tell(e: *mut AnyObject) -> *mut AnyObject {
+        static N: AtomicU32 = AtomicU32::new(0);
+        if N.fetch_add(1, Ordering::Relaxed) == 0 {
+            println!("exception from");
+            for l in objc2_foundation::NSThread::callStackSymbols().iter() {
+                println!("{l}");
+            }
+        }
+        e
+    }
+    // SAFETY: the function has the type the runtime asks for and lives as long.
+    unsafe { objc_setExceptionPreprocessor(tell) };
+}
+
 pub fn start() -> bool {
     let Ok(f) = std::env::var("CATCHWORD_SCRIPT") else { return false };
     let s = std::fs::read_to_string(f).expect("script");
@@ -222,7 +243,11 @@ fn step(cmd: &str, rest: &str) -> f64 {
             let trail = std::env::var("CATCHWORD_TRAIL").ok();
             let said = |s: String| {
                 if let Some(t) = &trail {
-                    std::fs::write(format!("{t}.did"), s).unwrap();
+                    std::fs::write(format!("{t}.did"), &s).unwrap();
+                    use std::io::Write;
+                    let mut f = std::fs::OpenOptions::new().append(true).create(true).open(format!("{t}.log")).unwrap();
+                    let r = NSTextInputClient::selectedRange(&***v);
+                    writeln!(f, "{}", serde_json::json!([s, r.location, r.length, v.text().to_string()])).unwrap();
                 }
             };
             for _ in 0..times {
