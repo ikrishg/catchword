@@ -43,8 +43,11 @@ pub struct Page {
     /// When the oldest unsaved change was made.
     since: Cell<Option<Instant>>,
     note_timer: RefCell<Option<Retained<NSTimer>>>,
+    look_timer: RefCell<Option<Retained<NSTimer>>>,
     next: Cell<Option<usize>>,
-    kept: RefCell<Option<u64>>,
+    kept: Cell<Option<u64>>,
+    /// Never used again for another window.
+    pub id: usize,
     me: Weak<Page>,
 }
 
@@ -78,6 +81,7 @@ define_class!(
         #[unsafe(method(windowWillClose:))]
         fn will_close(&self, _n: &NSNotification) {
             if let Some(p) = self.page() {
+                p.last_save();
                 p.stop();
                 crate::app::closed(&p);
             }
@@ -326,8 +330,10 @@ impl Page {
                 timer: RefCell::new(None),
                 since: Cell::new(None),
                 note_timer: RefCell::new(None),
+                look_timer: RefCell::new(None),
+                id: crate::app::next_id(),
                 next: Cell::new(None),
-                kept: RefCell::new(None),
+                kept: Cell::new(None),
                 me: me.clone(),
             }
         });
@@ -425,7 +431,7 @@ impl Page {
 
     fn stop(&self) {
         self.watch.borrow_mut().take();
-        for t in [&self.timer, &self.note_timer] {
+        for t in [&self.timer, &self.note_timer, &self.look_timer] {
             if let Some(t) = t.borrow_mut().take() {
                 t.invalidate();
             }
@@ -442,10 +448,13 @@ impl Page {
         // Someone who types without a pause is still saved every few seconds.
         let since = self.since.get().unwrap_or_else(Instant::now);
         self.since.set(Some(since));
+        self.save_in(if since.elapsed() > Duration::from_secs(4) { 0.0 } else { seconds });
+    }
+
+    fn save_in(&self, wait: f64) {
         if let Some(t) = self.timer.borrow_mut().take() {
             t.invalidate();
         }
-        let wait = if since.elapsed() > Duration::from_secs(4) { 0.0 } else { seconds };
         let me = self.me.clone();
         *self.timer.borrow_mut() = Some(later(wait, move || {
             if let Some(p) = me.upgrade() {
@@ -458,7 +467,7 @@ impl Page {
     pub fn save(&self) -> bool {
         let text = self.view.text();
         if self.view.composing() {
-            self.save_soon(0.5);
+            self.save_in(0.5);
             return false;
         }
         if self.stuck.get() == Some(Stuck::Failed) {
@@ -481,7 +490,11 @@ impl Page {
             }
             Ok(Saved::DiskChanged | Saved::Missing) => {
                 self.look();
-                !self.doc.borrow().dirty(&self.view.text())
+                let left = self.doc.borrow().dirty(&self.view.text());
+                if left && self.stuck.get().is_none() {
+                    self.save_in(0.5);
+                }
+                !left
             }
             Ok(Saved::Locked) => {
                 self.show_lock();
@@ -497,16 +510,24 @@ impl Page {
 
     /// Compares with the disk, and takes in what another program changed.
     pub fn look(&self) {
-        if self.view.composing() {
-            self.save_soon(0.5);
+        // Text must not move under a pressed mouse button or an input method,
+        // and a file that is still being written is not read.
+        if self.view.busy() || self.doc.borrow().settling() {
+            let me = self.me.clone();
+            if let Some(t) = self.look_timer.borrow_mut().replace(later(0.2, move || {
+                if let Some(p) = me.upgrade() {
+                    p.look();
+                }
+            })) {
+                t.invalidate();
+            }
             return;
         }
         let text = self.view.text();
         let r = self.doc.borrow_mut().check(&text);
-        let was = self.stuck.get();
         match r {
             Ok(Change::None) => {
-                if matches!(was, Some(Stuck::Conflict | Stuck::Missing | Stuck::Unreadable)) {
+                if self.stuck.get().is_some() {
                     self.free();
                     self.save();
                 }
@@ -515,6 +536,12 @@ impl Page {
                 self.free();
                 self.view.take(&t);
                 self.after_take();
+            }
+            Ok(Change::Replaced(t)) => {
+                self.free();
+                self.view.take(&t);
+                self.after_take();
+                self.note("Another program undid your last change. Your version is in File > Kept Versions.");
             }
             Ok(Change::Merged(t)) => {
                 self.free();
@@ -590,7 +617,7 @@ impl Page {
         if let Some(t) = self.timer.borrow_mut().take() {
             t.invalidate();
         }
-        *self.timer.borrow_mut() = Some(later(1.5, move || {
+        *self.timer.borrow_mut() = Some(later(if self.stuck.get() == Some(Stuck::Failed) { 5.0 } else { 1.5 }, move || {
             let Some(p) = me.upgrade() else { return };
             if p.stuck.get().is_none() || p.view.composing() {
                 return;
@@ -600,14 +627,35 @@ impl Page {
             if p.stuck.get().is_none() {
                 return;
             }
-            let text = p.view.text();
-            let mut h = std::hash::DefaultHasher::new();
-            std::hash::Hash::hash(&text, &mut h);
-            let h = std::hash::Hasher::finish(&h);
-            if p.doc.borrow().dirty(&text) && *p.kept.borrow() != Some(h) && p.doc.borrow().keep_text(&text).is_ok() {
-                *p.kept.borrow_mut() = Some(h);
+            let _ = p.keep_copy();
+            if p.stuck.get() == Some(Stuck::Failed) {
+                p.keep_soon();
             }
         }));
+    }
+
+    /// Puts the window's text in Kept Versions, once for each version.
+    fn keep_copy(&self) -> std::io::Result<()> {
+        let text = self.view.text();
+        if !self.doc.borrow().dirty(&text) && self.stuck.get() != Some(Stuck::Missing) {
+            return Ok(());
+        }
+        let mut h = std::hash::DefaultHasher::new();
+        std::hash::Hash::hash(&text, &mut h);
+        let h = std::hash::Hasher::finish(&h);
+        if self.kept.get() != Some(h) {
+            self.doc.borrow().keep_text(&text)?;
+            self.kept.set(Some(h));
+        }
+        Ok(())
+    }
+
+    /// The window is going away, asked or not.
+    fn last_save(&self) {
+        self.view.finish_composing();
+        if !self.save() || self.stuck.get() == Some(Stuck::Missing) {
+            let _ = self.keep_copy();
+        }
     }
 
     fn keep_mine(&self) {
@@ -633,6 +681,7 @@ impl Page {
     }
 
     fn use_disk(&self) {
+        self.view.finish_composing();
         let r = self.doc.borrow_mut().use_disk(&self.view.text());
         match r {
             Ok(Some(t)) => {
@@ -651,6 +700,12 @@ impl Page {
     /// Saves before closing. Asks only when that is not possible.
     pub fn may_close(&self) -> bool {
         self.view.finish_composing();
+        for _ in 0..100 {
+            if !self.doc.borrow().settling() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
         self.look();
         if self.save() || !self.doc.borrow().dirty(&self.view.text()) {
             return true;
@@ -663,8 +718,8 @@ impl Page {
         if a.runModal() == NSAlertFirstButtonReturn {
             return false;
         }
-        match self.doc.borrow().keep_text(&self.view.text()) {
-            Ok(_) => true,
+        match self.keep_copy() {
+            Ok(()) => true,
             Err(e) => {
                 self.show(&format!("No copy could be made, so the window stays open. {}.", reason(&e)));
                 false

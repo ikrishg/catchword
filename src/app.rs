@@ -30,18 +30,23 @@ fn front() -> Option<Rc<Page>> {
     pages().into_iter().find(|p| Some(&p.window) == key.as_ref()).or_else(|| pages().pop())
 }
 
+pub fn next_id() -> usize {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+    N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Names a page from another thread without holding on to it.
 #[derive(Clone, Copy)]
 pub struct Tag(usize);
 
 impl Tag {
     pub fn of(p: &Page) -> Tag {
-        Tag(std::ptr::from_ref(p) as usize)
+        Tag(p.id)
     }
 
     /// Only on the main thread. `None` once the window has closed.
     pub fn page(self) -> Option<Rc<Page>> {
-        pages().into_iter().find(|p| Rc::as_ptr(p) as usize == self.0)
+        pages().into_iter().find(|p| p.id == self.0)
     }
 }
 

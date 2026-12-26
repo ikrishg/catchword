@@ -75,6 +75,7 @@ pub struct Core {
     /// Too narrow for tables at their full size.
     narrow: Cell<bool>,
     pressed: Cell<Option<usize>>,
+    pressing: Cell<bool>,
     tick: Cell<Option<(usize, Instant)>>,
     styles: RefCell<HashMap<u32, Retained<NSParagraphStyle>>>,
     widths: RefCell<HashMap<(bool, bool, u16), f64>>,
@@ -1418,6 +1419,12 @@ impl TextView {
         NSTextInputClient::hasMarkedText(&**self)
     }
 
+    /// While true, the text must not be changed from outside.
+    pub fn busy(&self) -> bool {
+        let core = self.ivars();
+        self.composing() || core.tracking.get() || core.pressing.get()
+    }
+
     pub fn finish_composing(&self) {
         if self.composing() {
             NSTextInputClient::unmarkText(&**self);
@@ -1730,6 +1737,7 @@ impl TextView {
         let near = NSRect::new(NSPoint::new(r.origin.x - by, r.origin.y - by), NSSize::new(r.size.width + 2.0 * by, r.size.height + 2.0 * by));
         let Some(w) = self.window() else { return };
         let mut over = true;
+        core.pressing.set(true);
         loop {
             core.pressed.set(over.then_some(ch));
             self.setNeedsDisplayInRect(near);
@@ -1741,6 +1749,7 @@ impl TextView {
                 break;
             }
         }
+        core.pressing.set(false);
         core.pressed.set(None);
         self.setNeedsDisplayInRect(near);
         if over {
@@ -1752,7 +1761,7 @@ impl TextView {
     pub fn toggle(&self, ch: usize, drawn: bool) {
         let core = self.ivars();
         let st = self.storage();
-        if ch >= st.length() {
+        if ch == 0 || ch + 1 >= st.length() || st.string().characterAtIndex(ch - 1) != 0x5b || st.string().characterAtIndex(ch + 1) != 0x5d {
             return;
         }
         let done = match st.string().characterAtIndex(ch) {

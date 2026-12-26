@@ -11,11 +11,13 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const BOM: &[u8] = b"\xEF\xBB\xBF";
 /// Larger files are refused instead of freezing the app.
 pub const MAX_BYTES: u64 = 32 << 20;
+/// How long a save from here is protected from a program with an older copy.
+const RECENT: Duration = Duration::from_secs(120);
 
 #[derive(Debug)]
 pub struct Doc {
@@ -27,6 +29,8 @@ pub struct Doc {
     locked: Option<Locked>,
     /// Where versions that lost a conflict are kept.
     kept: PathBuf,
+    /// What the file held before our recent saves, and when the last one was.
+    before: Option<(Vec<u8>, Instant)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +55,9 @@ pub enum Change {
     None,
     /// The window had no edits of its own: show this.
     Reload(String),
+    /// The same, but it undoes something saved from here a moment ago. The
+    /// window's version has been kept.
+    Replaced(String),
     /// Both changed, in different places: show this, then save it.
     Merged(String),
     /// Both changed the same lines. A person has to choose.
@@ -65,6 +72,8 @@ enum Wrote {
     DiskChanged,
     /// The disk changed twice while saving. A version from in between is here.
     Displaced(PathBuf),
+    /// Its permissions and tags can't be copied, so it can't be swapped.
+    NoCopy,
 }
 
 impl Doc {
@@ -84,6 +93,7 @@ impl Doc {
             base,
             locked,
             kept: kept.to_owned(),
+            before: None,
         };
         doc.check_lock();
         Ok((doc, text))
@@ -152,8 +162,16 @@ impl Doc {
             return Ok(Change::Reload(theirs));
         }
         if !self.dirty(text) {
+            // A program that read the file before our last save and wrote it
+            // after drops that save without knowing.
+            let undone = self.before.take().is_some_and(|(b, at)| {
+                at.elapsed() < RECENT && decode(&b).is_some_and(|b| crate::merge::merge(b, text, &theirs).as_ref() != Some(&theirs))
+            });
+            if undone {
+                self.keep(&self.encode(text))?;
+            }
             self.agree(disk);
-            return Ok(Change::Reload(theirs));
+            return Ok(if undone { Change::Replaced(theirs) } else { Change::Reload(theirs) });
         }
         if theirs == text {
             self.agree(disk);
@@ -167,6 +185,15 @@ impl Doc {
             }
             None => Ok(Change::Conflict),
         }
+    }
+
+    /// True while another program may be half way through writing the file.
+    pub fn settling(&self) -> bool {
+        let Ok(m) = fs::metadata(&self.path) else { return false };
+        let age = m.modified().ok().and_then(|t| t.elapsed().ok()).unwrap_or(Duration::MAX);
+        // Many programs empty a file first and fill it after.
+        let wait = if m.len() == 0 && !self.base.is_empty() { 2000 } else { 150 };
+        age < Duration::from_millis(wait) && read(&self.path).is_ok_and(|d| d != self.base)
     }
 
     fn agree(&mut self, disk: Vec<u8>) {
@@ -193,10 +220,12 @@ impl Doc {
         }
         match self.write(&new)? {
             Wrote::Done => {
-                self.base = new;
+                let old = std::mem::replace(&mut self.base, new);
+                let first = self.before.take().filter(|(_, at)| at.elapsed() < RECENT).map_or(old, |(b, _)| b);
+                self.before = Some((first, Instant::now()));
                 Ok(Saved::Written)
             }
-            Wrote::DiskChanged | Wrote::Displaced(_) => Ok(Saved::DiskChanged),
+            Wrote::DiskChanged | Wrote::Displaced(_) | Wrote::NoCopy => Ok(Saved::DiskChanged),
         }
     }
 
@@ -213,22 +242,28 @@ impl Doc {
                     let _ = fs::remove_file(old);
                     return Ok(Wrote::DiskChanged);
                 }
+                Ok(Wrote::NoCopy) => {}
                 // The folder does not allow new files, but the file may still be writable.
                 Err(e) if matches!(e.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem) => {}
                 r => return r,
             }
         }
-        // Writing in place can be cut short, so a full copy goes somewhere safe first.
-        let copy = self.keep(new)?;
+        // Writing in place can be cut short, so both versions go somewhere safe first.
+        let copies = [self.keep(&self.base)?, self.keep(new)?];
         let r = in_place(&self.path, new, &self.base);
         if r.is_ok() {
-            let _ = fs::remove_file(copy);
+            for c in copies {
+                let _ = fs::remove_file(c);
+            }
         }
         r
     }
 
     /// The window's text wins. What was on disk is kept. A deleted file is written again.
     pub fn keep_mine(&mut self, text: &str) -> io::Result<Saved> {
+        if self.locked == Some(Locked::NotUtf8) {
+            return Ok(Saved::Locked);
+        }
         match read(&self.path) {
             Ok(disk) => {
                 if disk != self.base {
@@ -340,10 +375,11 @@ fn swap_in(path: &Path, new: &[u8], base: &[u8]) -> io::Result<Wrote> {
     let tmp = Temp(dir.join(name));
     let mut f = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp.0)?;
     let (from, to) = (c(path)?, c(&tmp.0)?);
+    let old = File::open(path)?;
     // Permissions, tags and other extended attributes. Before the text, so the date is new.
-    // SAFETY: both strings are NUL-terminated and outlive the call; no state is passed.
-    if unsafe { libc::copyfile(from.as_ptr(), to.as_ptr(), std::ptr::null_mut(), libc::COPYFILE_METADATA) } != 0 {
-        return Err(io::Error::last_os_error());
+    // SAFETY: both descriptors are open for the whole call; no state is passed.
+    if unsafe { libc::fcopyfile(old.as_raw_fd(), f.as_raw_fd(), std::ptr::null_mut(), libc::COPYFILE_METADATA) } != 0 {
+        return Ok(Wrote::NoCopy);
     }
     f.write_all(new)?;
     f.sync_all()?;
@@ -581,7 +617,7 @@ mod tests {
                     _ => {
                         stopped += 1;
                         match doc.check(&text).unwrap() {
-                            Change::Merged(t) | Change::Reload(t) => text = t,
+                            Change::Merged(t) | Change::Reload(t) | Change::Replaced(t) => text = t,
                             Change::None => {}
                             // Their program put an older line of ours back.
                             Change::Conflict => text = doc.use_disk(&text).unwrap().unwrap(),
@@ -600,6 +636,41 @@ mod tests {
 
     fn number(s: &str, what: &str) -> u64 {
         s.lines().find_map(|l| l.strip_prefix(what)).unwrap().parse().unwrap()
+    }
+
+    #[test]
+    fn a_save_undone_by_an_older_copy_is_kept() {
+        let d = Dir::new();
+        let p = d.put("- [ ] one\n- [ ] two\n");
+        let (mut doc, _) = d.open(&p);
+        let mine = "- [x] one\n- [ ] two\n";
+        assert_eq!(doc.save(mine).unwrap(), Saved::Written);
+        // Based on the new version: an ordinary change.
+        d.put("- [x] one\n- [ ] two\n- [ ] three\n");
+        assert!(matches!(doc.check(mine).unwrap(), Change::Reload(_)));
+        assert!(d.kept().is_empty());
+        let mine = "- [x] one\n- [x] two\n- [ ] three\n";
+        assert_eq!(doc.save(mine).unwrap(), Saved::Written);
+        // Based on the version before that save.
+        let old = "- [x] one\n- [ ] two\n- [ ] three\n- [ ] four\n";
+        d.put(old);
+        assert_eq!(doc.check(mine).unwrap(), Change::Replaced(old.into()));
+        assert_eq!(d.kept(), [mine.as_bytes()]);
+    }
+
+    #[test]
+    fn waits_for_a_half_written_file() {
+        let d = Dir::new();
+        let p = d.put("one\n");
+        let (doc, _) = d.open(&p);
+        assert!(!doc.settling(), "our own version needs no wait");
+        d.put("");
+        assert!(doc.settling());
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(doc.settling(), "empty waits longer");
+        d.put("one\ntwo\n");
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!doc.settling());
     }
 
     #[test]
