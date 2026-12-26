@@ -1,0 +1,586 @@
+//! A file on disk and what was last agreed with it.
+//!
+//! The rule everywhere: never replace bytes on disk that have not been seen
+//! and compared first, and never drop either side of a conflict.
+
+use std::ffi::CString;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Seek, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const BOM: &[u8] = b"\xEF\xBB\xBF";
+/// Larger files are refused instead of freezing the app.
+pub const MAX_BYTES: u64 = 32 << 20;
+
+#[derive(Debug)]
+pub struct Doc {
+    path: PathBuf,
+    /// The exact bytes on disk that the text in the window is based on.
+    base: Vec<u8>,
+    bom: bool,
+    crlf: bool,
+    locked: Option<Locked>,
+    /// Where versions that lost a conflict are kept.
+    kept: PathBuf,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Locked {
+    Permission,
+    NotUtf8,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Saved {
+    /// The file already holds this text. Nothing was written.
+    Unchanged,
+    Written,
+    /// The disk changed first. Nothing was written.
+    DiskChanged,
+    Missing,
+    Locked,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Change {
+    None,
+    /// The window had no edits of its own: show this.
+    Reload(String),
+    /// Both changed, in different places: show this, then save it.
+    Merged(String),
+    /// Both changed the same lines. A person has to choose.
+    Conflict,
+    Missing,
+    /// The file is there but is no longer readable text.
+    Unreadable,
+}
+
+enum Wrote {
+    Done,
+    DiskChanged,
+}
+
+impl Doc {
+    pub fn open(path: &Path, kept: &Path) -> io::Result<(Doc, String)> {
+        // Saving replaces the real file, not a link that points to it.
+        let path = fs::canonicalize(path)?;
+        let base = read(&path)?;
+        let (text, locked) = match decode(&base) {
+            Some(t) => (t.to_owned(), None),
+            None => (String::from_utf8_lossy(&base).into_owned(), Some(Locked::NotUtf8)),
+        };
+        let lines = text.matches('\n').count();
+        let mut doc = Doc {
+            path,
+            bom: base.starts_with(BOM),
+            crlf: lines > 0 && text.matches("\r\n").count() * 2 > lines,
+            base,
+            locked,
+            kept: kept.to_owned(),
+        };
+        doc.check_lock();
+        Ok((doc, text))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn newline(&self) -> &'static str {
+        if self.crlf { "\r\n" } else { "\n" }
+    }
+
+    pub fn locked(&self) -> Option<Locked> {
+        self.locked
+    }
+
+    /// Permissions can change while a file is open.
+    pub fn check_lock(&mut self) -> Option<Locked> {
+        if self.locked != Some(Locked::NotUtf8) {
+            self.locked = (self.path.exists() && !writable(&self.path)).then_some(Locked::Permission);
+        }
+        self.locked
+    }
+
+    /// The file was renamed or moved and is still the same file.
+    pub fn moved(&mut self, to: &Path) {
+        self.path = to.to_owned();
+    }
+
+    fn encode(&self, text: &str) -> Vec<u8> {
+        let mut v = Vec::with_capacity(text.len() + 3);
+        if self.bom {
+            v.extend_from_slice(BOM);
+        }
+        v.extend_from_slice(text.as_bytes());
+        v
+    }
+
+    pub fn dirty(&self, text: &str) -> bool {
+        if self.locked == Some(Locked::NotUtf8) {
+            return false;
+        }
+        let head = if self.bom { BOM.len() } else { 0 };
+        self.base.get(head..) != Some(text.as_bytes())
+    }
+
+    /// Looks at the disk and says what the window should do about it.
+    pub fn check(&mut self, text: &str) -> io::Result<Change> {
+        let disk = match read(&self.path) {
+            Ok(d) => d,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Change::Missing),
+            Err(e) => return Err(e),
+        };
+        if disk == self.base {
+            return Ok(Change::None);
+        }
+        let Some(theirs) = decode(&disk) else {
+            return Ok(Change::Unreadable);
+        };
+        let theirs = theirs.to_owned();
+        if self.locked == Some(Locked::NotUtf8) {
+            self.locked = None;
+            self.agree(disk);
+            self.check_lock();
+            return Ok(Change::Reload(theirs));
+        }
+        if !self.dirty(text) {
+            self.agree(disk);
+            return Ok(Change::Reload(theirs));
+        }
+        if theirs == text {
+            self.agree(disk);
+            return Ok(Change::None);
+        }
+        let base = decode(&self.base).unwrap_or_default();
+        match crate::merge::merge(base, text, &theirs) {
+            Some(m) => {
+                self.agree(disk);
+                Ok(Change::Merged(m))
+            }
+            None => Ok(Change::Conflict),
+        }
+    }
+
+    fn agree(&mut self, disk: Vec<u8>) {
+        self.bom = disk.starts_with(BOM);
+        self.base = disk;
+    }
+
+    pub fn save(&mut self, text: &str) -> io::Result<Saved> {
+        if self.locked == Some(Locked::NotUtf8) {
+            return Ok(Saved::Locked);
+        }
+        match read(&self.path) {
+            Ok(d) if d == self.base => {}
+            Ok(_) => return Ok(Saved::DiskChanged),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Saved::Missing),
+            Err(e) => return Err(e),
+        }
+        let new = self.encode(text);
+        if new == self.base {
+            return Ok(Saved::Unchanged);
+        }
+        if self.check_lock().is_some() {
+            return Ok(Saved::Locked);
+        }
+        match self.write(&new)? {
+            Wrote::Done => {
+                self.base = new;
+                Ok(Saved::Written)
+            }
+            Wrote::DiskChanged => Ok(Saved::DiskChanged),
+        }
+    }
+
+    fn write(&self, new: &[u8]) -> io::Result<Wrote> {
+        let meta = fs::metadata(&self.path)?;
+        // A new file in its place would cut hard links and change the owner.
+        // SAFETY: geteuid takes nothing and cannot fail.
+        let own = meta.uid() == unsafe { libc::geteuid() };
+        if meta.nlink() == 1 && own {
+            match swap_in(&self.path, new, &self.base) {
+                // The folder does not allow new files, but the file may still be writable.
+                Err(e) if matches!(e.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem) => {}
+                r => return r,
+            }
+        }
+        // Writing in place can be cut short, so a full copy goes somewhere safe first.
+        let copy = self.keep(new)?;
+        let r = in_place(&self.path, new, &self.base);
+        if r.is_ok() {
+            let _ = fs::remove_file(copy);
+        }
+        r
+    }
+
+    /// The window's text wins. What was on disk is kept. A deleted file is written again.
+    pub fn keep_mine(&mut self, text: &str) -> io::Result<Saved> {
+        match read(&self.path) {
+            Ok(disk) => {
+                if disk != self.base {
+                    self.keep(&disk)?;
+                }
+                // The person chose the window's text, so its BOM stays as it was.
+                self.base = disk;
+                self.save(text)
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let new = self.encode(text);
+                // create_new: if something appeared here meanwhile, leave it alone.
+                let mut f = match OpenOptions::new().write(true).create_new(true).open(&self.path) {
+                    Ok(f) => f,
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Ok(Saved::DiskChanged),
+                    Err(e) => return Err(e),
+                };
+                f.write_all(&new)?;
+                f.sync_all()?;
+                self.base = new;
+                Ok(Saved::Written)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The disk wins. The window's text is kept.
+    pub fn use_disk(&mut self, text: &str) -> io::Result<Option<String>> {
+        let disk = read(&self.path)?;
+        let Some(theirs) = decode(&disk).map(str::to_owned) else {
+            return Ok(None);
+        };
+        self.keep(&self.encode(text))?;
+        self.agree(disk);
+        Ok(Some(theirs))
+    }
+
+    /// Puts a copy in the kept folder and returns where.
+    pub fn keep(&self, bytes: &[u8]) -> io::Result<PathBuf> {
+        fs::create_dir_all(&self.kept)?;
+        let stem = self.path.file_stem().unwrap_or_default().to_string_lossy();
+        let ext = self.path.extension().map_or("md".into(), |e| e.to_string_lossy());
+        for n in 0..1000 {
+            let p = self.kept.join(format!("{stem} {}-{n}.{ext}", stamp()));
+            match OpenOptions::new().write(true).create_new(true).mode(0o600).open(&p) {
+                Ok(mut f) => {
+                    f.write_all(bytes)?;
+                    f.sync_all()?;
+                    return Ok(p);
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(io::Error::other("no free name in the kept folder"))
+    }
+
+    pub fn keep_text(&self, text: &str) -> io::Result<PathBuf> {
+        self.keep(&self.encode(text))
+    }
+}
+
+fn stamp() -> u128 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis())
+}
+
+fn decode(b: &[u8]) -> Option<&str> {
+    std::str::from_utf8(b.strip_prefix(BOM).unwrap_or(b)).ok()
+}
+
+fn read(path: &Path) -> io::Result<Vec<u8>> {
+    let f = File::open(path)?;
+    let meta = f.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a file"));
+    }
+    let mut v = Vec::with_capacity(meta.len().min(MAX_BYTES) as usize + 1);
+    f.take(MAX_BYTES + 1).read_to_end(&mut v)?;
+    if v.len() as u64 > MAX_BYTES {
+        return Err(io::Error::new(io::ErrorKind::FileTooLarge, "over 32 MB"));
+    }
+    Ok(v)
+}
+
+fn c(path: &Path) -> io::Result<CString> {
+    CString::new(path.as_os_str().as_bytes()).map_err(|_| io::ErrorKind::InvalidInput.into())
+}
+
+fn writable(path: &Path) -> bool {
+    // SAFETY: the string is NUL-terminated and outlives the call.
+    c(path).is_ok_and(|p| unsafe { libc::access(p.as_ptr(), libc::W_OK) } == 0)
+}
+
+/// Removes the temporary file unless it is told to leave it.
+struct Temp(PathBuf);
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// Writes a complete new file next to the old one, then swaps the two in one
+/// step. The old file is then compared with what we expected to replace: if
+/// another program got in between, the swap is undone.
+fn swap_in(path: &Path, new: &[u8], base: &[u8]) -> io::Result<Wrote> {
+    static N: AtomicU32 = AtomicU32::new(0);
+    let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let name = format!(".catchword-{}-{}-{}", std::process::id(), stamp(), N.fetch_add(1, Ordering::Relaxed));
+    let tmp = Temp(dir.join(name));
+    let mut f = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp.0)?;
+    let (from, to) = (c(path)?, c(&tmp.0)?);
+    // Permissions, tags and other extended attributes. Before the text, so the date is new.
+    // SAFETY: both strings are NUL-terminated and outlive the call; no state is passed.
+    if unsafe { libc::copyfile(from.as_ptr(), to.as_ptr(), std::ptr::null_mut(), libc::COPYFILE_METADATA) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    f.write_all(new)?;
+    f.sync_all()?;
+    drop(f);
+
+    let swap = || -> io::Result<()> {
+        // SAFETY: both strings are NUL-terminated and outlive the call.
+        match unsafe { libc::renamex_np(to.as_ptr(), from.as_ptr(), libc::RENAME_SWAP) } {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        }
+    };
+    match swap() {
+        Ok(()) => {
+            let old = read(&tmp.0);
+            if old.as_ref().is_ok_and(|o| o == base) {
+                sync_dir(dir);
+                return Ok(Wrote::Done);
+            }
+            // Someone else's version is in the temporary file. Put it back. If the
+            // path changed yet again, that is newer: leave it, and keep the other.
+            if read(path).is_ok_and(|now| now == new) && swap().is_ok() {
+                return Ok(Wrote::DiskChanged);
+            }
+            std::mem::forget(tmp);
+            Ok(Wrote::DiskChanged)
+        }
+        // Not every disk format can swap (exFAT, some network disks).
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOTSUP | libc::EINVAL)) => {
+            if read(path)? != base {
+                return Ok(Wrote::DiskChanged);
+            }
+            fs::rename(&tmp.0, path)?;
+            sync_dir(dir);
+            Ok(Wrote::Done)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn sync_dir(dir: &Path) {
+    if let Ok(d) = File::open(dir) {
+        let _ = d.sync_all();
+    }
+}
+
+fn in_place(path: &Path, new: &[u8], base: &[u8]) -> io::Result<Wrote> {
+    let mut f = OpenOptions::new().read(true).write(true).open(path)?;
+    // SAFETY: the descriptor belongs to `f`, which is open. The lock is only advice.
+    unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    let mut now = Vec::new();
+    f.read_to_end(&mut now)?;
+    if now != base {
+        return Ok(Wrote::DiskChanged);
+    }
+    f.rewind()?;
+    f.write_all(new)?;
+    f.set_len(new.len() as u64)?;
+    f.sync_all()?;
+    Ok(Wrote::Done)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    struct Dir(PathBuf);
+    impl Dir {
+        fn new() -> Dir {
+            static N: AtomicU32 = AtomicU32::new(0);
+            let d = std::env::temp_dir().join(format!("cw-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+            fs::create_dir_all(&d).unwrap();
+            Dir(d)
+        }
+        fn put(&self, b: impl AsRef<[u8]>) -> PathBuf {
+            let p = self.0.join("a.md");
+            fs::write(&p, b).unwrap();
+            p
+        }
+        fn open(&self, p: &Path) -> (Doc, String) {
+            Doc::open(p, &self.0.join("kept")).unwrap()
+        }
+        fn kept(&self) -> Vec<Vec<u8>> {
+            fs::read_dir(self.0.join("kept")).map_or(vec![], |d| d.map(|e| fs::read(e.unwrap().path()).unwrap()).collect())
+        }
+        fn files(&self) -> usize {
+            fs::read_dir(&self.0).unwrap().filter(|e| e.as_ref().unwrap().path().is_file()).count()
+        }
+    }
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn saves_only_what_changed() {
+        for src in ["", "a", "a\r\nb\nc", "\u{feff}# x\r\n", "नमस्ते 👩🏽‍💻\n\n", "\0\u{2028}z"] {
+            let d = Dir::new();
+            let p = d.put(src);
+            let (mut doc, t) = d.open(&p);
+            let before = fs::metadata(&p).unwrap();
+            assert_eq!(doc.save(&t).unwrap(), Saved::Unchanged);
+            let after = fs::metadata(&p).unwrap();
+            assert_eq!((before.ino(), before.mtime_nsec()), (after.ino(), after.mtime_nsec()));
+            assert_eq!(doc.save(&(t.clone() + "!")).unwrap(), Saved::Written);
+            assert_eq!(fs::read(&p).unwrap(), (src.to_owned() + "!").into_bytes());
+            assert_eq!(doc.save(&t).unwrap(), Saved::Written);
+            assert_eq!(fs::read(&p).unwrap(), src.as_bytes());
+            assert_eq!(d.files(), 1, "temporary file left behind");
+        }
+    }
+
+    #[test]
+    fn keeps_mode_and_attributes() {
+        let d = Dir::new();
+        let p = d.put("a");
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o640)).unwrap();
+        std::process::Command::new("xattr").args(["-w", "me.test", "tag"]).arg(&p).status().unwrap();
+        let (mut doc, _) = d.open(&p);
+        doc.save("b").unwrap();
+        assert_eq!(fs::metadata(&p).unwrap().mode() & 0o777, 0o640);
+        let o = std::process::Command::new("xattr").args(["-p", "me.test"]).arg(&p).output().unwrap();
+        assert_eq!(o.stdout, b"tag\n");
+    }
+
+    #[test]
+    fn never_overwrites_an_unseen_change() {
+        let d = Dir::new();
+        let p = d.put("one\n");
+        let (mut doc, _) = d.open(&p);
+        fs::write(&p, "theirs\n").unwrap();
+        assert_eq!(doc.save("mine\n").unwrap(), Saved::DiskChanged);
+        assert_eq!(fs::read(&p).unwrap(), b"theirs\n");
+        assert_eq!(doc.check("mine\n").unwrap(), Change::Conflict);
+        // Also when it lands after the first check, inside the write.
+        assert!(matches!(swap_in(&p, b"mine", b"one\n").unwrap(), Wrote::DiskChanged));
+        assert_eq!(fs::read(&p).unwrap(), b"theirs\n");
+        assert!(matches!(in_place(&p, b"mine", b"one\n").unwrap(), Wrote::DiskChanged));
+        assert_eq!(fs::read(&p).unwrap(), b"theirs\n");
+        assert_eq!(d.files(), 1);
+    }
+
+    #[test]
+    fn reloads_and_merges() {
+        let d = Dir::new();
+        let p = d.put("- [ ] a\n- [ ] b\n- [ ] c\n- [ ] d\n");
+        let (mut doc, t) = d.open(&p);
+        fs::write(&p, "new\n- [ ] a\n- [ ] b\n- [ ] c\n- [ ] d\n").unwrap();
+        let Change::Reload(t2) = doc.check(&t).unwrap() else { panic!() };
+        assert_eq!(doc.check(&t2).unwrap(), Change::None);
+        let mine = t2.replace("[ ] d", "[x] d");
+        fs::write(&p, t2.replace("[ ] a", "[x] a")).unwrap();
+        let Change::Merged(m) = doc.check(&mine).unwrap() else { panic!() };
+        assert_eq!(m, "new\n- [x] a\n- [ ] b\n- [ ] c\n- [x] d\n");
+        assert_eq!(doc.save(&m).unwrap(), Saved::Written);
+        assert_eq!(fs::read_to_string(&p).unwrap(), m);
+    }
+
+    #[test]
+    fn both_sides_of_a_conflict_survive() {
+        for mine_wins in [true, false] {
+            let d = Dir::new();
+            let p = d.put("x\n");
+            let (mut doc, _) = d.open(&p);
+            fs::write(&p, "theirs\n").unwrap();
+            assert_eq!(doc.check("mine\n").unwrap(), Change::Conflict);
+            if mine_wins {
+                assert_eq!(doc.keep_mine("mine\n").unwrap(), Saved::Written);
+                assert_eq!(fs::read(&p).unwrap(), b"mine\n");
+                assert_eq!(d.kept(), [b"theirs\n"]);
+            } else {
+                assert_eq!(doc.use_disk("mine\n").unwrap().as_deref(), Some("theirs\n"));
+                assert_eq!(fs::read(&p).unwrap(), b"theirs\n");
+                assert_eq!(d.kept(), [b"mine\n"]);
+            }
+        }
+    }
+
+    #[test]
+    fn deleted_file_is_not_recreated_unasked() {
+        let d = Dir::new();
+        let p = d.put("x\n");
+        let (mut doc, t) = d.open(&p);
+        fs::remove_file(&p).unwrap();
+        assert_eq!(doc.check(&t).unwrap(), Change::Missing);
+        assert_eq!(doc.save("y\n").unwrap(), Saved::Missing);
+        assert!(!p.exists());
+        assert_eq!(doc.keep_mine("y\n").unwrap(), Saved::Written);
+        assert_eq!(fs::read(&p).unwrap(), b"y\n");
+    }
+
+    #[test]
+    fn read_only_stays_untouched() {
+        let d = Dir::new();
+        let p = d.put("x\n");
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o444)).unwrap();
+        let (mut doc, _) = d.open(&p);
+        assert_eq!(doc.locked(), Some(Locked::Permission));
+        assert_eq!(doc.save("y\n").unwrap(), Saved::Locked);
+        assert_eq!(fs::read(&p).unwrap(), b"x\n");
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(doc.save("y\n").unwrap(), Saved::Written);
+    }
+
+    #[test]
+    fn folder_without_write_access_is_written_in_place() {
+        let d = Dir::new();
+        let sub = d.0.join("s");
+        fs::create_dir(&sub).unwrap();
+        let p = sub.join("a.md");
+        fs::write(&p, "long text\n").unwrap();
+        let (mut doc, _) = d.open(&p);
+        fs::set_permissions(&sub, fs::Permissions::from_mode(0o555)).unwrap();
+        let r = doc.save("y\n");
+        fs::set_permissions(&sub, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(r.unwrap(), Saved::Written);
+        assert_eq!(fs::read(&p).unwrap(), b"y\n");
+        assert!(d.kept().is_empty());
+    }
+
+    #[test]
+    fn links_survive() {
+        let d = Dir::new();
+        let p = d.put("x\n");
+        let (soft, hard) = (d.0.join("soft.md"), d.0.join("hard.md"));
+        std::os::unix::fs::symlink(&p, &soft).unwrap();
+        fs::hard_link(&p, &hard).unwrap();
+        let (mut doc, _) = d.open(&soft);
+        assert_eq!(doc.save("y\n").unwrap(), Saved::Written);
+        assert!(fs::symlink_metadata(&soft).unwrap().is_symlink());
+        assert_eq!(fs::read(&hard).unwrap(), b"y\n");
+        assert_eq!(fs::metadata(&p).unwrap().nlink(), 2);
+    }
+
+    #[test]
+    fn not_utf8_is_shown_but_never_saved() {
+        let d = Dir::new();
+        let p = d.put(b"caf\xe9\n");
+        let (mut doc, t) = d.open(&p);
+        assert_eq!(doc.locked(), Some(Locked::NotUtf8));
+        assert!(!doc.dirty(&t));
+        assert_eq!(doc.save(&t).unwrap(), Saved::Locked);
+        assert_eq!(doc.check(&t).unwrap(), Change::None);
+        assert_eq!(fs::read(&p).unwrap(), b"caf\xe9\n");
+    }
+}
