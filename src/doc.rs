@@ -63,6 +63,8 @@ pub enum Change {
 enum Wrote {
     Done,
     DiskChanged,
+    /// The disk changed twice while saving. A version from in between is here.
+    Displaced(PathBuf),
 }
 
 impl Doc {
@@ -194,7 +196,7 @@ impl Doc {
                 self.base = new;
                 Ok(Saved::Written)
             }
-            Wrote::DiskChanged => Ok(Saved::DiskChanged),
+            Wrote::DiskChanged | Wrote::Displaced(_) => Ok(Saved::DiskChanged),
         }
     }
 
@@ -205,6 +207,12 @@ impl Doc {
         let own = meta.uid() == unsafe { libc::geteuid() };
         if meta.nlink() == 1 && own {
             match swap_in(&self.path, new, &self.base) {
+                Ok(Wrote::Displaced(old)) => {
+                    // Deleted only once the copy is safe.
+                    self.keep(&read(&old)?)?;
+                    let _ = fs::remove_file(old);
+                    return Ok(Wrote::DiskChanged);
+                }
                 // The folder does not allow new files, but the file may still be writable.
                 Err(e) if matches!(e.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem) => {}
                 r => return r,
@@ -355,13 +363,33 @@ fn swap_in(path: &Path, new: &[u8], base: &[u8]) -> io::Result<Wrote> {
                 sync_dir(dir);
                 return Ok(Wrote::Done);
             }
-            // Someone else's version is in the temporary file. Put it back. If the
-            // path changed yet again, that is newer: leave it, and keep the other.
-            if read(path).is_ok_and(|now| now == new) && swap().is_ok() {
-                return Ok(Wrote::DiskChanged);
+            // Someone else's version came out. Put it back, unless the path has
+            // changed yet again: then what is there is newer.
+            let mut put = new.to_vec();
+            let mut out = old;
+            for _ in 0..100 {
+                let Ok(o) = &out else { break };
+                if !read(path).is_ok_and(|now| now == put) {
+                    break;
+                }
+                let back = o.clone();
+                if swap().is_err() {
+                    break;
+                }
+                out = read(&tmp.0);
+                if out.as_ref().is_ok_and(|o| *o == put) {
+                    if put == new {
+                        return Ok(Wrote::DiskChanged);
+                    }
+                    break;
+                }
+                // Something newer slipped in just before the swap and came out
+                // with it. Swap again, so the newest ends up at the path.
+                put = back;
             }
+            let left = tmp.0.clone();
             std::mem::forget(tmp);
-            Ok(Wrote::DiskChanged)
+            Ok(Wrote::Displaced(left))
         }
         // Not every disk format can swap (exFAT, some network disks).
         Err(e) if matches!(e.raw_os_error(), Some(libc::ENOTSUP | libc::EINVAL)) => {
@@ -514,6 +542,64 @@ mod tests {
                 assert_eq!(d.kept(), [b"mine\n"]);
             }
         }
+    }
+
+    /// Another program replaces the file as fast as it can while this one saves.
+    /// Every version it wrote must be seen here, be replaced by its own next
+    /// version, or be kept.
+    #[test]
+    fn races_lose_nothing() {
+        let d = Dir::new();
+        let p = d.put("top\n\nmine 0\n\nmiddle\n\ntheirs 0\n\nend\n");
+        let (mut doc, mut text) = d.open(&p);
+        let there = p.clone();
+        let other = std::thread::spawn(move || {
+            let tmp = there.with_extension("tmp");
+            for n in 1..=400 {
+                // For a moment, a save that is about to be undone can be seen here.
+                let mut now = fs::read_to_string(&there).unwrap();
+                for _ in 0..200 {
+                    if number(&now, "theirs ") == n - 1 {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                    now = fs::read_to_string(&there).unwrap();
+                }
+                assert_eq!(number(&now, "theirs "), n - 1, "their change was lost");
+                fs::write(&tmp, now.replace(&format!("theirs {}\n", n - 1), &format!("theirs {n}\n"))).unwrap();
+                fs::rename(&tmp, &there).unwrap();
+                std::thread::sleep(std::time::Duration::from_micros(n * 37 % 900));
+            }
+        });
+        let (mut n, mut stopped) = (0, 0);
+        while !other.is_finished() {
+            n += 1;
+            text = text.replace(&format!("mine {}\n", n - 1), &format!("mine {n}\n"));
+            loop {
+                match doc.save(&text).unwrap() {
+                    Saved::Written | Saved::Unchanged => break,
+                    _ => {
+                        stopped += 1;
+                        match doc.check(&text).unwrap() {
+                            Change::Merged(t) | Change::Reload(t) => text = t,
+                            Change::None => {}
+                            // Their program put an older line of ours back.
+                            Change::Conflict => text = doc.use_disk(&text).unwrap().unwrap(),
+                            c => panic!("{c:?}"),
+                        }
+                    }
+                }
+            }
+            n = number(&text, "mine ");
+        }
+        other.join().unwrap();
+        println!("{n} saves, {stopped} stopped, {} kept", d.kept().len());
+        assert!(stopped > 0);
+        assert_eq!(d.files(), 1, "nothing left behind");
+    }
+
+    fn number(s: &str, what: &str) -> u64 {
+        s.lines().find_map(|l| l.strip_prefix(what)).unwrap().parse().unwrap()
     }
 
     #[test]

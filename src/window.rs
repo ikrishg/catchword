@@ -196,10 +196,11 @@ impl Host for Page {
         self.window.setDocumentEdited(self.doc.borrow().dirty(&self.view.text()));
         self.outline.setHidden(self.view.core().parsed.borrow().headings.is_empty());
         self.catchword();
-        if self.stuck.get().is_none() {
-            self.save_soon(0.5);
-        } else {
-            self.keep_soon();
+        match self.stuck.get() {
+            None => self.save_soon(0.5),
+            // What stopped the save may be over, such as a full disk.
+            Some(Stuck::Failed) => self.save_soon(2.0),
+            Some(_) => self.keep_soon(),
         }
     }
 
@@ -555,6 +556,7 @@ impl Page {
 
     fn hold(&self, s: Stuck, why: &str) {
         let new = self.stuck.replace(Some(s)) != Some(s);
+        let said = self.foot.note.stringValue().to_string() == why;
         if let Some(t) = self.note_timer.borrow_mut().take() {
             t.invalidate();
         }
@@ -568,7 +570,9 @@ impl Page {
         self.show(why);
         self.window.setDocumentEdited(self.doc.borrow().dirty(&self.view.text()) || s == Stuck::Missing);
         if new {
-            self.view.announce(why);
+            if !said {
+                self.view.announce(why);
+            }
             self.keep_soon();
         }
     }
@@ -588,6 +592,11 @@ impl Page {
         }
         *self.timer.borrow_mut() = Some(later(1.5, move || {
             let Some(p) = me.upgrade() else { return };
+            if p.stuck.get().is_none() || p.view.composing() {
+                return;
+            }
+            // The edit that was in the way may have been undone.
+            p.look();
             if p.stuck.get().is_none() {
                 return;
             }
