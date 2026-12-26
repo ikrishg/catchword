@@ -473,18 +473,16 @@ impl Page {
     fn go_name(&self, name: &str) {
         let p = self.view.parsed();
         if let Some(n) = name.strip_prefix("fn-") {
-            match p.lines.iter().position(|l| matches!(&l.marker, Some(Marker::Note(m)) if m == n)) {
-                Some(i) => {
-                    self.view.setSelectedRange(NSRange::new(p.starts[i] + p.lines[i].prefix, 0));
-                    self.view.scrollRangeToVisible(NSRange::new(p.starts[i], 0));
-                }
-                None => self.note("That footnote has no text."),
+            if let Some(i) = p.lines.iter().position(|l| matches!(&l.marker, Some(Marker::Note(m)) if m == n)) {
+                self.view.setSelectedRange(NSRange::new(p.starts[i] + p.lines[i].prefix, 0));
+                self.view.scrollRangeToVisible(NSRange::new(p.starts[i], 0));
+                return;
             }
-            return;
         }
         let low = name.to_lowercase();
         match catchword::html::slugs(&p.headings).iter().position(|s| *s == low) {
             Some(h) => self.go_to(h),
+            None if name.starts_with("fn-") => self.note("That footnote has no text."),
             None => self.note("No heading has that name."),
         }
     }
@@ -494,7 +492,7 @@ impl Page {
         let a = NSAlert::new(self.view.mtm());
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         a.setMessageText(&NSString::from_str(&format!("Make “{name}”?")));
-        let place = path.parent().map(|d| clear(d)).unwrap_or_default().to_string_lossy().into_owned();
+        let place = path.parent().map(|d| crate::app::tilde(&clear(d))).unwrap_or_default();
         a.setInformativeText(&NSString::from_str(&format!("The link leads to a file that isn’t there. It would go in {place}.")));
         a.addButtonWithTitle(ns_string!("Make File"));
         a.addButtonWithTitle(ns_string!("Cancel"));

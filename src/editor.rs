@@ -217,6 +217,11 @@ impl Core {
         }
     }
 
+    fn in_code(&self, ci: usize) -> bool {
+        let p = self.parsed();
+        matches!(p.lines[p.line_at(ci)].kind, Kind::Code { .. })
+    }
+
     /// Some of its words run from right to left.
     fn has_rtl(&self, ci: usize) -> bool {
         let p = self.parsed();
@@ -1548,6 +1553,10 @@ define_class!(
             match how {
                 PIPE | BREAK if self.ivars().has_rtl(ci) => NSControlCharacterAction::ParagraphBreak,
                 h if h > NOTHING => NSControlCharacterAction::Whitespace,
+                // Where letters run both ways and marks are hidden, the Mac can
+                // look for the next tab stop for ever. In a sentence a tab is
+                // only a space.
+                _ if a == NSControlCharacterAction::HorizontalTab && self.ivars().has_rtl(ci) && !self.ivars().in_code(ci) => NSControlCharacterAction::Whitespace,
                 _ => a,
             }
         }
@@ -1565,6 +1574,7 @@ define_class!(
                     let rel = ci - q.starts[i];
                     q.lines[i].objects.iter().find(|o| o.range.start == rel).map_or(1.0, |o| core.drawn(&q.lines[i], o, core.room(i, &q.lines[i], rel)).size.width)
                 }
+                0 => core.size.get() * 0.3,
                 _ => core.size.get() * 0.2,
             };
             NSRect::new(p, NSSize::new(w, 1.0))
@@ -2204,6 +2214,10 @@ impl TextView {
             s = s.replace("\r\n", "\n").replace('\r', "\n");
             // A line break inside a cell would end the table there.
             s = if self.in_row() { s.replace('\n', " ") } else { s.replace('\n', self.line_ending()) };
+        }
+        if self.in_row() && s.contains('|') {
+            // As when it is typed: a bare one would start a new cell.
+            s = s.replace("\\|", "|").replace('|', "\\|");
         }
         self.edit(self.sel(), &s, None);
         self.scrollRangeToVisible(self.sel());
@@ -3064,9 +3078,12 @@ impl TextView {
         if !l.cells.is_empty() {
             let end = if matches!(l.kind, Kind::Row(RowKind::Header)) && i + 1 < p.lines.len() { i + 1 } else { i };
             let e = p.starts[end] + p.lines[end].len;
-            let row = format!("{nl}|{}", "  |".repeat(l.cells.len()));
+            // In a quote or a list the row starts as the one above it.
+            let lead: Vec<u16> = self.text().encode_utf16().skip(p.starts[end]).take(p.lines[end].prefix.min(p.lines[end].len)).collect();
+            let lead = String::from_utf16_lossy(&lead).trim_end_matches('|').to_owned();
+            let row = format!("{nl}{lead}|{}", "  |".repeat(l.cells.len()));
             if self.edit(NSRange::new(e, 0), &row, None) {
-                self.setSelectedRange(NSRange::new(e + nl.len() + 3, 0));
+                self.setSelectedRange(NSRange::new(e + nl.len() + lead.encode_utf16().count() + 3, 0));
             }
             return;
         }
@@ -3139,6 +3156,8 @@ impl TextView {
             if let Some(to) = to {
                 self.setSelectedRange(NSRange::new(to, 0));
                 self.scrollRangeToVisible(NSRange::new(to, 0));
+            } else if !back {
+                self.command(catchword::edit::Cmd::Row { below: true }, "Row Below");
             }
             return true;
         }
@@ -3235,7 +3254,10 @@ impl TextView {
         let Some(at) = p.starts.get(line).copied() else { return };
         let t: String = String::from_utf16_lossy(&self.text().encode_utf16().skip(at).take(p.lines[line].len).collect::<Vec<_>>());
         let n = |s: &str| s.encode_utf16().count();
-        let hit = t.find(words).or_else(|| t.to_lowercase().find(&words.to_lowercase()).filter(|i| t.is_char_boundary(*i)));
+        let words = words.trim();
+        let low: Vec<char> = words.chars().flat_map(char::to_lowercase).collect();
+        let same = |s: &str| s.chars().flat_map(char::to_lowercase).take(low.len()).eq(low.iter().copied());
+        let hit = t.find(words).or_else(|| t.char_indices().map(|(i, _)| i).find(|i| same(&t[*i..])));
         let r = hit.map_or(NSRange::new(at + p.lines[line].prefix, 0), |i| NSRange::new(at + n(&t[..i]), n(words)));
         self.setSelectedRange(r);
         self.show_at(at, self.visibleRect().size.height * 0.3);

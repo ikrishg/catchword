@@ -2,7 +2,7 @@
 
 A theme is a small text file ending in `.theme`. Choose View, Theme, Open Themes Folder: the first time, an example is put there to change. New themes show up in the menu straight away.
 
-Each line is `name = value`. Lines that start with `#` are notes. Whatever you leave out stays as in the first theme.
+Each line is `name = value`. Lines that start with `#` are notes. Whatever you leave out stays as in the first theme, except that `line` and `wash` follow `ink`. Give it a name that no other theme has.
 
 | Name | What it sets |
 | --- | --- |

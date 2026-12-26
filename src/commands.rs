@@ -129,6 +129,12 @@ impl TextView {
     }
 
     #[cfg(feature = "dev")]
+    pub fn any(&self, n: usize) -> &'static str {
+        let all: Vec<_> = ALL.iter().flat_map(|a| a.iter()).map(|i| i.0).collect();
+        all[n % all.len()]
+    }
+
+    #[cfg(feature = "dev")]
     pub fn by_name(&self, name: &str) -> bool {
         ALL.iter().flat_map(|a| a.iter()).find(|i| i.0 == name).is_some_and(|i| self.command(i.3, i.0))
     }

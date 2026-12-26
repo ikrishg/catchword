@@ -14,14 +14,15 @@ Checked against [Typora's own documentation](https://support.typora.io) on 26 De
 | | Headings, `#` and underlined | has it | |
 | | Paragraphs and line breaks | has it | |
 | | Quotes, nested | has it | |
-| | Bullet and numbered lists, nested | has it | |
+| | Bullet and numbered lists, nested | has it | Return counts on; items further down are not numbered again |
 | | Task lists, ticked by a click | has it | Also in table cells |
 | | Code blocks | has it | |
-| | Code blocks: colours by language | differs | About 80 language names; comments, strings and the language's own words |
+| | Code blocks: colours by language | differs | About 30 languages; comments, strings and the language's own words |
 | | Code blocks: line numbers | not yet | |
 | | Code blocks: copy the contents | has it | Edit > Copy As > Code Block |
 | | Tables, with alignment | has it | |
-| | Table: add, delete and move rows and columns | has it | Return adds a row |
+| | Table: add, delete and move rows and columns | has it | Return adds a row, and so does Tab in the last cell |
+| | Table: choose its size when it is made | differs | A new one is three by three |
 | | Table: set the alignment | has it | |
 | | Table: drag to change its size | differs | Rows and columns are added one at a time |
 | | Footnotes | differs | A click goes to the text of the note; no preview |
@@ -31,6 +32,7 @@ Checked against [Typora's own documentation](https://support.typora.io) on 26 De
 | | Callouts (GitHub alerts) | has it | |
 | | Links, reference links, bare addresses | has it | |
 | | Links to headings and other Markdown files | has it | A link to a missing file offers to make it |
+| | Links to other local files | not yet | Only web, mail and Markdown links open |
 | | Emphasis, strong, code, strikethrough | has it | |
 | | Highlight, superscript, subscript | has it | Each can be turned off; `x^2^` and `H~2~O` start off |
 | | Underline, `<kbd>` and other inline HTML | has it | `u` `kbd` `mark` `sub` `sup` `b` `i` `s` `a` `br` `img`; others show as source |
@@ -42,7 +44,7 @@ Checked against [Typora's own documentation](https://support.typora.io) on 26 De
 | | Smart punctuation | has it | Off until turned on; changes what is in the file |
 | | Shortcuts for headings, lists, quotes, code and styles | has it | Mostly the same keys. Text size keeps the Mac's own, so raising a heading is Control-Command-= |
 | | Select or delete a word, line or styled words | has it | |
-| | Move, copy or delete a line | has it | Control-Command with the arrows; also table rows |
+| | Move, copy or delete a line | has it | Control-Command with the arrows moves, Shift-Command-D copies, Shift-Command-Delete deletes. Moving and deleting work on table rows too |
 | | Indent and outdent lists | has it | |
 | | Paste rich text as Markdown | has it | |
 | | Copy as Markdown, HTML, plain and rich text | has it | |
@@ -70,13 +72,13 @@ Checked against [Typora's own documentation](https://support.typora.io) on 26 De
 | | Open recent, reopen a closed file | has it | |
 | | Tabs | has it | The Mac's own window tabs |
 | | Files come back at the next start | has it | In the same tabs |
-| | Folder sidebar with tree and list | differs | A tree only; it stays hidden until asked for |
-| | Search in a folder | has it | A capital letter makes case count |
+| | Folder sidebar with tree and list | differs | A tree only, without the same folders as the search; it stays hidden until asked for |
+| | Search in a folder | has it | A capital letter makes case count. Markdown and text files as they are on disk, up to 20 MB each; hidden folders, linked ones and those that programs fill, such as `node_modules` and `build`, are left out |
 | | Open quickly | has it | Shift-Command-O |
 | | Several encodings | differs | UTF-8 only; other files open read-only |
 | **Views** | | | |
 | | Outline | has it | In the sidebar, or as a menu |
-| | Focus mode, typewriter mode | has it | F8, F9 |
+| | Focus mode, typewriter mode | has it | F8, F9; on most keyboards with fn |
 | | Full screen | has it | |
 | | Zoom | has it | As text size |
 | | Always on top | has it | View, Keep on Top |
@@ -86,6 +88,7 @@ Checked against [Typora's own documentation](https://support.typora.io) on 26 De
 | | Themes in CSS | differs | [Themes](themes.md) are short text files with fonts, sizes and colours. CSS needs a web view, and there is none |
 | **Out and in** | | | |
 | | Print | has it | |
+| | Choose margins, header and footer for a PDF | not yet | It takes the paper from Page Setup |
 | | PDF, with bookmarks | has it | Links work as well |
 | | HTML, styled and plain | has it | A styled page carries its pictures; scripts in the text are not run |
 | | Picture of the page | has it | PNG |
@@ -94,6 +97,7 @@ Checked against [Typora's own documentation](https://support.typora.io) on 26 De
 | **The rest** | | | |
 | | VoiceOver | has it | It reads the finished text, says headings and ticks, and leaves the marks out |
 | | Input methods | has it | |
-| | Right-to-left text | has it | A line, a list or a table goes the way of its first letter |
-| | Very large files | differs | 1 MB is quick; in 5 MB and more, typing lags |
+| | Right-to-left text | has it | Each line goes the way of its first letter, and a table as a whole |
+| | Very large files | differs | 1 MB is quick; in 5 MB and more, typing lags; over 32 MB it does not open |
+| | Other languages in menus | not yet | English only |
 | | Windows and Linux | not yet | Mac only |

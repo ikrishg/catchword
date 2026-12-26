@@ -233,7 +233,13 @@ fn step(cmd: &str, rest: &str) -> f64 {
                     std::fs::write(format!("{t}.sel"), format!("{} {}", s.location, s.length)).unwrap();
                 }
                 let len = v.text().encode_utf16().count();
-                match rnd(10) {
+                match rnd(13) {
+                    // Any command of the menus.
+                    10.. => {
+                        let name = v.any(rnd(10_000));
+                        said(format!("command {name}"));
+                        v.by_name(name);
+                    }
                     0..=2 => {
                         let part = parts[rnd(parts.len())];
                         said(format!("type {part}"));

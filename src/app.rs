@@ -172,10 +172,10 @@ pub fn recent() -> Vec<PathBuf> {
 
 /// A path as people write it, from the home folder.
 pub fn tilde(p: &Path) -> String {
-    let s = p.to_string_lossy().into_owned();
-    match std::env::var("HOME") {
-        Ok(h) if s.starts_with(&h) => format!("~{}", &s[h.len()..]),
-        _ => s,
+    match std::env::var_os("HOME").and_then(|h| p.strip_prefix(h).ok()) {
+        Some(r) if r.as_os_str().is_empty() => "~".to_owned(),
+        Some(r) => format!("~/{}", r.display()),
+        None => p.to_string_lossy().into_owned(),
     }
 }
 
@@ -219,14 +219,16 @@ pub fn make_in(dir: &Path) {
 
 /// Asks for a new name for a file or a folder.
 pub fn rename(path: &Path) {
-    if let Some(p) = pages().into_iter().find(|p| p.path() == path) {
+    // Windows know the real path; the sidebar may have come through a link.
+    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    if let Some(p) = pages().into_iter().find(|p| p.path() == real) {
         p.rename();
         return;
     }
     let old = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let Some(name) = crate::window::ask_name(mtm(), &old, path.extension().filter(|_| path.is_file()).map(|e| e.to_string_lossy().into_owned())) else { return };
     // Files that are open would lose their folder.
-    if path.is_dir() && pages().iter().any(|p| p.path().starts_with(path)) {
+    if path.is_dir() && pages().iter().any(|p| p.path().starts_with(&real)) {
         return alert("Files in that folder are open.", "Close them first.");
     }
     if let Err(e) = catchword::doc::move_file(path, &path.with_file_name(name)) {
@@ -245,7 +247,8 @@ pub fn copy_file(path: &Path) {
 }
 
 pub fn trash(path: &Path) {
-    if pages().iter().any(|p| p.path().starts_with(path)) {
+    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    if pages().iter().any(|p| p.path().starts_with(&real)) {
         return alert("That is open in a window.", "Close it first.");
     }
     let u = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));

@@ -300,10 +300,25 @@ pub fn run(text: &str, p: &Parsed, sel: Range<usize>, cmd: Cmd) -> Option<Change
             Some(Change { range: ra.start..rb.end, new: format!("{y}{mid}{x}"), select: go(sel.start)..go(sel.end) })
         }
         Cmd::CopyLines => {
-            let r = t.span(&t.lines(&sel));
+            let ls = t.lines(&sel);
+            let mut nl = t.nl.to_owned();
+            for tb in &p.tables {
+                if ls.end <= tb.lines.start || ls.start >= tb.lines.start + 2 {
+                    continue;
+                }
+                // A second heading row, or a second line under it, would end the
+                // table. A whole one can be copied, with a line between them.
+                if ls.start > tb.lines.start || ls.end < tb.lines.end {
+                    return None;
+                }
+                if ls.end == tb.lines.end {
+                    nl = t.nl.repeat(2);
+                }
+            }
+            let r = t.span(&ls);
             let s = t.get(r.clone());
-            let by = len(&s) + t.nl.len();
-            Some(Change { range: r.end..r.end, new: format!("{}{s}", t.nl), select: sel.start + by..sel.end + by })
+            let by = len(&s) + nl.len();
+            Some(Change { range: r.end..r.end, new: format!("{nl}{s}"), select: sel.start + by..sel.end + by })
         }
         Cmd::DeleteLines => {
             let ls = t.lines(&sel);
@@ -579,6 +594,18 @@ fn list(t: &Text, sel: Range<usize>, kind: List) -> Option<Change> {
     }))
 }
 
+struct Row {
+    cells: Vec<String>,
+    /// The row as it stands in the file and where its cells start, until changed.
+    was: Option<(String, Vec<usize>)>,
+}
+
+/// What stands before the first pipe of a table's row.
+fn lead(t: &Text, i: usize) -> String {
+    let (l, s) = (&t.p.lines[i], t.p.starts[i]);
+    t.get(s..s + l.prefix.min(l.len)).trim_end_matches('|').to_owned()
+}
+
 fn table(t: &Text, sel: Range<usize>, cmd: Cmd) -> Option<Change> {
     let i = t.p.line_at(sel.start);
     let tb = t.p.tables.iter().find(|b| b.lines.contains(&i))?;
@@ -587,17 +614,21 @@ fn table(t: &Text, sel: Range<usize>, cmd: Cmd) -> Option<Change> {
     let nl = t.nl;
     let mut col = l.cells.partition_point(|c| c.outer.end < rel).min(tb.aligns.len().saturating_sub(1));
     let mut row = i - tb.lines.start;
-    let lead = t.get(t.p.starts[i]..t.p.starts[i] + l.prefix.min(l.len));
-    let lead = lead.trim_end_matches('|').to_owned();
-    // Every row, with as many cells as there are columns.
-    let mut rows: Vec<Vec<String>> = tb
+    // What stands before each row: the marks of a quote, or a list's mark at the
+    // first and spaces at the rest. It belongs to the place, not to the row.
+    let mut leads: Vec<String> = tb.lines.clone().map(|i| lead(t, i)).collect();
+    // Every row, with at least as many cells as there are columns, and as it is
+    // written. Rows that a command doesn't change keep their spaces.
+    let mut rows: Vec<Row> = tb
         .lines
         .clone()
-        .map(|i| {
+        .zip(&leads)
+        .map(|(i, lead)| {
             let (l, s) = (&t.p.lines[i], t.p.starts[i]);
-            let mut r: Vec<String> = l.cells.iter().map(|c| t.get(s + c.inner.start..s + c.inner.end)).collect();
-            r.resize(tb.aligns.len(), String::new());
-            r
+            let mut cells: Vec<String> = l.cells.iter().map(|c| t.get(s + c.inner.start..s + c.inner.end)).collect();
+            cells.resize(cells.len().max(tb.aligns.len()), String::new());
+            let n = len(lead);
+            Row { cells, was: Some((t.get(s + n..s + l.len), l.cells.iter().map(|c| c.inner.start.saturating_sub(n)).collect())) }
         })
         .collect();
     let range = t.span(&tb.lines);
@@ -609,7 +640,9 @@ fn table(t: &Text, sel: Range<usize>, cmd: Cmd) -> Option<Change> {
         Cmd::Row { below } => {
             // Above the first row there is only its heading.
             let at = if row < 2 { 2 } else { row + usize::from(below) };
-            rows.insert(at.min(rows.len()), vec![String::new(); tb.aligns.len()]);
+            let at = at.min(rows.len());
+            rows.insert(at, Row { cells: vec![String::new(); tb.aligns.len()], was: None });
+            leads.insert(at, leads[1].clone());
             (row, col) = (at, 0);
         }
         Cmd::DeleteRow => {
@@ -617,6 +650,7 @@ fn table(t: &Text, sel: Range<usize>, cmd: Cmd) -> Option<Change> {
                 return None;
             }
             rows.remove(row);
+            leads.remove(row);
             row = if row < rows.len() { row } else { row - 1 };
             if row == 1 {
                 row = 0;
@@ -625,7 +659,7 @@ fn table(t: &Text, sel: Range<usize>, cmd: Cmd) -> Option<Change> {
         Cmd::MoveRow(up) => {
             // The heading row trades places with the first one below it.
             let to = match (row, up) {
-                (0, true) => return None,
+                (0, true) | (1, _) => return None,
                 (0, false) => 2,
                 (2, true) => 0,
                 (r, true) => r - 1,
@@ -640,7 +674,8 @@ fn table(t: &Text, sel: Range<usize>, cmd: Cmd) -> Option<Change> {
         Cmd::Column { right } => {
             let at = col + usize::from(right);
             for (n, r) in rows.iter_mut().enumerate() {
-                r.insert(at, if n == 1 { "---".into() } else { String::new() });
+                r.was = None;
+                r.cells.insert(at, if n == 1 { "---".into() } else { String::new() });
             }
             col = at;
         }
@@ -649,17 +684,22 @@ fn table(t: &Text, sel: Range<usize>, cmd: Cmd) -> Option<Change> {
                 return run_delete(t, tb);
             }
             rows.iter_mut().for_each(|r| {
-                r.remove(col);
+                r.was = None;
+                r.cells.remove(col);
             });
             col = col.min(tb.aligns.len() - 2);
         }
         Cmd::MoveColumn(left) => {
             let to = if left { col.checked_sub(1)? } else { Some(col + 1).filter(|c| *c < tb.aligns.len())? };
-            rows.iter_mut().for_each(|r| r.swap(col, to));
+            rows.iter_mut().for_each(|r| {
+                r.was = None;
+                r.cells.swap(col, to);
+            });
             col = to;
         }
         Cmd::Align(a) => {
-            rows[1][col] = match a {
+            rows[1].was = None;
+            rows[1].cells[col] = match a {
                 None => "---",
                 Some(Align::Left) => ":---",
                 Some(Align::Center) => ":---:",
@@ -675,9 +715,16 @@ fn table(t: &Text, sel: Range<usize>, cmd: Cmd) -> Option<Change> {
         if n > 0 {
             new.push_str(nl);
         }
-        new.push_str(&lead);
+        new.push_str(&leads[n]);
+        if let Some((was, starts)) = &r.was {
+            if n == row {
+                at = range.start + len(&new) + starts.get(col).copied().unwrap_or(len(was));
+            }
+            new.push_str(was);
+            continue;
+        }
         new.push('|');
-        for (k, c) in r.iter().enumerate() {
+        for (k, c) in r.cells.iter().enumerate() {
             if (n, k) == (row, col) {
                 at = range.start + len(&new) + 1;
             }
@@ -791,10 +838,29 @@ mod tests {
         assert_eq!(go(T, Cmd::DeleteTable), "x\n\n^");
         assert_eq!(go("> | a |\n> | - |\n> | ^b |", Cmd::Column { right: true }), "> | a |  |\n> | - | --- |\n> | b | ^ |");
         assert_eq!(go("a^", Cmd::NewTable(2, 2)), "a\n\n| ^ |  |\n| --- | --- |\n|  |  |");
-        assert_eq!(go("a | b\n-|-\n1^", Cmd::Row { below: true }), "| a | b |\n| - | - |\n| 1 |  |\n| ^ |  |");
+        assert_eq!(go("a | b\n-|-\n1^", Cmd::Row { below: true }), "a | b\n-|-\n1\n| ^ |  |");
     }
 
     /// Every command on every place of a hard text gives a valid change.
+    #[test]
+    fn tables_keep_what_a_command_does_not_change() {
+        // Spaces and cells past the last column stay.
+        assert_eq!(go("|  a  | b |\n|--|--|\n| ^1 | 2 | 3 |\n|x|y|", Cmd::MoveRow(false)), "|  a  | b |\n|--|--|\n|x|y|\n| ^1 | 2 | 3 |");
+        assert_eq!(go("|a|b|\n|--|--|\n| ^1 | 2 | 3 |", Cmd::Row { below: true }), "|a|b|\n|--|--|\n| 1 | 2 | 3 |\n| ^ |  |");
+        assert_eq!(go("|a|b|\n|--|--|\n| ^1 | 2 | 3 |", Cmd::DeleteColumn), "| b |\n| -- |\n| ^2 | 3 |");
+        // The mark of a list stays at the first row, whichever has the cursor.
+        assert_eq!(go("- | a |\n  | - |\n  | 1 |\n  | ^2 |", Cmd::MoveRow(true)), "- | a |\n  | - |\n  | ^2 |\n  | 1 |");
+        assert_eq!(go("- | ^a |\n  | - |\n  | 1 |", Cmd::MoveRow(false)), "- | 1 |\n  | - |\n  | ^a |");
+        // The line under the heading row stays where it is.
+        for c in [Cmd::MoveRow(true), Cmd::MoveRow(false), Cmd::MoveLines(true), Cmd::MoveLines(false), Cmd::CopyLines] {
+            let s = "| a |\n| - |\n| 1 |";
+            assert!(run(s, &parse(s), 8..8, c).is_none());
+        }
+        let s = "| a |\n| - |\n| 1 |";
+        assert!(run(s, &parse(s), 2..2, Cmd::CopyLines).is_none());
+        assert_eq!(run(s, &parse(s), 0..len(s), Cmd::CopyLines).unwrap().new, format!("\n\n{s}"));
+    }
+
     #[test]
     fn commands_hold_anywhere() {
         let text = "# é **a** ==b==\n\n> [!TIP]\n> - [ ] 👩🏽‍💻 `c`\n\n1. x[^1]\n   - नमस्ते\n\n| a | b |\n|---|---|\n| [ ] | *c* <br> |\n\nT\n===\n```rust\nfn a()\n```\n[^1]: n\n\n---\n";
@@ -831,6 +897,10 @@ mod tests {
                 Cmd::DeleteRow,
                 Cmd::DeleteColumn,
                 Cmd::MoveRow(false),
+                Cmd::MoveRow(true),
+                Cmd::Row { below: true },
+                Cmd::MoveColumn(true),
+                Cmd::Align(Some(Align::Center)),
                 Cmd::MoveColumn(false),
                 Cmd::Align(None),
             ];
