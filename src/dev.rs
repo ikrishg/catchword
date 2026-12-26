@@ -161,6 +161,18 @@ fn step(cmd: &str, rest: &str) -> f64 {
             p.arrange();
         }
         "press" => p.press(rest),
+        "speak" => {
+            let r = NSRange::new(n()[0] as usize, n()[1] as usize);
+            // SAFETY: the same call VoiceOver makes.
+            let a: Option<Retained<NSString>> = unsafe { objc2::msg_send![&**v, accessibilityStringForRange: r] };
+            println!("{:?}", a.unwrap().to_string());
+        }
+        "find" => {
+            let i = NSMenuItem::new(mtm);
+            i.setTag(n()[0] as isize);
+            // SAFETY: the sender has a tag, which is all that is read from it.
+            unsafe { v.performTextFinderAction(Some(&i)) };
+        }
         "save" => println!("saved {}", p.save()),
         "text" => println!("{:?}", v.text()),
         "at" => {

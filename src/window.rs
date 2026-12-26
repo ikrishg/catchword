@@ -7,7 +7,7 @@ use catchword::markdown::words;
 use catchword::watch::{Seen, Watch, watch};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::*;
 use objc2_foundation::*;
 use std::cell::{Cell, RefCell};
@@ -33,6 +33,7 @@ pub struct Page {
     scroll: Retained<NSScrollView>,
     foot: Foot,
     outline: Retained<NSButton>,
+    fade: Retained<Fade>,
     delegate: RefCell<Option<Retained<WindowDelegate>>>,
     _text: Retained<TextDelegate>,
     pub doc: RefCell<Doc>,
@@ -151,6 +152,39 @@ define_class!(
     }
 );
 
+define_class!(
+    // SAFETY: NSView may be subclassed; no Drop is implemented.
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "CWFade"]
+    #[ivars = bool]
+    /// Lets lines of text fade out at the edge of the page instead of being cut.
+    pub struct Fade;
+
+    impl Fade {
+        #[unsafe(method(drawRect:))]
+        fn draw(&self, _r: NSRect) {
+            let c = &colors().paper;
+            let g = NSGradient::initWithStartingColor_endingColor(NSGradient::alloc(), c, &c.colorWithAlphaComponent(0.0));
+            if let Some(g) = g {
+                g.drawInRect_angle(self.bounds(), if *self.ivars() { 270.0 } else { 90.0 });
+            }
+        }
+
+        #[unsafe(method(hitTest:))]
+        fn hit(&self, _p: NSPoint) -> *mut NSView {
+            std::ptr::null_mut()
+        }
+    }
+);
+
+impl Fade {
+    fn new(mtm: MainThreadMarker, top: bool, frame: NSRect) -> Retained<Fade> {
+        // SAFETY: the designated initialiser of the superclass.
+        unsafe { msg_send![super(Fade::alloc(mtm).set_ivars(top)), initWithFrame: frame] }
+    }
+}
+
 impl WindowDelegate {
     fn page(&self) -> Option<Rc<Page>> {
         self.ivars().page.upgrade()
@@ -170,6 +204,10 @@ impl Host for Page {
     }
 
     fn follow(&self, link: &str) {
+        if cfg!(feature = "dev") {
+            println!("follow {link}");
+            return;
+        }
         let lower = link.to_ascii_lowercase();
         if ["https://", "http://", "mailto:"].iter().any(|s| lower.starts_with(s)) {
             let url = NSURL::URLWithString(&NSString::from_str(link));
@@ -278,6 +316,7 @@ impl Page {
                 scroll,
                 foot,
                 outline,
+                fade: Fade::new(mtm, true, NSRect::new(NSPoint::new(0.0, b.size.height - 18.0), NSSize::new(b.size.width, 18.0))),
                 delegate: RefCell::new(None),
                 _text: text,
                 doc: RefCell::new(doc),
@@ -326,6 +365,11 @@ impl Page {
             content.addSubview(v);
         }
         content.addSubview(&page.foot.note);
+        let low = Fade::new(mtm, false, NSRect::new(NSPoint::new(0.0, FOOT), NSSize::new(b.size.width, 18.0)));
+        low.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewMaxYMargin);
+        page.fade.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewMinYMargin);
+        content.addSubview(&low);
+        content.addSubview(&page.fade);
 
         let holder = NSView::initWithFrame(NSView::alloc(mtm), NSRect::new(NSPoint::ZERO, NSSize::new(38.0, 28.0)));
         page.outline.setFrame(NSRect::new(NSPoint::new(2.0, 2.0), NSSize::new(26.0, 24.0)));
@@ -660,6 +704,7 @@ impl Page {
 
     /// The next heading, set at the foot of the page as printers did.
     fn catchword(&self) {
+        self.fade.setHidden(self.scroll.isFindBarVisible());
         let (_, below) = self.view.around();
         if self.next.replace(below) == below && below.is_none() {
             return;

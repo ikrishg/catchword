@@ -72,7 +72,8 @@ pub struct Core {
     /// The cursor counts once the person has clicked or typed.
     engaged: Cell<bool>,
     tracking: Cell<bool>,
-    quiet: Cell<bool>,
+    /// Too narrow for tables at their full size.
+    narrow: Cell<bool>,
     pressed: Cell<Option<usize>>,
     tick: Cell<Option<(usize, Instant)>>,
     styles: RefCell<HashMap<u32, Retained<NSParagraphStyle>>>,
@@ -132,8 +133,8 @@ impl Core {
             Kind::Heading(2) => look(1.3, bold, 1.75, 1.4, 0.0),
             Kind::Heading(3) => look(1.1, bold, 1.6, 0.7, 0.0),
             Kind::Heading(_) => look(1.0, bold, 1.6, 0.5, 0.0),
-            Kind::Row(RowKind::Header) => look(0.82, bold, 1.4, 0.0, 0.0),
-            Kind::Row(RowKind::Body) => look(0.92, TEXT, 1.4, 0.0, 0.0),
+            Kind::Row(RowKind::Header) => look(if self.narrow.get() { 0.72 } else { 0.82 }, bold, 1.4, 0.0, 0.0),
+            Kind::Row(RowKind::Body) => look(if self.narrow.get() { 0.8 } else { 0.92 }, TEXT, 1.4, 0.0, 0.0),
             Kind::Row(RowKind::Delimiter) => sliver,
             Kind::Underline if !active => sliver,
             Kind::Fence { .. } if !active => look(0.4, MONO, 0.6, 0.0, 0.0),
@@ -304,6 +305,7 @@ impl Core {
         if !self.source.get() && !p.tables.is_empty() {
             let units: Vec<u16> = text.encode_utf16().collect();
             let (left, column) = self.column(width);
+            let (body, header) = if self.narrow.get() { (0.8, 0.72) } else { (0.92, 0.82) };
             for t in &p.tables {
                 let mut natural: Vec<f64> = Vec::new();
                 let mut least: Vec<f64> = Vec::new();
@@ -316,7 +318,7 @@ impl Core {
                     }
                     indent = self.indent(l);
                     let head = k == RowKind::Header;
-                    let base = if head { s * 0.82 } else { s * 0.92 };
+                    let base = if head { s * header } else { s * body };
                     // Header and body sizes differ; the cache is for body size.
                     let scale = base / (s * 0.92);
                     let line = &units[p.starts[i]..p.starts[i] + l.len];
@@ -353,11 +355,11 @@ impl Core {
                             }
                             let mono = flags & (CODE | HTML) != 0;
                             let scale = if mono { scale * 0.86 } else { scale };
-                            for part in line[at..end].split_inclusive(|u| *u == 32) {
+                            for part in line[at..end].split_inclusive(|u| matches!(*u, 32 | 45 | 47)) {
                                 let w = self.measure(part, head || flags & BOLD != 0, mono, s * 0.92) * scale;
                                 total += w;
                                 word += w;
-                                if part.last() == Some(&32) {
+                                if matches!(part.last(), Some(32 | 45 | 47)) {
                                     least[n] = least[n].max(word);
                                     word = 0.0;
                                 }
@@ -369,10 +371,10 @@ impl Core {
                     }
                 }
                 for (n, l) in natural.iter_mut().zip(&mut least) {
-                    *n = n.max(s * 1.2).ceil() + 3.0;
-                    *l = l.max(s * 1.2).ceil() + 3.0;
+                    *n = (n.max(s * 1.2) * 1.01).ceil() + 5.0;
+                    *l = (l.max(s * 1.2) * 1.01).ceil() + 5.0;
                 }
-                let gap = if width < s * 34.0 { s } else { s * 1.5 };
+                let gap = if self.narrow.get() { s * 0.7 } else { s * 1.5 };
                 let gaps = gap * (natural.len().max(1) - 1) as f64;
                 let want: f64 = natural.iter().sum::<f64>() + gaps;
                 let mut x0 = left + indent;
@@ -500,6 +502,14 @@ impl Core {
         }
         let (x, w) = (g.x.get(cell).copied().unwrap_or(0.0), g.w.get(cell).copied().unwrap_or(40.0));
         let c = &l.cells[cell];
+        // Hidden characters at the start all stand for the first one that shows.
+        let mut shows = c.inner.start;
+        for m in l.runs.iter().filter(|m| m.flags & MARK != 0 && m.flags & CODE == 0) {
+            if m.range.start == shows && self.active.get() != Some(line) {
+                shows = m.range.end;
+            }
+        }
+        let rel = if rel == c.outer.end { rel } else { rel.max(shows) };
         if r.cell != cell {
             r.cell = cell;
             r.first = rel;
@@ -574,7 +584,13 @@ fn share(natural: &[f64], least: &[f64], room: f64) -> Vec<f64> {
     }
     let floor: f64 = least.iter().sum();
     if floor >= room {
-        return least.iter().map(|l| (l * room / floor).max(12.0).floor()).collect();
+        // Only the longest words are broken: find the width that makes the rest fit.
+        let (mut low, mut high) = (0.0, room);
+        for _ in 0..40 {
+            let cap = (low + high) / 2.0;
+            if least.iter().map(|l| l.min(cap)).sum::<f64>() > room { high = cap } else { low = cap }
+        }
+        return least.iter().map(|l| l.min(low).max(12.0).floor()).collect();
     }
     let mut w = least.to_vec();
     let mut left = room - floor;
@@ -734,7 +750,7 @@ impl Layout {
                 c.line.setFill();
                 // Joins with the next line of the same quote.
                 let next = p.lines.get(i + 1).filter(|n| n.quote > q).map_or(y1, |_| self.frag(at + l.full).origin.y.max(y1));
-                NSRectFill(rect(left + f64::from(q) * s * 1.2 + 1.0, y0, 2.0, next - y0));
+                fill(rect(left + f64::from(q) * s * 1.2 + 1.0, y0, 2.0, next - y0));
             }
             match l.kind {
                 Kind::Code { .. } | Kind::Fence { .. } => {
@@ -754,7 +770,7 @@ impl Layout {
                 Kind::Rule if core.active.get() != Some(i) => {
                     c.line.setFill();
                     let x = left + core.indent(l);
-                    NSRectFill(rect(x, ((y0 + y1) / 2.0).round(), measure - (x - left), 1.0));
+                    fill(rect(x, ((y0 + y1) / 2.0).round(), measure - (x - left), 1.0));
                 }
                 Kind::Row(k) if k != RowKind::Delimiter => {
                     if let Some((t, g)) = core.geo(i) {
@@ -763,10 +779,10 @@ impl Layout {
                         let w = t[g].x.last().zip(t[g].w.last()).map_or(measure, |(x1, w)| x1 + w - x);
                         if k == RowKind::Header {
                             c.soft.setFill();
-                            NSRectFill(rect(x, b, w, 1.0));
+                            fill(rect(x, b, w, 1.0));
                         } else if i + 1 < t[g].lines.end {
                             c.line.setFill();
-                            NSRectFill(rect(x, b - 1.0, w, 1.0));
+                            fill(rect(x, b - 1.0, w, 1.0));
                         }
                     }
                 }
@@ -894,6 +910,11 @@ impl Layout {
         c.red.setStroke();
         tick.stroke();
     }
+}
+
+/// `NSRectFill` ignores transparency, so this does not use it.
+fn fill(r: NSRect) {
+    NSRectFillUsingOperation(r, NSCompositingOperation::SourceOver);
 }
 
 /// A rectangle with only its top or bottom corners rounded.
@@ -1117,13 +1138,19 @@ define_class!(
     impl TextView {
         #[unsafe(method(setFrameSize:))]
         fn set_frame_size(&self, s: NSSize) {
+            let core = self.ivars();
             let old = self.frame().size.width;
+            let narrow = s.width < core.size.get() * 34.0;
+            let flip = core.narrow.replace(narrow) != narrow;
             if (old - s.width).abs() > 0.1 {
-                self.ivars().row.take();
-                self.ivars().measure_tables(s.width);
+                core.row.take();
+                core.measure_tables(s.width);
             }
             // SAFETY: the same call, passed on.
-            unsafe { msg_send![super(self), setFrameSize: s] }
+            let _: () = unsafe { msg_send![super(self), setFrameSize: s] };
+            if flip {
+                self.restyle();
+            }
         }
 
         #[unsafe(method(mouseDown:))]
@@ -1167,6 +1194,20 @@ define_class!(
             }
             // SAFETY: the same call, passed on.
             unsafe { msg_send![super(self), keyDown: e] }
+        }
+
+        #[unsafe(method(insertText:replacementRange:))]
+        fn insert_text(&self, s: &AnyObject, r: NSRange) {
+            let plain_text = s.downcast_ref::<NSString>().map(plain).or_else(|| s.downcast_ref::<NSAttributedString>().map(|a| plain(&a.string())));
+            if let Some(t) = plain_text.filter(|t| !t.is_empty())
+                && r.location == NSNotFound as usize
+                && !self.composing()
+                && self.type_in_cell(&t)
+            {
+                return;
+            }
+            // SAFETY: the same call, passed on.
+            unsafe { msg_send![super(self), insertText: s, replacementRange: r] }
         }
 
         #[unsafe(method(insertNewline:))]
@@ -1241,6 +1282,16 @@ define_class!(
                 Some(a) => self.toggle(p.starts[i] + a, false),
                 None => NSBeep(),
             }
+        }
+
+        #[unsafe(method_id(accessibilityStringForRange:))]
+        fn spoken_string(&self, r: NSRange) -> Option<Retained<NSString>> {
+            Some(NSString::from_str(&self.spoken(r)))
+        }
+
+        #[unsafe(method_id(accessibilityAttributedStringForRange:))]
+        fn spoken_attributed(&self, r: NSRange) -> Option<Retained<NSAttributedString>> {
+            Some(NSAttributedString::from_nsstring(&NSString::from_str(&self.spoken(r))))
         }
 
         #[unsafe(method(draggingEntered:))]
@@ -1472,6 +1523,40 @@ impl TextView {
         self.scrollPoint(NSPoint::new(0.0, y.max(0.0)));
     }
 
+    /// What VoiceOver says for a stretch of text: the words that show, and
+    /// whether a box is ticked. Hidden marks are left out.
+    pub fn spoken(&self, r: NSRange) -> String {
+        let core = self.ivars();
+        let (p, st) = (core.parsed(), self.storage());
+        let end = (r.location + r.length).min(st.length());
+        let s = st.string();
+        let mut out: Vec<u16> = Vec::new();
+        let mut run = NSRange::new(0, 0);
+        let mut at = r.location;
+        while at < end {
+            let how = hidden(&st, at, &mut run);
+            let stop = (run.location + run.length).clamp(at + 1, end);
+            if how == 0 {
+                out.extend((at..stop).map(|i| s.characterAtIndex(i)));
+            } else if how == PIPE {
+                out.extend(", ".encode_utf16());
+            } else if how == NOTHING && !core.source.get() {
+                let i = p.line_at(at);
+                let l = &p.lines[i];
+                let cells = l.cells.iter().filter_map(|c| c.task.map(|t| (c.inner.start + 1, t)));
+                let own = if let Some(Marker::Task { at, done }) = l.marker { Some((at, done)) } else { None };
+                for (a, done) in own.into_iter().chain(cells) {
+                    // A line is read from its start or from its first word.
+                    if (at..stop).contains(&(p.starts[i] + a)) {
+                        out.extend(if done { "ticked, " } else { "not ticked, " }.encode_utf16());
+                    }
+                }
+            }
+            at = stop;
+        }
+        String::from_utf16_lossy(&out)
+    }
+
     /// Brings the look of the text up to date with its characters.
     pub fn refresh(&self) {
         let core = self.ivars();
@@ -1531,6 +1616,7 @@ impl TextView {
         core.styles.borrow_mut().clear();
         core.widths.borrow_mut().clear();
         core.row.take();
+        core.narrow.set(self.frame().size.width < core.size.get() * 34.0);
         core.measure_tables(self.frame().size.width);
         core.active.set(self.wanted_active(self.sel()));
         let (st, p) = (self.storage(), core.parsed());
@@ -1557,7 +1643,7 @@ impl TextView {
     fn update_active(&self) {
         let core = self.ivars();
         // While an edit is under way, `refresh` follows and does this.
-        if core.tracking.get() || core.quiet.get() || core.styled.borrow().is_some() || self.composing() {
+        if core.tracking.get() || core.styled.borrow().is_some() || self.composing() {
             return;
         }
         let new = self.wanted_active(self.sel());
@@ -1743,6 +1829,26 @@ impl TextView {
     fn in_row(&self) -> bool {
         let p = self.ivars().parsed();
         p.lines.get(p.line_at(self.sel().location)).is_some_and(|l| !l.cells.is_empty()) && !self.ivars().source.get()
+    }
+
+    /// Typing in a table: a pipe is escaped, so it stays in its cell, and the
+    /// first word of an empty cell gets a space after it. False when the text
+    /// can go in as it is.
+    fn type_in_cell(&self, t: &str) -> bool {
+        let Some((p, i, rel)) = self.here() else { return false };
+        let l = &p.lines[i];
+        let Some(c) = l.cells.iter().find(|c| c.outer.end >= rel) else { return false };
+        let empty = c.inner.is_empty() && c.outer.end < l.len;
+        if !empty && !t.contains('|') {
+            return false;
+        }
+        let new = t.replace('|', "\\|");
+        let lead = if empty && c.outer.is_empty() { " " } else { "" };
+        let sel = self.sel();
+        if self.edit(sel, &format!("{lead}{new}{}", if empty { " " } else { "" }), None) {
+            self.setSelectedRange(NSRange::new(sel.location + lead.len() + new.encode_utf16().count(), 0));
+        }
+        true
     }
 
     /// Return: carries a list on, ends an empty item, adds a table row.
