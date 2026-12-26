@@ -1,0 +1,570 @@
+//! The sidebar: files of a folder, the outline, or a search. It is hidden until
+//! asked for.
+
+use crate::app;
+use crate::theme::colors;
+use crate::window::Page;
+use catchword::find;
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::*;
+use objc2_foundation::*;
+use std::cell::{Cell, OnceCell, RefCell};
+use std::path::{Path, PathBuf};
+use std::rc::Weak;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Show {
+    Files,
+    Outline,
+    Search,
+}
+
+pub struct NodeIvars {
+    title: String,
+    path: Option<PathBuf>,
+    folder: bool,
+    /// A heading's place, or a line of a file.
+    at: Option<usize>,
+    kids: OnceCell<Vec<Retained<Node>>>,
+}
+
+define_class!(
+    // SAFETY: NSObject has no rules for subclasses; no Drop is implemented.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "CWNode"]
+    #[ivars = NodeIvars]
+    pub struct Node;
+
+    unsafe impl NSObjectProtocol for Node {}
+);
+
+impl Node {
+    fn new(mtm: MainThreadMarker, title: String, path: Option<PathBuf>, folder: bool, at: Option<usize>) -> Retained<Node> {
+        let n = Node::alloc(mtm).set_ivars(NodeIvars { title, path, folder, at, kids: OnceCell::new() });
+        // SAFETY: a plain initialiser of the superclass.
+        unsafe { msg_send![super(n), init] }
+    }
+
+    /// A folder is read when it is opened, not before.
+    fn kids(&self) -> &[Retained<Node>] {
+        let i = self.ivars();
+        i.kids.get_or_init(|| match (&i.path, i.folder) {
+            (Some(p), true) => files(self.mtm(), p),
+            _ => Vec::new(),
+        })
+    }
+}
+
+fn files(mtm: MainThreadMarker, dir: &Path) -> Vec<Retained<Node>> {
+    find::list(dir)
+        .into_iter()
+        .map(|(p, folder)| {
+            let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            Node::new(mtm, name, Some(p), folder, None)
+        })
+        .collect()
+}
+
+define_class!(
+    // SAFETY: NSTableRowView may be subclassed; no Drop is implemented.
+    #[unsafe(super(NSTableRowView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "CWRow"]
+    struct Row;
+
+    /// The row in front has a quiet ground, not the system's loud one.
+    impl Row {
+        #[unsafe(method(drawBackgroundInRect:))]
+        fn ground(&self, _r: NSRect) {
+            if !self.isSelected() {
+                return;
+            }
+            let b = self.bounds();
+            let r = NSRect::new(NSPoint::new(8.0, 1.0), NSSize::new((b.size.width - 16.0).max(0.0), b.size.height - 2.0));
+            colors().line.setFill();
+            NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(r, 5.0, 5.0).fill();
+        }
+
+        #[unsafe(method(setSelected:))]
+        fn set_selected(&self, on: bool) {
+            // SAFETY: the same call, passed on.
+            let _: () = unsafe { msg_send![super(self), setSelected: on] };
+            self.setNeedsDisplay(true);
+        }
+    }
+);
+
+pub struct Ivars {
+    page: Weak<Page>,
+    list: Retained<NSOutlineView>,
+    field: Retained<NSSearchField>,
+    roots: RefCell<Vec<Retained<Node>>>,
+    show: Cell<Show>,
+    /// A search that has been overtaken stops when this moves on.
+    turn: Arc<AtomicUsize>,
+}
+
+define_class!(
+    // SAFETY: NSView may be subclassed; no Drop is implemented.
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "CWSide"]
+    #[ivars = Ivars]
+    pub struct Side;
+
+    unsafe impl NSObjectProtocol for Side {}
+
+    unsafe impl NSOutlineViewDataSource for Side {
+        #[unsafe(method(outlineView:numberOfChildrenOfItem:))]
+        fn count(&self, _o: &NSOutlineView, item: Option<&AnyObject>) -> isize {
+            match item.and_then(|i| i.downcast_ref::<Node>()) {
+                Some(n) => n.kids().len() as isize,
+                None => self.ivars().roots.borrow().len() as isize,
+            }
+        }
+
+        #[unsafe(method_id(outlineView:child:ofItem:))]
+        fn child(&self, _o: &NSOutlineView, i: isize, item: Option<&AnyObject>) -> Retained<AnyObject> {
+            let n = match item.and_then(|i| i.downcast_ref::<Node>()) {
+                Some(n) => n.kids()[i as usize].clone(),
+                None => self.ivars().roots.borrow()[i as usize].clone(),
+            };
+            Retained::into_super(Retained::into_super(n))
+        }
+
+        #[unsafe(method(outlineView:isItemExpandable:))]
+        fn expandable(&self, _o: &NSOutlineView, item: &AnyObject) -> bool {
+            item.downcast_ref::<Node>().is_some_and(|n| n.ivars().folder || n.ivars().kids.get().is_some_and(|k| !k.is_empty()))
+        }
+    }
+
+    unsafe impl NSControlTextEditingDelegate for Side {
+        #[unsafe(method(controlTextDidChange:))]
+        fn typed(&self, _n: &NSNotification) {
+            self.search();
+        }
+    }
+
+    unsafe impl NSTextFieldDelegate for Side {}
+    unsafe impl NSSearchFieldDelegate for Side {}
+
+    unsafe impl NSOutlineViewDelegate for Side {
+        #[unsafe(method_id(outlineView:viewForTableColumn:item:))]
+        fn cell(&self, _o: &NSOutlineView, _c: Option<&NSTableColumn>, item: &AnyObject) -> Option<Retained<NSView>> {
+            let n = item.downcast_ref::<Node>().map(|n| n.ivars());
+            let t = NSTextField::labelWithString(&NSString::from_str(n.map_or("", |n| &n.title)), self.mtm());
+            t.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+            t.setFont(Some(&NSFont::systemFontOfSize(12.5)));
+            let soft = n.is_some_and(|n| n.folder || (self.ivars().show.get() == Show::Search && n.at.is_some()));
+            let c = colors();
+            t.setTextColor(Some(if soft { &c.soft } else { &c.ink }));
+            // Held in the middle of the row at any height and width.
+            let holder = NSView::initWithFrame(NSView::alloc(self.mtm()), NSRect::new(NSPoint::ZERO, NSSize::new(200.0, 24.0)));
+            t.setFrame(NSRect::new(NSPoint::new(0.0, 3.0), NSSize::new(200.0, 17.0)));
+            t.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewMinYMargin | NSAutoresizingMaskOptions::ViewMaxYMargin);
+            holder.addSubview(&t);
+            Some(holder)
+        }
+
+        #[unsafe(method_id(outlineView:rowViewForItem:))]
+        fn row_view(&self, _o: &NSOutlineView, _i: &AnyObject) -> Option<Retained<NSTableRowView>> {
+            // SAFETY: a plain initialiser of the superclass.
+            let r: Retained<Row> = unsafe { msg_send![Row::alloc(self.mtm()), init] };
+            Some(Retained::into_super(r))
+        }
+    }
+
+    impl Side {
+        #[unsafe(method(pick:))]
+        fn pick(&self, _s: Option<&AnyObject>) {
+            let list = &self.ivars().list;
+            self.go(list.clickedRow());
+        }
+
+        #[unsafe(method(newHere:))]
+        fn new_here(&self, _s: Option<&AnyObject>) {
+            let dir = self.target().map(|p| if p.is_dir() { p } else { p.parent().map(Path::to_owned).unwrap_or(p) }).or_else(app::folder);
+            if let Some(d) = dir {
+                app::make_in(&d);
+                self.refresh();
+            }
+        }
+
+        #[unsafe(method(renameThis:))]
+        fn rename_this(&self, _s: Option<&AnyObject>) {
+            if let Some(p) = self.target() {
+                app::rename(&p);
+                self.refresh();
+            }
+        }
+
+        #[unsafe(method(copyThis:))]
+        fn copy_this(&self, _s: Option<&AnyObject>) {
+            if let Some(p) = self.target() {
+                app::copy_file(&p);
+                self.refresh();
+            }
+        }
+
+        #[unsafe(method(trashThis:))]
+        fn trash_this(&self, _s: Option<&AnyObject>) {
+            if let Some(p) = self.target() {
+                app::trash(&p);
+                self.refresh();
+            }
+        }
+
+        #[unsafe(method(revealThis:))]
+        fn reveal_this(&self, _s: Option<&AnyObject>) {
+            if let Some(p) = self.target() {
+                let u = NSURL::fileURLWithPath(&NSString::from_str(&p.to_string_lossy()));
+                NSWorkspace::sharedWorkspace().activateFileViewerSelectingURLs(&NSArray::from_retained_slice(&[u]));
+            }
+        }
+
+        #[unsafe(method(copyPath:))]
+        fn copy_path(&self, _s: Option<&AnyObject>) {
+            if let Some(p) = self.target() {
+                let b = crate::commands::board();
+                b.clearContents();
+                // SAFETY: the type name is a constant exported by AppKit.
+                b.setString_forType(&NSString::from_str(&p.to_string_lossy()), unsafe { NSPasteboardTypeString });
+            }
+        }
+
+        #[unsafe(method(tabThis:))]
+        fn tab_this(&self, _s: Option<&AnyObject>) {
+            if let Some(p) = self.target().filter(|p| p.is_file()) {
+                app::open_at(&p, app::Place::Tab);
+            }
+        }
+
+        #[unsafe(method(drawRect:))]
+        fn draw(&self, _r: NSRect) {
+            let c = colors();
+            c.paper.setFill();
+            NSRectFill(self.bounds());
+            c.wash.setFill();
+            NSRectFillUsingOperation(self.bounds(), NSCompositingOperation::SourceOver);
+        }
+
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, e: &NSEvent) {
+            // Return opens what is selected in the list.
+            if e.charactersIgnoringModifiers().is_some_and(|c| c.to_string() == "\r") {
+                self.go(self.ivars().list.selectedRow());
+                return;
+            }
+            // SAFETY: the same call, passed on.
+            unsafe { msg_send![super(self), keyDown: e] }
+        }
+    }
+);
+
+impl Side {
+    pub fn new(mtm: MainThreadMarker, page: Weak<Page>, frame: NSRect) -> Retained<Side> {
+        let list = NSOutlineView::new(mtm);
+        let field = NSSearchField::new(mtm);
+        let s = Side::alloc(mtm).set_ivars(Ivars {
+            page,
+            list: list.clone(),
+            field: field.clone(),
+            roots: RefCell::default(),
+            show: Cell::new(Show::Files),
+            turn: Arc::default(),
+        });
+        // SAFETY: the designated initialiser.
+        let s: Retained<Side> = unsafe { msg_send![super(s), initWithFrame: frame] };
+        let col = NSTableColumn::initWithIdentifier(NSTableColumn::alloc(mtm), ns_string!("name"));
+        list.addTableColumn(&col);
+        // SAFETY: the view implements what the list asks of it and holds the list.
+        unsafe {
+            list.setOutlineTableColumn(Some(&col));
+            list.setDataSource(Some(ProtocolObject::from_ref(&*s)));
+            NSOutlineView::setDelegate(&list, Some(ProtocolObject::from_ref(&*s)));
+            list.setTarget(Some(&s));
+            list.setAction(Some(sel!(pick:)));
+        }
+        col.setWidth(frame.size.width - 30.0);
+        col.setResizingMask(NSTableColumnResizingOptions::AutoresizingMask);
+        list.setHeaderView(None);
+        list.setBackgroundColor(&NSColor::clearColor());
+        list.setStyle(NSTableViewStyle::SourceList);
+        list.setSelectionHighlightStyle(NSTableViewSelectionHighlightStyle::None);
+        list.setRowHeight(24.0);
+        list.setIndentationPerLevel(13.0);
+        list.setFloatsGroupRows(false);
+        list.setColumnAutoresizingStyle(NSTableViewColumnAutoresizingStyle::LastColumnOnlyAutoresizingStyle);
+        let m = NSMenu::new(mtm);
+        for (t, a) in [
+            ("New File", Some(sel!(newHere:))),
+            ("Open in New Tab", Some(sel!(tabThis:))),
+            ("-", None),
+            ("Rename…", Some(sel!(renameThis:))),
+            ("Duplicate", Some(sel!(copyThis:))),
+            ("Move to Bin", Some(sel!(trashThis:))),
+            ("-", None),
+            ("Copy Path", Some(sel!(copyPath:))),
+            ("Show in Finder", Some(sel!(revealThis:))),
+        ] {
+            if a.is_none() {
+                m.addItem(&NSMenuItem::separatorItem(mtm));
+                continue;
+            }
+            // SAFETY: the view implements these and holds the menu.
+            unsafe { m.addItemWithTitle_action_keyEquivalent(&NSString::from_str(t), a, ns_string!("")).setTarget(Some(&s)) };
+        }
+        // SAFETY: as above.
+        unsafe { list.setMenu(Some(&m)) };
+        // SAFETY: as above.
+        unsafe { field.setDelegate(Some(ProtocolObject::from_ref(&*s))) };
+        field.setControlSize(NSControlSize::Regular);
+        let (w, h) = (frame.size.width, frame.size.height);
+        use NSAutoresizingMaskOptions as R;
+        field.setFrame(NSRect::new(NSPoint::new(12.0, h - 34.0), NSSize::new(w - 24.0, 24.0)));
+        field.setAutoresizingMask(R::ViewWidthSizable | R::ViewMinYMargin);
+        s.addSubview(&field);
+        let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), NSRect::new(NSPoint::ZERO, NSSize::new(w, h)));
+        scroll.setAutoresizingMask(R::ViewWidthSizable | R::ViewHeightSizable);
+        scroll.setHasVerticalScroller(true);
+        scroll.setAutohidesScrollers(true);
+        scroll.setDrawsBackground(false);
+        scroll.setDocumentView(Some(&list));
+        s.addSubview(&scroll);
+        list.sizeLastColumnToFit();
+        s
+    }
+
+    pub fn showing(&self) -> Show {
+        self.ivars().show.get()
+    }
+
+    pub fn show(&self, what: Show) {
+        let i = self.ivars();
+        i.show.set(what);
+        i.turn.fetch_add(1, Ordering::Relaxed);
+        i.field.setHidden(what != Show::Search);
+        let b = self.bounds().size;
+        if let Some(sc) = i.list.enclosingScrollView() {
+            let top = if what == Show::Search { 42.0 } else { 0.0 };
+            sc.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(b.width, b.height - top)));
+        }
+        self.refresh();
+        if what == Show::Search
+            && let Some(w) = self.window()
+        {
+            w.makeFirstResponder(Some(&i.field));
+        }
+    }
+
+    /// Reads the folder or the outline again; open folders stay open.
+    pub fn refresh(&self) {
+        let i = self.ivars();
+        let mtm = self.mtm();
+        match i.show.get() {
+            Show::Search => return self.search(),
+            Show::Files => {
+                let open: Vec<PathBuf> = (0..i.list.numberOfRows())
+                    .filter_map(|r| i.list.itemAtRow(r))
+                    // SAFETY: the item came from this list.
+                    .filter(|n| unsafe { i.list.isItemExpanded(Some(n)) })
+                    .filter_map(|n| n.downcast_ref::<Node>().and_then(|n| n.ivars().path.clone()))
+                    .collect();
+                let root = app::folder();
+                i.roots.replace(root.map(|r| files(mtm, &r)).unwrap_or_default());
+                i.list.reloadData();
+                self.open_again(&open);
+            }
+            Show::Outline => {
+                let Some(p) = i.page.upgrade() else { return };
+                let parsed = p.view.parsed();
+                // Each heading goes under the last one that is above its level.
+                let mut stack: Vec<(u8, Vec<Retained<Node>>, Option<Retained<Node>>)> = vec![(0, Vec::new(), None)];
+                let close = |stack: &mut Vec<(u8, Vec<Retained<Node>>, Option<Retained<Node>>)>| {
+                    if let Some((_, kids, Some(n))) = stack.pop() {
+                        let _ = n.ivars().kids.set(kids);
+                    }
+                };
+                for (k, h) in parsed.headings.iter().enumerate() {
+                    while stack.last().is_some_and(|s| s.0 >= h.level) {
+                        close(&mut stack);
+                    }
+                    let n = Node::new(mtm, if h.text.trim().is_empty() { "Untitled".into() } else { h.text.clone() }, None, false, Some(k));
+                    if let Some(s) = stack.last_mut() {
+                        s.1.push(n.clone());
+                    }
+                    stack.push((h.level, Vec::new(), Some(n)));
+                }
+                while stack.len() > 1 {
+                    close(&mut stack);
+                }
+                i.roots.replace(stack.pop().map(|s| s.1).unwrap_or_default());
+                i.list.reloadData();
+                // SAFETY: nothing stands for every item.
+                unsafe { i.list.expandItem_expandChildren(None, true) };
+            }
+        }
+        self.follow();
+    }
+
+    fn open_again(&self, open: &[PathBuf]) {
+        let list = &self.ivars().list;
+        let mut r = 0;
+        while r < list.numberOfRows() {
+            if let Some(n) = list.itemAtRow(r)
+                && n.downcast_ref::<Node>().is_some_and(|n| n.ivars().folder && n.ivars().path.as_ref().is_some_and(|p| open.contains(p)))
+            {
+                // SAFETY: the item came from this list.
+                unsafe { list.expandItem(Some(&n)) };
+            }
+            r += 1;
+        }
+    }
+
+    /// Marks the file or the heading that is in front.
+    pub fn follow(&self) {
+        let i = self.ivars();
+        let Some(p) = i.page.upgrade() else { return };
+        let here = p.view.around().0;
+        let path = p.path();
+        let row = (0..i.list.numberOfRows()).find(|r| {
+            let n = i.list.itemAtRow(*r);
+            n.as_ref().and_then(|n| n.downcast_ref::<Node>()).is_some_and(|n| match i.show.get() {
+                Show::Outline => n.ivars().at.is_some() && n.ivars().at == here,
+                Show::Files => n.ivars().path.as_ref() == Some(&path),
+                Show::Search => false,
+            })
+        });
+        if i.show.get() == Show::Search {
+            return;
+        }
+        match row {
+            Some(r) if i.list.selectedRow() != r => i.list.selectRowIndexes_byExtendingSelection(&NSIndexSet::indexSetWithIndex(r as usize), false),
+            // SAFETY: no sender is needed.
+            None => unsafe { i.list.deselectAll(None) },
+            _ => {}
+        }
+    }
+
+    fn at(&self, row: isize) -> Option<Retained<Node>> {
+        (row >= 0).then(|| self.ivars().list.itemAtRow(row)).flatten()?.downcast::<Node>().ok()
+    }
+
+    /// The file or folder the menu was opened on.
+    fn target(&self) -> Option<PathBuf> {
+        let l = &self.ivars().list;
+        let row = if l.clickedRow() >= 0 { l.clickedRow() } else { l.selectedRow() };
+        self.at(row)?.ivars().path.clone()
+    }
+
+    fn go(&self, row: isize) {
+        let i = self.ivars();
+        let Some(n) = self.at(row) else { return };
+        let v = n.ivars();
+        if i.show.get() == Show::Outline {
+            if let (Some(p), Some(h)) = (i.page.upgrade(), v.at) {
+                p.go_to(h);
+            }
+            return;
+        }
+        let Some(path) = &v.path else { return };
+        if v.folder {
+            // SAFETY: the item came from this list.
+            unsafe {
+                if i.list.isItemExpanded(Some(&n)) { i.list.collapseItem(Some(&n)) } else { i.list.expandItem(Some(&n)) }
+            }
+            return;
+        }
+        app::open_beside(path, i.page.upgrade().as_deref());
+        if let Some(line) = v.at {
+            let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+            if let Some(p) = app::pages().into_iter().find(|p| p.path() == real) {
+                p.go_line(line, &i.field.stringValue().to_string());
+            }
+        }
+    }
+
+    pub fn words(&self) -> String {
+        self.ivars().field.stringValue().to_string()
+    }
+
+    pub fn look_for(&self, words: &str) {
+        self.ivars().field.setStringValue(&NSString::from_str(words));
+        self.search();
+    }
+
+    fn search(&self) {
+        let i = self.ivars();
+        let words = i.field.stringValue().to_string();
+        let turn = i.turn.fetch_add(1, Ordering::Relaxed) + 1;
+        let (Some(root), false) = (app::folder(), words.trim().is_empty()) else {
+            i.roots.borrow_mut().clear();
+            i.list.reloadData();
+            return;
+        };
+        let (count, page) = (i.turn.clone(), i.page.upgrade().map_or(0, |p| p.id));
+        dispatch2::DispatchQueue::global_queue(dispatch2::GlobalQueueIdentifier::QualityOfService(dispatch2::DispatchQoS::UserInitiated)).exec_async(move || {
+            let old = || count.load(Ordering::Relaxed) != turn;
+            // Wait for the rest of the word.
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            let mut found: Vec<(PathBuf, Vec<(usize, String)>)> = Vec::new();
+            if !old() {
+                for p in find::walk(&root, &old) {
+                    if old() || found.len() == 200 {
+                        break;
+                    }
+                    let small = std::fs::metadata(&p).is_ok_and(|m| m.len() < 20 << 20);
+                    let Some(t) = small.then(|| std::fs::read(&p).ok()).flatten() else { continue };
+                    let hits = find::search(&String::from_utf8_lossy(&t), words.trim());
+                    if !hits.is_empty() {
+                        found.push((p, hits));
+                    }
+                }
+            }
+            if old() {
+                return;
+            }
+            dispatch2::DispatchQueue::main().exec_async(move || {
+                if let Some(s) = app::pages().iter().find(|p| p.id == page).and_then(|p| p.side())
+                    && s.ivars().turn.load(Ordering::Relaxed) == turn
+                {
+                    s.found(found);
+                }
+            });
+        });
+    }
+
+    fn found(&self, all: Vec<(PathBuf, Vec<(usize, String)>)>) {
+        let (i, mtm) = (self.ivars(), self.mtm());
+        let nodes = all
+            .into_iter()
+            .map(|(p, hits)| {
+                let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                let n = Node::new(mtm, name, Some(p.clone()), false, None);
+                let kids = hits.into_iter().map(|(at, s)| Node::new(mtm, s, Some(p.clone()), false, Some(at))).collect();
+                let _ = n.ivars().kids.set(kids);
+                n
+            })
+            .collect();
+        i.roots.replace(nodes);
+        i.list.reloadData();
+        // SAFETY: nothing stands for every item.
+        unsafe { i.list.expandItem_expandChildren(None, true) };
+    }
+
+    #[cfg(feature = "dev")]
+    pub fn rows(&self) -> Vec<String> {
+        let l = &self.ivars().list;
+        (0..l.numberOfRows()).filter_map(|r| self.at(r).map(|n| format!("{}{}{}", "  ".repeat(l.levelForRow(r) as usize), n.ivars().title, if l.selectedRow() == r { " <" } else { "" }))).collect()
+    }
+
+    #[cfg(feature = "dev")]
+    pub fn press_row(&self, r: isize) {
+        self.go(r);
+    }
+}

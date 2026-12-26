@@ -4,6 +4,8 @@ mod dev;
 mod commands;
 mod editor;
 mod pictures;
+mod quick;
+mod side;
 mod settings;
 mod theme;
 mod window;

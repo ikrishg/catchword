@@ -70,16 +70,16 @@ Checked against [Typora's own documentation](https://support.typora.io) on 26 De
 | | Open recent, reopen a closed file | has it | |
 | | Tabs | has it | The Mac's own window tabs |
 | | Files come back at the next start | has it | In the same tabs |
-| | Folder sidebar with tree and list | not yet | |
-| | Search in a folder | not yet | |
-| | Open quickly | not yet | |
+| | Folder sidebar with tree and list | differs | A tree only; it stays hidden until asked for |
+| | Search in a folder | has it | A capital letter makes case count |
+| | Open quickly | has it | Shift-Command-O |
 | | Several encodings | differs | UTF-8 only; other files open read-only |
 | **Views** | | | |
 | | Outline | has it | As a menu |
-| | Focus mode, typewriter mode | not yet | |
+| | Focus mode, typewriter mode | has it | F8, F9 |
 | | Full screen | has it | |
 | | Zoom | has it | As text size |
-| | Always on top | not yet | |
+| | Always on top | has it | View, Keep on Top |
 | | Word count | has it | On request |
 | | Characters, lines, reading time, selection | has it | |
 | | Light and dark | has it | |

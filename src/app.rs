@@ -2,6 +2,7 @@
 
 use crate::editor::tick_selector;
 use crate::commands;
+use crate::side::Show;
 use crate::settings::{on, store as settings};
 use crate::theme::{DEFAULT_SIZE, SIZES};
 use crate::window::{Page, explain};
@@ -16,6 +17,7 @@ use std::rc::Rc;
 
 thread_local! {
     static PAGES: RefCell<Vec<Rc<Page>>> = const { RefCell::new(Vec::new()) };
+    static THEMES: RefCell<Option<Retained<NSMenu>>> = const { RefCell::new(None) };
     static QUITTING: Cell<bool> = const { Cell::new(false) };
     /// Files closed since the start, latest last.
     static CLOSED: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
@@ -29,7 +31,7 @@ pub fn pages() -> Vec<Rc<Page>> {
     PAGES.with_borrow(Clone::clone)
 }
 
-fn front() -> Option<Rc<Page>> {
+pub fn front() -> Option<Rc<Page>> {
     let key = NSApplication::sharedApplication(mtm()).mainWindow();
     pages().into_iter().find(|p| Some(&p.window) == key.as_ref()).or_else(|| pages().pop())
 }
@@ -110,6 +112,8 @@ pub fn open_at(path: &Path, place: Place) {
                 w.setFrameAutosaveName(ns_string!("Page"));
             }
             PAGES.with_borrow_mut(|v| v.push(p.clone()));
+            p.view.set_focus(on("Focus"));
+            p.view.set_typewriter(on("Typewriter"));
             p.arrange();
             match place {
                 Place::Tab => w.setTabbingMode(NSWindowTabbingMode::Preferred),
@@ -148,6 +152,139 @@ pub fn open_at(path: &Path, place: Place) {
         Err(e) => {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             alert(&format!("“{name}” can’t be opened."), &format!("{}.", explain(&e)));
+        }
+    }
+}
+
+/// The folder the sidebar shows: the one that was chosen, or the front file's.
+pub fn folder() -> Option<PathBuf> {
+    let chosen = settings().stringForKey(ns_string!("Folder")).map(|s| PathBuf::from(s.to_string())).filter(|p| p.is_dir());
+    chosen.or_else(|| {
+        let p = front().or_else(|| pages().last().cloned())?;
+        (!p.is_draft()).then(|| p.path().parent().map(Path::to_owned)).flatten()
+    })
+}
+
+pub fn recent() -> Vec<PathBuf> {
+    let c = NSDocumentController::sharedDocumentController(mtm());
+    c.recentDocumentURLs().iter().filter_map(|u| u.path()).map(|p| PathBuf::from(p.to_string())).filter(|p| p.is_file()).collect()
+}
+
+/// A path as people write it, from the home folder.
+pub fn tilde(p: &Path) -> String {
+    let s = p.to_string_lossy().into_owned();
+    match std::env::var("HOME") {
+        Ok(h) if s.starts_with(&h) => format!("~{}", &s[h.len()..]),
+        _ => s,
+    }
+}
+
+/// Opens a file from the sidebar of a window. The file opened that way before
+/// makes room if nothing was changed in it.
+pub fn open_beside(path: &Path, from: Option<&Page>) {
+    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    let was = pages().iter().any(|p| p.path() == real);
+    let show = from.and_then(|p| p.side()).map(|s| s.showing());
+    let words = from.and_then(|p| p.side()).map(|s| s.words());
+    open_at(path, if from.is_some() { Place::Tab } else { Place::Usual });
+    let Some(new) = pages().into_iter().find(|p| p.path() == real) else { return };
+    if was {
+        return;
+    }
+    new.passing.set(true);
+    if let Some(s) = show {
+        new.show_side(s, false);
+        if let (Some(w), Some(side)) = (words.filter(|w| !w.is_empty()), new.side()) {
+            side.look_for(&w);
+        }
+    }
+    if let Some(p) = from
+        && p.passing.get()
+        && p.id != new.id
+    {
+        p.window.performClose(None);
+    }
+}
+
+pub fn make_in(dir: &Path) {
+    for n in 1..1000 {
+        let p = dir.join(if n == 1 { "Untitled.md".into() } else { format!("Untitled {n}.md") });
+        match catchword::doc::write_new(&p, b"", false) {
+            Ok(()) => return open_beside(&p, front().as_deref()),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return alert("A new file can’t be made there.", &format!("{}.", explain(&e))),
+        }
+    }
+}
+
+/// Asks for a new name for a file or a folder.
+pub fn rename(path: &Path) {
+    if let Some(p) = pages().into_iter().find(|p| p.path() == path) {
+        p.rename();
+        return;
+    }
+    let old = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let Some(name) = crate::window::ask_name(mtm(), &old, path.extension().filter(|_| path.is_file()).map(|e| e.to_string_lossy().into_owned())) else { return };
+    // Files that are open would lose their folder.
+    if path.is_dir() && pages().iter().any(|p| p.path().starts_with(path)) {
+        return alert("Files in that folder are open.", "Close them first.");
+    }
+    if let Err(e) = catchword::doc::move_file(path, &path.with_file_name(name)) {
+        alert("It can’t be renamed.", &format!("{}.", explain(&e)));
+    }
+}
+
+pub fn copy_file(path: &Path) {
+    if path.is_dir() {
+        NSBeep();
+        return;
+    }
+    if let Err(e) = catchword::doc::copy_beside(path) {
+        alert("The file can’t be duplicated.", &format!("{}.", explain(&e)));
+    }
+}
+
+pub fn trash(path: &Path) {
+    if pages().iter().any(|p| p.path().starts_with(path)) {
+        return alert("That is open in a window.", "Close it first.");
+    }
+    let u = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+    if let Err(e) = NSFileManager::defaultManager().trashItemAtURL_resultingItemURL_error(&u, None) {
+        alert("It can’t be moved to the Bin.", &e.localizedDescription().to_string());
+    }
+}
+
+/// The looks that come with the app, then those in the Themes folder.
+fn themes() -> Vec<(catchword::look::Look, Vec<String>)> {
+    let mut all: Vec<_> = catchword::look::BUILT_IN.iter().map(|t| catchword::look::read(t, "")).collect();
+    let mut files: Vec<PathBuf> = std::fs::read_dir(support().join("Themes")).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "theme" || e == "txt")).collect();
+    files.sort();
+    for f in files {
+        if let Ok(t) = std::fs::read_to_string(&f) {
+            all.push(catchword::look::read(&t, &f.file_stem().unwrap_or_default().to_string_lossy()));
+        }
+    }
+    all
+}
+
+/// Puts on the look that was chosen, if it is still there.
+pub fn wear_theme() {
+    let name = settings().stringForKey(ns_string!("Theme")).map(|s| s.to_string()).unwrap_or_default();
+    if let Some((l, _)) = themes().into_iter().find(|t| t.0.name == name) {
+        crate::theme::wear(l);
+    }
+}
+
+pub fn set_theme(name: &str) {
+    // SAFETY: a string is a property list.
+    unsafe { settings().setObject_forKey(Some(&NSString::from_str(name)), ns_string!("Theme")) };
+    if let Some((l, wrong)) = themes().into_iter().find(|t| t.0.name == name) {
+        crate::theme::wear(l);
+        for p in pages() {
+            p.dress();
+        }
+        if !wrong.is_empty() {
+            alert("Some of that theme was left out.", &format!("These lines can’t be read:\n{}", wrong.join("\n")));
         }
     }
 }
@@ -250,7 +387,7 @@ pub fn remember() {
     }
 }
 
-fn restore() {
+pub fn restore() {
     let files: Vec<PathBuf> = settings()
         .stringArrayForKey(ns_string!("Open"))
         .map(|a| a.iter().map(|s| PathBuf::from(s.to_string())).collect())
@@ -350,6 +487,15 @@ define_class!(
         #[unsafe(method(menuNeedsUpdate:))]
         fn fill_recent(&self, m: &NSMenu) {
             m.removeAllItems();
+            // The list of themes is read when its menu opens.
+            if THEMES.with_borrow(|t| t.as_deref().is_some_and(|t| std::ptr::eq(t, m))) {
+                for (t, _) in themes() {
+                    m.addItem(&item(&t.name, sel!(setTheme:), "", self.mtm()));
+                }
+                m.addItem(&NSMenuItem::separatorItem(self.mtm()));
+                m.addItem(&item("Open Themes Folder", sel!(openThemes:), "", self.mtm()));
+                return;
+            }
             let c = NSDocumentController::sharedDocumentController(self.mtm());
             for u in c.recentDocumentURLs() {
                 let Some(n) = u.lastPathComponent() else { continue };
@@ -437,6 +583,100 @@ define_class!(
             if let Some(p) = front() {
                 p.move_file();
             }
+        }
+
+        #[unsafe(method(openQuickly:))]
+        fn open_quickly(&self, _s: Option<&AnyObject>) {
+            crate::quick::show(self.mtm());
+        }
+
+        #[unsafe(method(openFolder:))]
+        fn open_folder(&self, _s: Option<&AnyObject>) {
+            let p = NSOpenPanel::openPanel(self.mtm());
+            p.setCanChooseFiles(false);
+            p.setCanChooseDirectories(true);
+            if p.runModal() != NSModalResponseOK {
+                return;
+            }
+            if let Some(d) = p.URL().and_then(|u| u.path()) {
+                // SAFETY: a string is a property list.
+                unsafe { settings().setObject_forKey(Some(&d), ns_string!("Folder")) };
+                if front().is_none() {
+                    new_file(Place::Usual);
+                }
+                if let Some(p) = front() {
+                    p.show_side(Show::Files, false);
+                }
+            }
+        }
+
+        #[unsafe(method(sideFiles:))]
+        fn side_files(&self, _s: Option<&AnyObject>) {
+            if let Some(p) = front() {
+                p.show_side(Show::Files, true);
+            }
+        }
+
+        #[unsafe(method(sideOutline:))]
+        fn side_outline(&self, _s: Option<&AnyObject>) {
+            if let Some(p) = front() {
+                p.show_side(Show::Outline, true);
+            }
+        }
+
+        #[unsafe(method(sideSearch:))]
+        fn side_search(&self, _s: Option<&AnyObject>) {
+            if let Some(p) = front() {
+                p.show_side(Show::Search, false);
+            }
+        }
+
+        #[unsafe(method(sideToggle:))]
+        fn side_toggle(&self, _s: Option<&AnyObject>) {
+            if let Some(p) = front() {
+                match p.side() {
+                    Some(_) => p.hide_side(),
+                    None => p.show_side(Show::Files, false),
+                }
+            }
+        }
+
+        #[unsafe(method(focusMode:))]
+        fn focus_mode(&self, _s: Option<&AnyObject>) {
+            let yes = !on("Focus");
+            settings().setBool_forKey(yes, ns_string!("Focus"));
+            pages().iter().for_each(|p| p.view.set_focus(yes));
+        }
+
+        #[unsafe(method(typewriterMode:))]
+        fn typewriter_mode(&self, _s: Option<&AnyObject>) {
+            let yes = !on("Typewriter");
+            settings().setBool_forKey(yes, ns_string!("Typewriter"));
+            pages().iter().for_each(|p| p.view.set_typewriter(yes));
+        }
+
+        #[unsafe(method(onTop:))]
+        fn on_top(&self, _s: Option<&AnyObject>) {
+            if let Some(p) = front() {
+                let up = p.window.level() != NSNormalWindowLevel;
+                p.window.setLevel(if up { NSNormalWindowLevel } else { NSFloatingWindowLevel });
+            }
+        }
+
+        #[unsafe(method(setTheme:))]
+        fn set_theme_item(&self, i: &NSMenuItem) {
+            set_theme(&i.title().to_string());
+        }
+
+        #[unsafe(method(openThemes:))]
+        fn open_themes(&self, _s: Option<&AnyObject>) {
+            let d = support().join("Themes");
+            let _ = std::fs::create_dir_all(&d);
+            let example = d.join("Example.theme");
+            if std::fs::read_dir(&d).is_ok_and(|mut r| r.next().is_none()) {
+                let _ = std::fs::write(&example, include_str!("../docs/example.theme"));
+            }
+            NSWorkspace::sharedWorkspace().openURL(&NSURL::fileURLWithPath(&NSString::from_str(&d.to_string_lossy())));
         }
 
         #[unsafe(method(addPicture:))]
@@ -577,6 +817,29 @@ define_class!(
                     on(p.as_ref().is_some_and(|p| p.view.core().source.get()));
                     p.is_some()
                 }
+                Some(a) if a == sel!(setTheme:) => {
+                    on(i.title().to_string() == crate::theme::look().name);
+                    true
+                }
+                Some(a) if a == sel!(focusMode:) => {
+                    on(crate::settings::on("Focus"));
+                    true
+                }
+                Some(a) if a == sel!(typewriterMode:) => {
+                    on(crate::settings::on("Typewriter"));
+                    true
+                }
+                Some(a) if a == sel!(onTop:) => {
+                    let p = front();
+                    on(p.as_ref().is_some_and(|p| p.window.level() != NSNormalWindowLevel));
+                    p.is_some()
+                }
+                Some(a) if [sel!(sideFiles:), sel!(sideOutline:), sel!(sideToggle:), sel!(sideSearch:)].contains(&a) => {
+                    let p = front();
+                    let now = p.as_ref().and_then(|p| p.side()).map(|s| s.showing());
+                    on(now.is_some_and(|n| (n == Show::Files && a == sel!(sideFiles:)) || (n == Show::Outline && a == sel!(sideOutline:))));
+                    p.is_some()
+                }
                 Some(a) if a == sel!(webPictures:) => {
                     let p = front();
                     on(p.as_ref().is_some_and(|p| p.view.core().web.get()));
@@ -659,6 +922,8 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
     add(&m, "New Window", sel!(newWindow:), "N");
     line(&m);
     add(&m, "Open…", sel!(openFile:), "o");
+    add(&m, "Open Folder…", sel!(openFolder:), "o").setKeyEquivalentModifierMask(M::Command | M::Control);
+    add(&m, "Open Quickly…", sel!(openQuickly:), "O");
     let (ri, rm) = menu("Open Recent");
     rm.setDelegate(Some(ProtocolObject::from_ref(d)));
     m.addItem(&ri);
@@ -752,7 +1017,15 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
     bar.addItem(&i);
 
     let (i, m) = menu("View");
-    add(&m, "Outline", sel!(outline:), "O");
+    let cc = M::Command | M::Control;
+    add(&m, "Sidebar", sel!(sideToggle:), "L");
+    add(&m, "Outline", sel!(sideOutline:), "1").setKeyEquivalentModifierMask(cc);
+    add(&m, "Files", sel!(sideFiles:), "2").setKeyEquivalentModifierMask(cc);
+    add(&m, "Search in Folder", sel!(sideSearch:), "F");
+    add(&m, "Go to Heading…", sel!(outline:), "j").setKeyEquivalentModifierMask(cc);
+    line(&m);
+    add(&m, "Focus Mode", sel!(focusMode:), "\u{F70B}").setKeyEquivalentModifierMask(M::empty());
+    add(&m, "Typewriter Mode", sel!(typewriterMode:), "\u{F70C}").setKeyEquivalentModifierMask(M::empty());
     add(&m, "Word Count", sel!(countWords:), "I");
     add(&m, "Show Markdown", sel!(showMarks:), "/");
     add(&m, "Pictures from the Web", sel!(webPictures:), "");
@@ -769,13 +1042,22 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
         add(&am, t, sel!(setLook:), "").setTag(n as isize);
     }
     m.addItem(&ai);
+    let (ti, tm) = menu("Theme");
+    THEMES.set(Some(tm));
+    m.addItem(&ti);
     line(&m);
+    add(&m, "Keep on Top", sel!(onTop:), "");
     add(&m, "Enter Full Screen", sel!(toggleFullScreen:), "f").setKeyEquivalentModifierMask(M::Command | M::Control);
     bar.addItem(&i);
 
     let (i, m) = menu("Window");
     add(&m, "Minimize", sel!(performMiniaturize:), "m");
     add(&m, "Zoom", sel!(performZoom:), "");
+    line(&m);
+    add(&m, "Show Previous Tab", sel!(selectPreviousTab:), "\t").setKeyEquivalentModifierMask(M::Control | M::Shift);
+    add(&m, "Show Next Tab", sel!(selectNextTab:), "\t").setKeyEquivalentModifierMask(M::Control);
+    add(&m, "Move Tab to New Window", sel!(moveTabToNewWindow:), "");
+    add(&m, "Merge All Windows", sel!(mergeAllWindows:), "");
     line(&m);
     add(&m, "Bring All to Front", sel!(arrangeInFront:), "");
     bar.addItem(&i);
@@ -790,6 +1072,12 @@ pub fn run() {
     let d: Retained<App> = unsafe { msg_send![App::alloc(mtm), init] };
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
     app.setDelegate(Some(ProtocolObject::from_ref(&*d)));
+    wear_theme();
     menus(&app, &d, mtm);
+    THEMES.with_borrow(|m| {
+        if let Some(m) = m {
+            m.setDelegate(Some(ProtocolObject::from_ref(&*d)));
+        }
+    });
     app.run();
 }

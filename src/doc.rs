@@ -331,26 +331,7 @@ impl Doc {
 
     /// Renames or moves the file. Nothing at the new place is ever replaced.
     pub fn move_to(&mut self, to: &Path) -> io::Result<()> {
-        let (a, b) = (c(&self.path)?, c(to)?);
-        // SAFETY: both strings are NUL-terminated and outlive the call.
-        if unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_EXCL) } != 0 {
-            let e = io::Error::last_os_error();
-            // The same name in other letters: the disk sees one file.
-            let same = fs::metadata(&self.path).ok().zip(fs::metadata(to).ok()).is_some_and(|(x, y)| x.ino() == y.ino() && x.dev() == y.dev());
-            if e.raw_os_error() == Some(libc::EEXIST) && same {
-                fs::rename(&self.path, to)?;
-            } else if e.raw_os_error() == Some(libc::EXDEV) {
-                // Another disk: copy, check the copy, and only then remove.
-                let bytes = read(&self.path)?;
-                write_new(to, &bytes, false)?;
-                if read(to)? != bytes || read(&self.path)? != bytes {
-                    return Err(io::Error::other("the file changed while it was being moved, so both are kept"));
-                }
-                fs::remove_file(&self.path)?;
-            } else {
-                return Err(e);
-            }
-        }
+        move_file(&self.path, to)?;
         self.path = fs::canonicalize(to)?;
         Ok(())
     }
@@ -389,6 +370,45 @@ impl Doc {
     pub fn keep_text(&self, text: &str) -> io::Result<PathBuf> {
         self.keep(&self.encode(text))
     }
+}
+
+/// Renames or moves a file or a folder. Nothing at the new place is replaced.
+pub fn move_file(from: &Path, to: &Path) -> io::Result<()> {
+    let (a, b) = (c(from)?, c(to)?);
+    // SAFETY: both strings are NUL-terminated and outlive the call.
+    if unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_EXCL) } != 0 {
+        let e = io::Error::last_os_error();
+        // The same name in other letters: the disk sees one file.
+        let same = fs::metadata(from).ok().zip(fs::metadata(to).ok()).is_some_and(|(x, y)| x.ino() == y.ino() && x.dev() == y.dev());
+        if e.raw_os_error() == Some(libc::EEXIST) && same {
+            fs::rename(from, to)?;
+        } else if e.raw_os_error() == Some(libc::EXDEV) {
+            // Another disk: copy, check the copy, and only then remove.
+            let bytes = read(from)?;
+            write_new(to, &bytes, false)?;
+            if read(to)? != bytes || read(from)? != bytes {
+                return Err(io::Error::other("the file changed while it was being moved, so both are kept"));
+            }
+            fs::remove_file(from)?;
+        } else {
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+/// Puts a copy of a file beside it under a free name.
+pub fn copy_beside(path: &Path) -> io::Result<PathBuf> {
+    let bytes = read(path)?;
+    let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    for p in free_names(dir, path) {
+        match write_new(&p, &bytes, false) {
+            Ok(()) => return Ok(p),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::other("no free name"))
 }
 
 /// Writes a whole file under a new name, or over an old one if `replace`.

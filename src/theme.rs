@@ -1,6 +1,7 @@
 //! Type, colour and measure. Everything scales from the text size.
 
 use block2::RcBlock;
+use catchword::look::Look;
 use objc2::rc::Retained;
 use objc2_app_kit::*;
 use objc2_foundation::*;
@@ -49,29 +50,43 @@ fn pair(light: (u32, f64), dark: (u32, f64)) -> Retained<NSColor> {
 }
 
 impl Colors {
-    fn new() -> Colors {
+    fn new(l: &Look) -> Colors {
+        let p = |c: &[(u32, f64); 2]| pair(c[0], c[1]);
+        let thin = [(l.accent[0].0, 0.42), (l.accent[1].0, 0.5)];
         Colors {
-            paper: pair((0xFCFCFC, 1.0), (0x1B1B1D, 1.0)),
-            ink: pair((0x232326, 1.0), (0xDCDBD8, 1.0)),
-            soft: pair((0x6C6C73, 1.0), (0x9A9AA1, 1.0)),
-            line: pair((0x232326, 0.13), (0xDCDBD8, 0.16)),
-            wash: pair((0x232326, 0.05), (0xDCDBD8, 0.075)),
-            red: pair((0xBE3A24, 1.0), (0xF07A61, 1.0)),
-            red_soft: pair((0xBE3A24, 0.42), (0xF07A61, 0.5)),
-            select: pair((0xF7DAD3, 1.0), (0x57302A, 1.0)),
-            mark: pair((0xFBE9A6, 1.0), (0x5B4C1C, 1.0)),
-            leaf: pair((0x41694F, 1.0), (0x9FC2A8, 1.0)),
+            paper: p(&l.paper),
+            ink: p(&l.ink),
+            soft: p(&l.soft),
+            line: p(&l.line),
+            wash: p(&l.wash),
+            red: p(&l.accent),
+            red_soft: p(&thin),
+            select: p(&l.select),
+            mark: p(&l.mark),
+            leaf: p(&l.leaf),
         }
     }
 }
 
 thread_local! {
-    static COLORS: Rc<Colors> = Rc::new(Colors::new());
+    static LOOK: RefCell<Rc<Look>> = RefCell::new(Rc::new(Look::default()));
+    static COLORS: RefCell<Rc<Colors>> = RefCell::new(Rc::new(Colors::new(&Look::default())));
     static FONTS: RefCell<HashMap<(u32, Face), Retained<NSFont>>> = RefCell::default();
 }
 
+pub fn look() -> Rc<Look> {
+    LOOK.with_borrow(Rc::clone)
+}
+
+/// Changes the look. Windows have to be told to draw again.
+pub fn wear(l: Look) {
+    COLORS.set(Rc::new(Colors::new(&l)));
+    FONTS.with_borrow_mut(HashMap::clear);
+    LOOK.set(Rc::new(l));
+}
+
 pub fn colors() -> Rc<Colors> {
-    COLORS.with(Rc::clone)
+    COLORS.with_borrow(Rc::clone)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -90,9 +105,23 @@ pub fn font(size: f64, face: Face) -> Retained<NSFont> {
     if let Some(f) = FONTS.with_borrow(|m| m.get(&key).cloned()) {
         return f;
     }
+    let l = look();
+    let named = if face.mono { &l.code_font } else { &l.font };
+    let own = (!named.is_empty() && named != "system")
+        .then(|| {
+            // SAFETY: constants exported by AppKit, each with the value it takes.
+            let d = unsafe { NSFontDescriptor::fontDescriptorWithFontAttributes(Some(&NSDictionary::from_slices(&[NSFontFamilyAttribute], &[&*NSString::from_str(named) as &objc2::runtime::AnyObject]))) };
+            let d = if face.bold { d.fontDescriptorWithSymbolicTraits(NSFontDescriptorSymbolicTraits::TraitBold) } else { d };
+            NSFont::fontWithDescriptor_size(&d, size).filter(|f| f.familyName().is_some_and(|n| n.to_string().eq_ignore_ascii_case(named)))
+        })
+        .flatten();
     // SAFETY: the weights and designs are constants exported by AppKit.
     let base = unsafe {
-        if face.mono {
+        if let Some(f) = own {
+            f
+        } else if !face.mono && named == "system" {
+            NSFont::systemFontOfSize_weight(size, if face.bold { NSFontWeightSemibold } else { NSFontWeightRegular })
+        } else if face.mono {
             NSFont::monospacedSystemFontOfSize_weight(size, if face.bold { NSFontWeightSemibold } else { NSFontWeightRegular })
         } else {
             let f = NSFont::systemFontOfSize_weight(size, if face.bold { NSFontWeightSemibold } else { NSFontWeightRegular });

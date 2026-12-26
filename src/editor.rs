@@ -99,6 +99,8 @@ pub struct Core {
     widths: RefCell<HashMap<(bool, bool, u16), f64>>,
     host: RefCell<Option<Weak<dyn Host>>>,
     direct: Cell<bool>,
+    pub focus: Cell<bool>,
+    pub typewriter: Cell<bool>,
     /// Where the line of text being filled starts, and its width.
     filling: Cell<(usize, f64)>,
     /// The folder pictures are looked for in, and whether the web may be asked.
@@ -151,7 +153,7 @@ impl Core {
         }
         let s = self.size.get();
         let margin = if width < s * 34.0 { s * 1.6 } else { s * 3.2 };
-        let measure = (s * 39.0).min(width - 2.0 * margin).max(s * 6.0);
+        let measure = (s * theme::look().width).min(width - 2.0 * margin).max(s * 6.0);
         (((width - measure) / 2.0).max(margin).round(), measure.round())
     }
 
@@ -1446,6 +1448,7 @@ define_class!(
         fn selected(&self, n: &NSNotification) {
             if let Some(v) = n.object().and_then(|o| o.downcast::<TextView>().ok()) {
                 v.update_active();
+                v.keep_middle();
             }
         }
 
@@ -1544,6 +1547,13 @@ define_class!(
             if flip {
                 self.restyle();
             }
+        }
+
+        #[unsafe(method(drawRect:))]
+        fn draw(&self, r: NSRect) {
+            // SAFETY: the same call, passed on.
+            let _: () = unsafe { msg_send![super(self), drawRect: r] };
+            self.veil(r);
         }
 
         #[unsafe(method(mouseDown:))]
@@ -1892,10 +1902,6 @@ fn files(s: &NSPasteboard) -> Vec<Retained<NSURL>> {
         .collect()
 }
 
-pub fn is_markdown(p: &std::path::Path) -> bool {
-    p.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(&*e.to_ascii_lowercase(), "md" | "markdown" | "mdown" | "mkd" | "txt" | "mdx"))
-}
-
 impl TextView {
     /// The view, and the delegate that must live as long as it does.
     pub fn new(mtm: MainThreadMarker, size: f64, host: Weak<dyn Host>) -> (Retained<TextView>, Retained<TextDelegate>) {
@@ -1944,13 +1950,9 @@ impl TextView {
         v.setUsesFontPanel(false);
         v.setUsesFindBar(true);
         v.setIncrementalSearchingEnabled(true);
-        let c = colors();
-        v.setBackgroundColor(&c.paper);
-        v.setInsertionPointColor(Some(&c.red));
+        v.wear();
         // SAFETY: the keys are given values of the classes AppKit documents.
         unsafe {
-            let sel = NSDictionary::<NSAttributedStringKey, AnyObject>::from_slices(&[NSBackgroundColorAttributeName], &[&***c.select]);
-            v.setSelectedTextAttributes(&sel);
             let link = NSDictionary::<NSAttributedStringKey, AnyObject>::from_slices(&[NSCursorAttributeName], &[&**NSCursor::pointingHandCursor()]);
             v.setLinkTextAttributes(Some(&link));
             v.registerForDraggedTypes(&NSArray::from_slice(&[NSPasteboardTypeFileURL, NSPasteboardTypeString]));
@@ -1962,7 +1964,6 @@ impl TextView {
         NSTextInputClient::selectedRange(&**self)
     }
 
-    /// An input method is part way through a character.
     pub fn parsed(&self) -> Rc<Parsed> {
         self.ivars().parsed()
     }
@@ -2044,6 +2045,7 @@ impl TextView {
         self.edit(r, &resized(q, zoom), Some("Picture Size"));
     }
 
+    /// An input method is part way through a character.
     pub fn composing(&self) -> bool {
         NSTextInputClient::hasMarkedText(&**self)
     }
@@ -2158,6 +2160,18 @@ impl TextView {
         let p = self.ivars().parsed();
         let at = p.starts[p.line_at(ch)];
         (at, lm.frag(at).origin.y + inset - r.origin.y)
+    }
+
+    /// Changes the size of the page around the text, which stays where it was read.
+    pub fn holding(&self, change: impl FnOnce()) {
+        let start = self.visibleRect().origin.y <= 0.5;
+        let (ch, offset) = self.top();
+        change();
+        if start {
+            self.scrollPoint(NSPoint::ZERO);
+        } else {
+            self.show_at(ch, offset);
+        }
     }
 
     fn show_at(&self, ch: usize, offset: f64) {
@@ -2342,6 +2356,94 @@ impl TextView {
         }
         st.endEditing();
         self.setNeedsDisplay(true);
+    }
+
+    /// Focus: everything but the paragraph with the cursor steps back.
+    fn veil(&self, r: NSRect) {
+        let core = self.ivars();
+        if !core.focus.get() || core.paper.get() {
+            return;
+        }
+        let p = core.parsed();
+        let i = p.line_at(self.sel().location);
+        let same = |a: usize, b: usize| {
+            let (x, y) = (&p.lines[a], &p.lines[b]);
+            x.kind != Kind::Blank && y.kind != Kind::Blank && (x.marker.is_none() || a < b) && y.marker.is_none() && matches!(x.kind, Kind::Heading(_)) == matches!(y.kind, Kind::Heading(_))
+        };
+        let (mut a, mut z) = (i, i);
+        while a > 0 && same(a - 1, a) {
+            a -= 1;
+        }
+        while z + 1 < p.lines.len() && same(z, z + 1) {
+            z += 1;
+        }
+        let (lm, o) = (self.layout(), self.textContainerOrigin());
+        let top = lm.frag(p.starts[a]).origin.y + o.y - core.above(a, &p.lines[a]);
+        let last = lm.frag((p.starts[z] + p.lines[z].full.saturating_sub(1)).max(p.starts[z]));
+        let low = last.origin.y + last.size.height + o.y;
+        colors().paper.colorWithAlphaComponent(0.68).setFill();
+        let b = self.bounds().size;
+        for part in [NSRect::new(NSPoint::ZERO, NSSize::new(b.width, top)), NSRect::new(NSPoint::new(0.0, low), NSSize::new(b.width, (b.height - low).max(0.0)))] {
+            let part = NSIntersectionRect(part, r);
+            if part.size.height > 0.0 && part.size.width > 0.0 {
+                fill(part);
+            }
+        }
+    }
+
+    pub fn set_focus(&self, on: bool) {
+        self.ivars().focus.set(on);
+        self.setNeedsDisplay(true);
+    }
+
+    /// Typewriter: the line with the cursor stays in the middle.
+    pub fn set_typewriter(&self, on: bool) {
+        self.ivars().typewriter.set(on);
+        self.room_below();
+        self.keep_middle();
+    }
+
+    /// Space under the text, so that its last line can come to the middle.
+    pub fn room_below(&self) {
+        let h = self.enclosingScrollView().map_or(0.0, |s| s.contentSize().height);
+        let want = if self.ivars().typewriter.get() { (h / 2.0 - 40.0).max(28.0).round() } else { 28.0 };
+        if (self.textContainerInset().height - want).abs() > 1.0 {
+            let (top, offset) = self.top();
+            self.setTextContainerInset(NSSize::new(0.0, want));
+            self.show_at(top, offset);
+        }
+    }
+
+    fn keep_middle(&self) {
+        let core = self.ivars();
+        if core.focus.get() {
+            self.setNeedsDisplay(true);
+        }
+        if !core.typewriter.get() || core.tracking.get() || core.styled.borrow().is_some() || self.sel().length > 0 {
+            return;
+        }
+        let f = self.layout().frag(self.sel().location);
+        let see = self.visibleRect().size.height;
+        let y = f.origin.y + self.textContainerOrigin().y + f.size.height / 2.0 - see / 2.0;
+        let most = (self.frame().size.height - see).max(0.0);
+        self.scrollPoint(NSPoint::new(0.0, y.clamp(0.0, most).round()));
+    }
+
+    /// New colours and type.
+    pub fn dress(&self) {
+        self.wear();
+        self.restyle();
+    }
+
+    fn wear(&self) {
+        let c = colors();
+        self.setBackgroundColor(&c.paper);
+        self.setInsertionPointColor(Some(&c.red));
+        // SAFETY: the key is given a value of the class AppKit documents.
+        unsafe {
+            let sel = NSDictionary::<NSAttributedStringKey, AnyObject>::from_slices(&[NSBackgroundColorAttributeName], &[&***c.select]);
+            self.setSelectedTextAttributes(&sel);
+        }
     }
 
     /// The first key press starts from what is on screen, not from the top.
@@ -2802,6 +2904,18 @@ impl TextView {
             }
         }
         best.map(|b| b.2)
+    }
+
+    /// Shows a line and selects words in it.
+    pub fn go_line(&self, line: usize, words: &str) {
+        let p = self.parsed();
+        let Some(at) = p.starts.get(line).copied() else { return };
+        let t: String = String::from_utf16_lossy(&self.text().encode_utf16().skip(at).take(p.lines[line].len).collect::<Vec<_>>());
+        let n = |s: &str| s.encode_utf16().count();
+        let hit = t.find(words).or_else(|| t.to_lowercase().find(&words.to_lowercase()).filter(|i| t.is_char_boundary(*i)));
+        let r = hit.map_or(NSRange::new(at + p.lines[line].prefix, 0), |i| NSRange::new(at + n(&t[..i]), n(words)));
+        self.setSelectedRange(r);
+        self.show_at(at, self.visibleRect().size.height * 0.3);
     }
 
     /// Puts a heading at the top of the window.

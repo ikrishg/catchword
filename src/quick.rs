@@ -1,0 +1,244 @@
+//! Open Quickly: a few letters of a file's name, then Return.
+
+use crate::app;
+use catchword::find::{fits, walk};
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject, Sel};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::*;
+use objc2_foundation::*;
+use std::cell::RefCell;
+use std::path::PathBuf;
+
+const ROW: f64 = 30.0;
+const WIDE: f64 = 560.0;
+
+pub struct Ivars {
+    field: Retained<NSTextField>,
+    list: Retained<NSTableView>,
+    all: RefCell<Vec<PathBuf>>,
+    shown: RefCell<Vec<PathBuf>>,
+}
+
+define_class!(
+    // SAFETY: NSPanel may be subclassed; no Drop is implemented.
+    #[unsafe(super(NSPanel))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "CWQuick"]
+    #[ivars = Ivars]
+    struct Quick;
+
+    unsafe impl NSObjectProtocol for Quick {}
+    unsafe impl NSTextFieldDelegate for Quick {}
+    unsafe impl NSTableViewDelegate for Quick {}
+
+    unsafe impl NSControlTextEditingDelegate for Quick {
+        #[unsafe(method(controlTextDidChange:))]
+        fn typed(&self, _n: &NSNotification) {
+            self.sift();
+        }
+
+        #[unsafe(method(control:textView:doCommandBySelector:))]
+        fn command(&self, _c: &NSControl, _t: &NSTextView, s: Sel) -> bool {
+            self.press(s)
+        }
+    }
+
+    unsafe impl NSTableViewDataSource for Quick {
+        #[unsafe(method(numberOfRowsInTableView:))]
+        fn count(&self, _t: &NSTableView) -> isize {
+            self.ivars().shown.borrow().len() as isize
+        }
+    }
+
+    impl Quick {
+        #[unsafe(method_id(tableView:viewForTableColumn:row:))]
+        fn cell(&self, _t: &NSTableView, _c: Option<&NSTableColumn>, row: isize) -> Option<Retained<NSView>> {
+            let p = self.ivars().shown.borrow().get(row as usize).cloned();
+            let p = p.unwrap_or_default();
+            let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let dir = p.parent().unwrap_or(&p);
+            let dir = app::folder().and_then(|f| dir.strip_prefix(f).ok().map(|d| d.display().to_string())).unwrap_or_else(|| app::tilde(dir));
+            let mtm = self.mtm();
+            let holder = NSView::initWithFrame(NSView::alloc(mtm), NSRect::new(NSPoint::ZERO, NSSize::new(WIDE, ROW)));
+            let label = |s: &str, x: f64, w: f64, size: f64, soft: bool| {
+                let t = NSTextField::labelWithString(&NSString::from_str(s), mtm);
+                t.setFont(Some(&NSFont::systemFontOfSize(size)));
+                t.setLineBreakMode(NSLineBreakMode::ByTruncatingMiddle);
+                if soft {
+                    t.setTextColor(Some(&NSColor::secondaryLabelColor()));
+                    t.setAlignment(NSTextAlignment::Right);
+                }
+                t.setFrame(NSRect::new(NSPoint::new(x, 6.0), NSSize::new(w, 18.0)));
+                holder.addSubview(&t);
+            };
+            label(&name, 4.0, WIDE * 0.55, 13.5, false);
+            label(&dir, WIDE * 0.56, WIDE * 0.44 - 44.0, 11.5, true);
+            Some(holder)
+        }
+
+        #[unsafe(method(pick:))]
+        fn pick(&self, _s: Option<&AnyObject>) {
+            self.take(self.ivars().list.clickedRow());
+        }
+
+        #[unsafe(method(canBecomeKeyWindow))]
+        fn can_be_key(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(resignKeyWindow))]
+        fn resign(&self) {
+            // SAFETY: the same call, passed on.
+            let _: () = unsafe { msg_send![super(self), resignKeyWindow] };
+            self.orderOut(None);
+        }
+    }
+);
+
+thread_local! {
+    static PANEL: RefCell<Option<Retained<Quick>>> = const { RefCell::new(None) };
+}
+
+impl Quick {
+    fn make(mtm: MainThreadMarker) -> Retained<Quick> {
+        let q = Quick::alloc(mtm).set_ivars(Ivars { field: NSTextField::new(mtm), list: NSTableView::new(mtm), all: RefCell::default(), shown: RefCell::default() });
+        let frame = NSRect::new(NSPoint::ZERO, NSSize::new(WIDE, 56.0 + ROW * 9.0));
+        let style = NSWindowStyleMask::Titled | NSWindowStyleMask::FullSizeContentView | NSWindowStyleMask::NonactivatingPanel;
+        // SAFETY: the designated initialiser; the panel is kept, not released on close.
+        let q: Retained<Quick> = unsafe { msg_send![super(q), initWithContentRect: frame, styleMask: style, backing: NSBackingStoreType::Buffered, defer: false] };
+        // SAFETY: as above.
+        unsafe { q.setReleasedWhenClosed(false) };
+        q.setTitleVisibility(NSWindowTitleVisibility::Hidden);
+        q.setTitlebarAppearsTransparent(true);
+        q.setMovableByWindowBackground(true);
+        for b in [NSWindowButton::CloseButton, NSWindowButton::MiniaturizeButton, NSWindowButton::ZoomButton] {
+            if let Some(b) = q.standardWindowButton(b) {
+                b.setHidden(true);
+            }
+        }
+        let i = q.ivars();
+        let f = &i.field;
+        f.setBordered(false);
+        f.setDrawsBackground(false);
+        f.setFocusRingType(NSFocusRingType::None);
+        f.setFont(Some(&NSFont::systemFontOfSize(20.0)));
+        f.setPlaceholderString(Some(ns_string!("Open Quickly")));
+        f.setFrame(NSRect::new(NSPoint::new(20.0, frame.size.height - 44.0), NSSize::new(WIDE - 40.0, 28.0)));
+        let l = &i.list;
+        let col = NSTableColumn::initWithIdentifier(NSTableColumn::alloc(mtm), ns_string!("name"));
+        col.setWidth(WIDE - 34.0);
+        l.addTableColumn(&col);
+        l.setHeaderView(None);
+        l.setRowHeight(ROW);
+        l.setStyle(NSTableViewStyle::Inset);
+        l.setBackgroundColor(&NSColor::clearColor());
+        // SAFETY: the panel implements what these ask of it and holds them.
+        unsafe {
+            f.setDelegate(Some(ProtocolObject::from_ref(&*q)));
+            l.setDataSource(Some(ProtocolObject::from_ref(&*q)));
+            l.setDelegate(Some(ProtocolObject::from_ref(&*q)));
+            l.setTarget(Some(&q));
+            l.setAction(Some(sel!(pick:)));
+        }
+        let s = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), NSRect::new(NSPoint::ZERO, NSSize::new(WIDE, ROW * 9.0)));
+        s.setHasVerticalScroller(true);
+        s.setAutohidesScrollers(true);
+        s.setDrawsBackground(false);
+        s.setDocumentView(Some(l));
+        if let Some(v) = q.contentView() {
+            v.addSubview(f);
+            v.addSubview(&s);
+        }
+        q
+    }
+
+    fn press(&self, s: Sel) -> bool {
+        let l = &self.ivars().list;
+        let step = |by: isize| {
+            let n = (l.selectedRow() + by).clamp(0, (l.numberOfRows() - 1).max(0));
+            l.selectRowIndexes_byExtendingSelection(&NSIndexSet::indexSetWithIndex(n as usize), false);
+            l.scrollRowToVisible(n);
+        };
+        if s == sel!(moveDown:) {
+            step(1);
+        } else if s == sel!(moveUp:) {
+            step(-1);
+        } else if s == sel!(insertNewline:) {
+            self.take(l.selectedRow());
+        } else if s == sel!(cancelOperation:) {
+            self.orderOut(None);
+        } else {
+            return false;
+        }
+        true
+    }
+
+    fn sift(&self) {
+        let i = self.ivars();
+        let words = i.field.stringValue().to_string();
+        let root = app::folder();
+        let mut hits: Vec<(i32, PathBuf)> = i
+            .all
+            .borrow()
+            .iter()
+            .filter_map(|p| {
+                let name = root.as_ref().and_then(|r| p.strip_prefix(r).ok()).unwrap_or(p).to_string_lossy().into_owned();
+                fits(&words, &name).map(|s| (s, p.clone()))
+            })
+            .collect();
+        // The order they came in decides between equals: recent files first.
+        hits.sort_by_key(|h| -h.0);
+        hits.truncate(60);
+        i.shown.replace(hits.into_iter().map(|h| h.1).collect());
+        i.list.reloadData();
+        i.list.selectRowIndexes_byExtendingSelection(&NSIndexSet::indexSetWithIndex(0), false);
+        i.list.scrollRowToVisible(0);
+    }
+
+    fn take(&self, row: isize) {
+        let p = self.ivars().shown.borrow().get(row.max(0) as usize).cloned();
+        self.orderOut(None);
+        if let Some(p) = p.filter(|_| row >= 0) {
+            app::open(&p);
+        }
+    }
+}
+
+pub fn show(mtm: MainThreadMarker) {
+    let q = PANEL.with_borrow_mut(|p| p.get_or_insert_with(|| Quick::make(mtm)).clone());
+    let recent = app::recent();
+    q.ivars().all.replace(recent.clone());
+    q.ivars().field.setStringValue(ns_string!(""));
+    q.sift();
+    q.center();
+    if !cfg!(feature = "dev") {
+        q.makeKeyAndOrderFront(None);
+        q.makeFirstResponder(Some(&q.ivars().field));
+    }
+    if let Some(root) = app::folder() {
+        dispatch2::DispatchQueue::global_queue(dispatch2::GlobalQueueIdentifier::QualityOfService(dispatch2::DispatchQoS::UserInitiated)).exec_async(move || {
+            let more = walk(&root, &|| false);
+            dispatch2::DispatchQueue::main().exec_async(move || {
+                PANEL.with_borrow(|q| {
+                    if let Some(q) = q {
+                        let mut all = recent;
+                        all.extend(more.into_iter().filter(|p| !all.contains(p)).collect::<Vec<_>>());
+                        q.ivars().all.replace(all);
+                        q.sift();
+                    }
+                });
+            });
+        });
+    }
+}
+
+#[cfg(feature = "dev")]
+pub fn test(words: &str) -> Vec<String> {
+    PANEL.with_borrow(|q| {
+        let Some(q) = q else { return Vec::new() };
+        q.ivars().field.setStringValue(&NSString::from_str(words));
+        q.sift();
+        q.ivars().shown.borrow().iter().take(5).map(|p| p.display().to_string()).collect()
+    })
+}

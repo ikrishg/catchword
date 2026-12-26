@@ -236,10 +236,53 @@ fn step(cmd: &str, rest: &str) -> f64 {
             // Any menu command, by its action.
             let a = objc2::runtime::Sel::register(&std::ffi::CString::new(rest).unwrap());
             // SAFETY: the same as choosing it in the menu.
-            let ok = unsafe { app.sendAction_to_from(a, None, None) };
+            let ok = unsafe { app.sendAction_to_from(a, None, None) || w.tryToPerform_with(a, None) };
             if !ok {
                 println!("nobody does {rest}");
             }
+        }
+        "menus" => {
+            fn walk(m: &NSMenu, path: &str) {
+                m.update();
+                for i in m.itemArray() {
+                    let k = i.keyEquivalent().to_string();
+                    let f = i.keyEquivalentModifierMask();
+                    let mut s = String::new();
+                    if !k.is_empty() {
+                        for (b, c) in [(NSEventModifierFlags::Control, "ctrl "), (NSEventModifierFlags::Option, "opt "), (NSEventModifierFlags::Shift, "shift "), (NSEventModifierFlags::Command, "cmd ")] {
+                            if f.contains(b) || (c == "shift " && k.chars().any(char::is_uppercase)) {
+                                s.push_str(c);
+                            }
+                        }
+                        s.push_str(&k.escape_default().to_string().to_lowercase());
+                    }
+                    if !i.isSeparatorItem() {
+                        println!("{path}/{}\t{s}", i.title());
+                    }
+                    if let Some(sub) = i.submenu() {
+                        walk(&sub, &format!("{path}/{}", i.title()));
+                    }
+                }
+            }
+            if let Some(m) = app.mainMenu() {
+                walk(&m, "");
+            }
+        }
+        "restore" => {
+            app::remember();
+            // Closing the windows changes the list; quitting would not.
+            let store = crate::settings::store();
+            let was = (store.objectForKey(&NSString::from_str("Open")), store.objectForKey(&NSString::from_str("Tabs")));
+            for p in pages() {
+                p.window.close();
+            }
+            println!("left {}", pages().len());
+            // SAFETY: what was read from the settings goes back as it was.
+            unsafe {
+                store.setObject_forKey(was.0.as_deref(), &NSString::from_str("Open"));
+                store.setObject_forKey(was.1.as_deref(), &NSString::from_str("Tabs"));
+            }
+            app::restore();
         }
         "opentab" => app::open_at(Path::new(rest), app::Place::Tab),
         "saveto" => println!("saved {}", p.save_to(Path::new(rest))),
@@ -261,6 +304,24 @@ fn step(cmd: &str, rest: &str) -> f64 {
                 println!("{:?} title={:?} tabs={t} draft={}", p.path().file_name().unwrap(), p.window.title().to_string(), p.is_draft());
             }
         }
+        "side" => match rest {
+            "files" => p.show_side(crate::side::Show::Files, true),
+            "outline" => p.show_side(crate::side::Show::Outline, true),
+            "search" => p.show_side(crate::side::Show::Search, false),
+            _ => p.hide_side(),
+        },
+        "rows" => println!("{:#?}", p.side().map(|s| s.rows())),
+        "row" => p.side().unwrap().press_row(rest.parse().unwrap()),
+        "seek" => p.side().unwrap().look_for(rest),
+        "folder" => {
+            // SAFETY: a string is a property list.
+            unsafe { crate::settings::store().setObject_forKey(Some(&NSString::from_str(rest)), objc2_foundation::ns_string!("Folder")) };
+        }
+        "quick" => crate::quick::show(mtm),
+        "letters" => println!("{:#?}", crate::quick::test(rest)),
+        "theme" => app::set_theme(rest),
+        "focus" => v.set_focus(rest == "on"),
+        "typewriter" => v.set_typewriter(rest == "on"),
         // Any command of the Format menu, by its name.
         "format" => println!("{rest}: {}", v.by_name(rest)),
         "link" => v.make_link(),

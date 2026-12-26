@@ -1,6 +1,8 @@
 //! One window, one file: saving, outside changes and the strip at the foot.
 
-use crate::editor::{Host, TextDelegate, TextView, is_markdown};
+use crate::editor::{Host, TextDelegate, TextView};
+use crate::side::{Show, Side};
+use catchword::find::is_markdown;
 use crate::pictures::{is_picture, percent_encode, relative};
 use crate::theme::{TEXT, colors, font};
 use catchword::doc::{Change, Doc, Locked, Saved};
@@ -34,6 +36,12 @@ pub struct Page {
     scroll: Retained<NSScrollView>,
     foot: Foot,
     outline: Retained<NSButton>,
+    /// The page itself, beside the sidebar.
+    main: Retained<NSView>,
+    side: RefCell<Option<Retained<Side>>>,
+    grip: Retained<Grip>,
+    /// Opened from the sidebar and not changed since.
+    pub passing: Cell<bool>,
     fade: Retained<Fade>,
     delegate: RefCell<Option<Retained<WindowDelegate>>>,
     _text: Retained<TextDelegate>,
@@ -218,6 +226,72 @@ impl Fade {
     }
 }
 
+/// Asks for a new name. One without an ending keeps the old one.
+pub fn ask_name(mtm: MainThreadMarker, old: &str, ending: Option<String>) -> Option<String> {
+    let a = NSAlert::new(mtm);
+    a.setMessageText(ns_string!("Rename"));
+    a.addButtonWithTitle(ns_string!("Rename"));
+    a.addButtonWithTitle(ns_string!("Cancel"));
+    let f = NSTextField::textFieldWithString(&NSString::from_str(old), mtm);
+    f.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(260.0, 24.0)));
+    a.setAccessoryView(Some(&f));
+    a.window().setInitialFirstResponder(Some(&f));
+    if a.runModal() != NSAlertFirstButtonReturn {
+        return None;
+    }
+    let name = f.stringValue().to_string().trim().replace(['/', ':'], "-");
+    if name.is_empty() || name.starts_with('.') || name == old {
+        return None;
+    }
+    Some(match ending {
+        Some(e) if Path::new(&name).extension().is_none() => format!("{name}.{e}"),
+        _ => name,
+    })
+}
+
+fn side_width() -> f64 {
+    let w = crate::settings::store().doubleForKey(ns_string!("SideWidth"));
+    if w < 120.0 { 230.0 } else { w.min(600.0) }
+}
+
+define_class!(
+    // SAFETY: NSView may be subclassed; no Drop is implemented.
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "CWGrip"]
+    #[ivars = Weak<Page>]
+    struct Grip;
+
+    /// The edge of the sidebar, to pull it wider or narrower.
+    impl Grip {
+        #[unsafe(method(resetCursorRects))]
+        fn cursors(&self) {
+            self.addCursorRect_cursor(self.bounds(), &NSCursor::columnResizeCursor());
+        }
+
+        #[unsafe(method(mouseDown:))]
+        fn down(&self, _e: &NSEvent) {}
+
+        #[unsafe(method(mouseDragged:))]
+        fn dragged(&self, e: &NSEvent) {
+            crate::settings::store().setDouble_forKey(e.locationInWindow().x.clamp(140.0, 600.0), ns_string!("SideWidth"));
+            if let Some(p) = self.ivars().upgrade() {
+                p.split();
+            }
+        }
+    }
+);
+
+impl Grip {
+    fn new(mtm: MainThreadMarker, page: Weak<Page>) -> Retained<Grip> {
+        let g = Grip::alloc(mtm).set_ivars(page);
+        // SAFETY: the designated initialiser.
+        let g: Retained<Grip> = unsafe { msg_send![super(g), initWithFrame: NSRect::ZERO] };
+        g.setAutoresizingMask(NSAutoresizingMaskOptions::ViewHeightSizable);
+        g
+    }
+}
+
 impl WindowDelegate {
     fn page(&self) -> Option<Rc<Page>> {
         self.ivars().page.upgrade()
@@ -226,6 +300,7 @@ impl WindowDelegate {
 
 impl Host for Page {
     fn changed(&self) {
+        self.passing.set(false);
         self.window.setDocumentEdited(self.doc.borrow().dirty(&self.view.text()));
         self.outline.setHidden(self.view.core().parsed.borrow().headings.is_empty());
         self.catchword();
@@ -533,6 +608,10 @@ impl Page {
         window.setTabbingIdentifier(ns_string!("page"));
         let content = window.contentView().expect("a new window has a content view");
         let b = content.bounds();
+        let main = NSView::initWithFrame(NSView::alloc(mtm), b);
+        main.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
+        content.addSubview(&main);
+        let content = main.clone();
 
         let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), NSRect::new(NSPoint::new(0.0, FOOT), NSSize::new(b.size.width, b.size.height - FOOT)));
         scroll.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
@@ -577,6 +656,10 @@ impl Page {
                 scroll,
                 foot,
                 outline,
+                main: main.clone(),
+                side: RefCell::new(None),
+                grip: Grip::new(mtm, me.clone()),
+                passing: Cell::new(false),
                 fade: Fade::new(mtm, true, NSRect::new(NSPoint::new(0.0, b.size.height - 18.0), NSSize::new(b.size.width, 18.0))),
                 delegate: RefCell::new(None),
                 _text: text,
@@ -759,29 +842,11 @@ impl Page {
     }
 
     pub fn rename(&self) {
-        let mtm = self.view.mtm();
         let old = self.path();
-        let a = NSAlert::new(mtm);
-        a.setMessageText(ns_string!("Rename"));
-        a.addButtonWithTitle(ns_string!("Rename"));
-        a.addButtonWithTitle(ns_string!("Cancel"));
-        let f = NSTextField::textFieldWithString(&NSString::from_str(&old.file_name().unwrap_or_default().to_string_lossy()), mtm);
-        f.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(260.0, 24.0)));
-        a.setAccessoryView(Some(&f));
-        a.window().setInitialFirstResponder(Some(&f));
-        if a.runModal() != NSAlertFirstButtonReturn {
-            return;
+        let name = old.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        if let Some(n) = ask_name(self.view.mtm(), &name, old.extension().map(|e| e.to_string_lossy().into_owned())) {
+            self.move_to(&old.with_file_name(n));
         }
-        let mut name = f.stringValue().to_string().trim().replace(['/', ':'], "-");
-        if name.is_empty() || name.starts_with('.') {
-            return;
-        }
-        if Path::new(&name).extension().is_none()
-            && let Some(e) = old.extension()
-        {
-            name = format!("{name}.{}", e.to_string_lossy());
-        }
-        self.move_to(&old.with_file_name(name));
     }
 
     pub fn move_file(&self) {
@@ -1297,6 +1362,11 @@ impl Page {
     fn catchword(&self) {
         self.fade.setHidden(self.scroll.isFindBarVisible());
         let (_, below) = self.view.around();
+        if let Some(s) = self.side.borrow().as_ref()
+            && s.showing() == Show::Outline
+        {
+            s.follow();
+        }
         if self.next.replace(below) == below && below.is_none() {
             return;
         }
@@ -1322,13 +1392,13 @@ impl Page {
         };
         word.setAttributedTitle(&title);
         word.setAccessibilityLabel(Some(&NSString::from_str(&format!("Next heading: {text}"))));
-        let narrow = self.window.frame().size.width < 620.0;
+        let narrow = self.main.frame().size.width < 620.0;
         word.setHidden(busy && narrow || self.stuck.get().is_some());
     }
 
     pub fn arrange(&self) {
-        let Some(v) = self.window.contentView() else { return };
-        let width = v.bounds().size.width;
+        let width = self.main.bounds().size.width;
+        self.view.room_below();
         let (left, measure) = self.view.core().column(self.scroll.contentSize().width);
         let place = |v: &NSView, x: f64, w: f64, h: f64| v.setFrame(NSRect::new(NSPoint::new(x, ((FOOT - h) / 2.0).round() + 2.0), NSSize::new(w.max(0.0), h)));
         let mut right = left + measure;
@@ -1348,7 +1418,85 @@ impl Page {
         self.catchword();
     }
 
-    fn go_to(&self, h: usize) {
+    pub fn side(&self) -> Option<Retained<Side>> {
+        self.side.borrow().clone()
+    }
+
+    /// Shows the sidebar, or hides it when it shows this already.
+    pub fn show_side(&self, what: Show, toggle: bool) {
+        if toggle && self.side().is_some_and(|s| s.showing() == what) {
+            self.hide_side();
+            return;
+        }
+        let Some(all) = self.window.contentView() else { return };
+        if self.side.borrow().is_none() {
+            let h = all.bounds().size.height;
+            let s = Side::new(self.view.mtm(), self.me.clone(), NSRect::new(NSPoint::ZERO, NSSize::new(side_width(), h)));
+            s.setAutoresizingMask(NSAutoresizingMaskOptions::ViewHeightSizable);
+            all.addSubview(&s);
+            all.addSubview(&self.grip);
+            self.side.replace(Some(s));
+            // A narrow window grows instead of squeezing the text.
+            let f = self.window.frame();
+            if f.size.width < side_width() + 420.0 {
+                self.window.setFrame_display(NSRect::new(f.origin, NSSize::new(side_width() + 520.0, f.size.height)), true);
+            }
+            self.split();
+        }
+        if let Some(s) = self.side() {
+            s.show(what);
+        }
+    }
+
+    pub fn hide_side(&self) {
+        if let Some(s) = self.side.take() {
+            s.removeFromSuperview();
+            self.grip.removeFromSuperview();
+            self.split();
+            self.window.makeFirstResponder(Some(&self.view));
+        }
+    }
+
+    /// Gives the sidebar and the page their widths.
+    fn split(&self) {
+        let Some(b) = self.window.contentView().map(|v| v.bounds().size) else { return };
+        let w = self.side().map_or(0.0, |s| {
+            let w = side_width().min(b.width - 300.0).max(120.0);
+            s.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(w, b.height)));
+            w
+        });
+        self.grip.setFrame(NSRect::new(NSPoint::new(w - 4.0, 0.0), NSSize::new(8.0, b.height)));
+        self.view.holding(|| {
+            self.main.setFrame(NSRect::new(NSPoint::new(w, 0.0), NSSize::new(b.width - w, b.height)));
+            self.arrange();
+        });
+    }
+
+    pub fn go_line(&self, line: usize, words: &str) {
+        self.view.go_line(line, words);
+        self.window.makeFirstResponder(Some(&self.view));
+    }
+
+    /// New colours and type.
+    pub fn dress(&self) {
+        let c = colors();
+        self.window.setBackgroundColor(Some(&c.paper));
+        self.scroll.setBackgroundColor(&c.paper);
+        self.foot.note.setTextColor(Some(&c.soft));
+        self.outline.setContentTintColor(Some(&c.soft));
+        self.next.set(None);
+        self.view.dress();
+        self.arrange();
+        if let Some(v) = self.window.contentView() {
+            v.setNeedsDisplay(true);
+        }
+        if let Some(s) = self.side() {
+            s.setNeedsDisplay(true);
+            s.refresh();
+        }
+    }
+
+    pub fn go_to(&self, h: usize) {
         let line = self.view.core().parsed.borrow().headings.get(h).map(|h| h.line);
         if let Some(l) = line {
             self.view.go_to(l);
@@ -1391,7 +1539,7 @@ impl Page {
 
     #[cfg(feature = "dev")]
     pub fn state(&self) -> String {
-        format!("note={:?} stuck={} next={:?}", self.foot.note.stringValue().to_string(), self.stuck.get().is_some(), self.next.get())
+        format!("y={} note={:?} stuck={} next={:?}", self.scroll.contentView().bounds().origin.y, self.foot.note.stringValue().to_string(), self.stuck.get().is_some(), self.next.get())
     }
 
     #[cfg(feature = "dev")]
