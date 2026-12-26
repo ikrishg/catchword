@@ -299,6 +299,15 @@ impl WindowDelegate {
 }
 
 impl Host for Page {
+    fn step(&self) {
+        let me = self.me.clone();
+        later(0.0, move || {
+            if let Some(p) = me.upgrade() {
+                p.view.close_step();
+            }
+        });
+    }
+
     fn changed(&self) {
         self.passing.set(false);
         self.window.setDocumentEdited(self.doc.borrow().dirty(&self.view.text()));

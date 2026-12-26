@@ -5,9 +5,10 @@
 use crate::commands::{Copy, table_menu};
 use crate::draw;
 use crate::pictures::{self, Place, State};
-use crate::theme::{self, Face, MONO, TEXT, colors, font};
+use crate::theme::{self, Face, MONO, TEXT, colors, font, no_width};
 use catchword::code::{COMMENT, STRING, WORD};
 use catchword::markdown::*;
+use catchword::undo::{Edit, Log};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
@@ -23,6 +24,8 @@ use std::time::Instant;
 /// What the window needs to hear about.
 pub trait Host {
     fn changed(&self);
+    /// A command began to change the text: calls `close_step` when it is over.
+    fn step(&self);
     fn follow(&self, link: &str);
     fn go_heading(&self, h: usize);
     fn drop_files(&self, urls: Vec<Retained<NSURL>>, at: usize);
@@ -54,6 +57,7 @@ struct Geo {
     x: Vec<f64>,
     w: Vec<f64>,
     aligns: Vec<Align>,
+    rtl: bool,
 }
 
 /// Where the table row being laid out has got to.
@@ -79,6 +83,9 @@ pub struct Core {
     pub parsed: RefCell<Rc<Parsed>>,
     styled: RefCell<Option<(Rc<Parsed>, Option<usize>)>>,
     edited: Cell<Option<(usize, usize)>>,
+    log: RefCell<Log>,
+    /// The change under way is not something the person did.
+    quiet: Cell<bool>,
     tables: RefCell<Rc<Vec<Geo>>>,
     active: Cell<Option<usize>>,
     row: RefCell<Row>,
@@ -177,9 +184,49 @@ impl Core {
         self.measure.get() - self.indent(l)
     }
 
+    fn record(&self, st: &NSTextStorage, text: &str, r: NSRange, delta: isize) {
+        let was = self.text.borrow().clone();
+        let cut = |t: &str, from: usize, n: usize| -> Vec<u16> { t.encode_utf16().skip(from).take(n).collect() };
+        let e = Edit { at: r.location, old: cut(&was, r.location, (r.length as isize - delta).max(0) as usize), new: cut(text, r.location, r.length) };
+        let mut log = self.log.borrow_mut();
+        let first = !log.is_open();
+        let mtm = MainThreadMarker::new();
+        // SAFETY: the layout managers of a storage are what AppKit says they are.
+        let view = mtm.and_then(|m| st.layoutManagers().iter().find_map(|l| unsafe { l.firstTextView(m) }));
+        let (sel, composing) = view.map_or((e.at..e.at, false), |v| {
+            let s = NSTextInputClient::selectedRange(&*v);
+            (s.location..s.location + s.length, NSTextInputClient::hasMarkedText(&*v))
+        });
+        log.record(e, sel, composing, Instant::now());
+        drop(log);
+        // All that one command changes is one step.
+        if first && let Some(h) = self.host() {
+            h.step();
+        }
+    }
+
+    /// A mark at `ci` ends a cell, or is a `<br>`. The last pipe of a row has
+    /// the end of the line behind it.
+    fn parts(&self, ci: usize) -> Option<bool> {
+        let p = self.parsed();
+        let i = p.line_at(ci);
+        let (l, rel) = (&p.lines[i], ci - p.starts[i]);
+        match l.cells.iter().position(|c| c.outer.end == rel) {
+            Some(n) => Some(n + 1 == l.cells.len()),
+            None => l.objects.iter().any(|o| o.what == What::Break && o.range.start == rel).then_some(false),
+        }
+    }
+
+    /// Some of its words run from right to left.
+    fn has_rtl(&self, ci: usize) -> bool {
+        let p = self.parsed();
+        p.lines[p.line_at(ci)].mixed
+    }
+
     /// The cursor is in the line, or in the drawing it is a part of.
     fn is_active(&self, i: usize) -> bool {
-        self.active.get().is_some_and(|a| a == i || self.parsed.borrow().together(i).contains(&a))
+        let p = self.parsed.borrow();
+        p.lines.get(i).is_some_and(|l| l.odd) || self.active.get().is_some_and(|a| a == i || p.together(i).contains(&a))
     }
 
     /// The end of a line that only holds source of the drawing above it.
@@ -315,12 +362,13 @@ impl Core {
         }
     }
 
-    fn paragraph(&self, k: &Look) -> Retained<NSParagraphStyle> {
-        let key = k.height as u32;
+    fn paragraph(&self, k: &Look, way: NSWritingDirection) -> Retained<NSParagraphStyle> {
+        let key = (k.height as u32) << 2 | (way.0 & 3) as u32;
         if let Some(p) = self.styles.borrow().get(&key) {
             return p.clone();
         }
         let p = NSMutableParagraphStyle::new();
+        p.setBaseWritingDirection(way);
         p.setMinimumLineHeight(k.height);
         if k.height < k.size * 1.1 {
             p.setMaximumLineHeight(k.height);
@@ -342,17 +390,31 @@ impl Core {
         let source = self.source.get();
         let ink = if !source && (done || matches!(l.kind, Kind::Html | Kind::Meta | Kind::Row(RowKind::Header)) || l.quote > 0 && l.alert == 0) { &c.soft } else { &c.ink };
         let f = font(k.size, k.face);
-        let para = self.paragraph(&k);
+        let para = self.paragraph(
+            &k,
+            match l.kind {
+                _ if self.source.get() => NSWritingDirection::Natural,
+                // Every cell goes its own way.
+                Kind::Row(_) if l.mixed => NSWritingDirection::Natural,
+                Kind::Row(_) => NSWritingDirection::LeftToRight,
+                _ if l.rtl => NSWritingDirection::RightToLeft,
+                _ => NSWritingDirection::LeftToRight,
+            },
+        );
         // SAFETY: each key is given a value of the class AppKit documents for it.
         unsafe {
             let base =
                 NSDictionary::<NSAttributedStringKey, AnyObject>::from_slices(&[NSFontAttributeName, NSForegroundColorAttributeName, NSParagraphStyleAttributeName], &[&***f, &***ink, &***para]);
             st.setAttributes_range(Some(&base), NSRange::new(at, l.full));
         }
+        let gone: RefCell<Vec<Range<usize>>> = RefCell::default();
         let hide = |r: Range<usize>, how: isize| {
             if r.start < r.end {
                 // SAFETY: our own key; the range lies in this line.
                 unsafe { st.addAttribute_value_range(hide_key(), &NSNumber::new_isize(how), NSRange::new(at + r.start, r.len())) };
+                if l.mixed {
+                    gone.borrow_mut().push(r);
+                }
             }
         };
         let set = |key: &NSAttributedStringKey, v: &AnyObject, r: &Range<usize>| {
@@ -475,6 +537,17 @@ impl Core {
                 hide(at..l.len, NOTHING);
             }
             _ => {}
+        }
+        // The Mac turns round the brackets among words that run from right to
+        // left, and draws the turned ones even where they are hidden. These are
+        // too narrow to see.
+        let gone = gone.take();
+        if !gone.is_empty() {
+            let thin = no_width(k.size, k.face);
+            for r in gone {
+                set(kfont, &thin, &r);
+                set(kcolor, &NSColor::clearColor(), &r);
+            }
         }
     }
 
@@ -611,11 +684,22 @@ impl Core {
                     x.push(at.round());
                     at += w + gap;
                 }
-                out.push(Geo { lines: t.lines.clone(), x, w, aligns: t.aligns.clone() });
+                let rtl = p.lines[t.lines.start].rtl;
+                let mut aligns = t.aligns.clone();
+                if rtl {
+                    // The first column stands on the right.
+                    let wide: f64 = w.iter().sum::<f64>() + gaps;
+                    let from = if want > column - indent { x0 } else { left + column - indent - wide };
+                    for (x, w) in x.iter_mut().zip(&w) {
+                        *x = (from + wide - (*x - x0) - w).round();
+                    }
+                    aligns.iter_mut().filter(|a| **a == Align::Left).for_each(|a| *a = Align::Right);
+                }
+                out.push(Geo { lines: t.lines.clone(), x, w, aligns, rtl });
             }
         }
         let old = std::mem::replace(&mut *self.tables.borrow_mut(), Rc::new(out.clone()));
-        out.iter().enumerate().filter(|(i, g)| old.get(*i).is_none_or(|o| o.x != g.x || o.w != g.w || o.aligns != g.aligns)).map(|(_, g)| g.lines.clone()).collect()
+        out.iter().enumerate().filter(|(i, g)| old.get(*i).is_none_or(|o| o.x != g.x || o.rtl != g.rtl || o.w != g.w || o.aligns != g.aligns)).map(|(_, g)| g.lines.clone()).collect()
     }
 
     fn geo(&self, line: usize) -> Option<(Rc<Vec<Geo>>, usize)> {
@@ -657,10 +741,11 @@ impl Core {
         if rel <= l.prefix {
             y += self.above(i, l);
         }
-        let mut x = left + self.indent(l);
+        let mut x = left + if l.rtl { 0.0 } else { self.indent(l) };
         let mut w = measure - self.indent(l);
         if let Kind::Heading(_) = l.kind
             && rel <= l.prefix
+            && !l.rtl
             && self.is_active(i)
             && let Some(m) = l.runs.first().filter(|r| r.flags == MARK && r.range.start == l.prefix)
         {
@@ -843,7 +928,7 @@ impl Core {
         {
             let rel = ci - parsed.starts[i];
             let cell = l.cells.partition_point(|c| c.outer.end < rel);
-            let last = l.cells.last().is_some_and(|c| c.outer.end < l.len && rel >= c.outer.end);
+            let last = l.cells.last().is_some_and(|c| c.outer.end < l.len && end - parsed.starts[i] > c.outer.end);
             if last {
                 // The closing pipe takes the row down to under its tallest cell.
                 let bottom = self.row.borrow().bottom + self.pad();
@@ -934,6 +1019,51 @@ define_class!(
 );
 
 define_class!(
+    // SAFETY: NSATSTypesetter may be subclassed; no Drop is implemented.
+    #[unsafe(super(NSATSTypesetter))]
+    #[name = "CWTypesetter"]
+    #[ivars = Rc<Core>]
+    pub struct Typesetter;
+
+    impl Typesetter {
+        /// Every cell, and every part of a line up to a `<br>`, is a paragraph
+        /// of its own if some words of the line run from right to left. The Mac
+        /// never finishes such a line, or mixes up its order, if a mark in the
+        /// middle has to end it.
+        #[unsafe(method(setParagraphGlyphRange:separatorGlyphRange:))]
+        fn set_paragraph(&self, mut g: NSRange, mut end: NSRange) {
+            // SAFETY: the layout manager and its storage live as long as the layout.
+            let lm = unsafe { self.layoutManager() };
+            if let Some(lm) = lm
+                && g.length > 0
+                && let from = lm.characterIndexForGlyphAtIndex(g.location)
+                && self.ivars().has_rtl(from)
+                && let Some(st) = unsafe { lm.textStorage() }
+            {
+                let to = lm.characterIndexForGlyphAtIndex(g.location + g.length - 1) + 1;
+                if let Some((at, closes)) = (from..to.min(st.length()))
+                    .filter(|at| matches!(hidden(&st, *at, &mut NSRange::new(0, 0)), PIPE | BREAK))
+                    .find_map(|at| Some((at, self.ivars().parts(at)?)))
+                {
+                    let pipe = lm.glyphIndexForCharacterAtIndex(at);
+                    if !closes {
+                        end = NSRange::new(pipe, 1);
+                        g.length = pipe + 1 - g.location;
+                    } else if (from..at).any(|c| hidden(&st, c, &mut NSRange::new(0, 0)) != NOTHING) {
+                        // The last pipe goes with the end of the line, unless
+                        // that would leave a paragraph with nothing in it.
+                        end = NSRange::new(pipe, 0);
+                        g.length = pipe - g.location;
+                    }
+                }
+            }
+            // SAFETY: the same call, with a shorter range.
+            unsafe { msg_send![super(self), setParagraphGlyphRange: g, separatorGlyphRange: end] }
+        }
+    }
+);
+
+define_class!(
     // SAFETY: NSLayoutManager may be subclassed; no Drop is implemented.
     #[unsafe(super(NSLayoutManager))]
     #[name = "CWLayout"]
@@ -1002,7 +1132,8 @@ impl Layout {
         let mut out = Vec::new();
         if let Some(Marker::Task { at: a, done }) = l.marker {
             let f = self.frag(at + l.prefix);
-            out.push((at + a, done, square(f.origin.x - s * 0.52 - side, self.baseline(at + l.prefix))));
+            let x = if l.rtl { f.origin.x + f.size.width + s * 0.52 } else { f.origin.x - s * 0.52 - side };
+            out.push((at + a, done, square(x, self.baseline(at + l.prefix))));
         }
         for c in &l.cells {
             if let Some(done) = c.task {
@@ -1127,7 +1258,8 @@ impl Layout {
                 }
                 // Joins with the next line of the same quote.
                 let next = p.lines.get(i + 1).filter(|n| n.quote > q).map_or(y1, |_| self.frag(at + l.full).origin.y.max(y1));
-                fill(rect(left + f64::from(q) * s * 1.2 + 1.0, y0, 2.0, next - y0));
+                let x = f64::from(q) * s * 1.2 + 1.0;
+                fill(rect(left + if l.rtl { measure - x - 2.0 } else { x }, y0, 2.0, next - y0));
             }
             match l.kind {
                 Kind::Code { .. } | Kind::Fence { .. } if l.part == Part::None || core.is_active(i) => {
@@ -1158,8 +1290,8 @@ impl Layout {
                 Kind::Row(k) if k != RowKind::Delimiter => {
                     if let Some((t, g)) = core.geo(i) {
                         let b = self.row_bottom(at, l, core.pad());
-                        let x = t[g].x.first().copied().unwrap_or(left);
-                        let w = t[g].x.last().zip(t[g].w.last()).map_or(measure, |(x1, w)| x1 + w - x);
+                        let x = t[g].x.iter().copied().fold(f64::MAX, f64::min);
+                        let w = t[g].x.iter().zip(&t[g].w).map(|(x, w)| x + w).fold(x, f64::max) - x;
                         if k == RowKind::Header {
                             c.soft.setFill();
                             fill(rect(x, b, w, 1.0));
@@ -1192,7 +1324,8 @@ impl Layout {
                 Some(Marker::Bullet) => {
                     c.soft.setFill();
                     let d = (s * 0.29).round();
-                    let x = self.frag(at + l.prefix).origin.x - s * 0.78 - d / 2.0;
+                    let f = self.frag(at + l.prefix);
+                    let x = if l.rtl { f.origin.x + f.size.width + s * 0.78 } else { f.origin.x - s * 0.78 } - d / 2.0;
                     let y = self.baseline(at + l.prefix) - s * 0.31 - d / 2.0;
                     NSBezierPath::bezierPathWithOvalInRect(rect(x, y, d, d)).fill();
                 }
@@ -1200,7 +1333,8 @@ impl Layout {
                     let f = font(s * 0.92, TEXT);
                     let short = if n.chars().count() > 5 { n.chars().take(4).chain(['…']).collect() } else { n.clone() };
                     let w = theme::text_width(&NSString::from_str(&short), &f);
-                    let x = self.frag(at + l.prefix).origin.x - s * 0.45 - w;
+                    let g = self.frag(at + l.prefix);
+                    let x = if l.rtl { g.origin.x + g.size.width + s * 0.45 } else { g.origin.x - s * 0.45 - w };
                     let y = self.baseline(at + l.prefix) - f.ascender();
                     text(&short, NSPoint::new(x + o.x, y + o.y), &f, &c.soft);
                 }
@@ -1412,6 +1546,7 @@ define_class!(
             let Some(st) = (unsafe { lm.textStorage() }) else { return a };
             let how = if ci < st.length() { hidden(&st, ci, &mut NSRange::new(0, 0)) } else { 0 };
             match how {
+                PIPE | BREAK if self.ivars().has_rtl(ci) => NSControlCharacterAction::ParagraphBreak,
                 h if h > NOTHING => NSControlCharacterAction::Whitespace,
                 _ => a,
             }
@@ -1452,8 +1587,14 @@ define_class!(
                 return;
             }
             let core = self.ivars();
+            // New words take after their neighbours, which may be hidden, and
+            // the Mac lays them out before they get a style of their own.
+            st.removeAttribute_range(hide_key(), r);
             let text = plain(&st.string());
             let new = Rc::new(parse_with(&text, crate::settings::extras()));
+            if !core.quiet.get() {
+                core.record(st, &text, r, delta);
+            }
             *core.text.borrow_mut() = text.into();
             let old = std::mem::replace(&mut *core.parsed.borrow_mut(), new);
             core.styled.borrow_mut().get_or_insert((old, core.active.get()));
@@ -1786,6 +1927,16 @@ define_class!(
             self.copy_as(Copy::Words);
         }
 
+        #[unsafe(method(undo:))]
+        fn undo(&self, _s: Option<&AnyObject>) {
+            self.step(false);
+        }
+
+        #[unsafe(method(redo:))]
+        fn redo(&self, _s: Option<&AnyObject>) {
+            self.step(true);
+        }
+
         #[unsafe(method(copyCode:))]
         fn copy_code(&self, _s: Option<&AnyObject>) {
             self.copy_as(Copy::Code);
@@ -1806,6 +1957,12 @@ define_class!(
             match i.action() {
                 Some(a) if a == sel!(format:) => self.can(i.tag()),
                 Some(a) if [sel!(copyMarkdown:), sel!(copyHTML:), sel!(copyWords:)].contains(&a) => any,
+                Some(a) if a == sel!(undo:) || a == sel!(redo:) => {
+                    let redo = a == sel!(redo:);
+                    let (word, next) = (if redo { "Redo" } else { "Undo" }, self.can_step(redo));
+                    i.setTitle(&NSString::from_str(format!("{word} {}", next.as_deref().unwrap_or_default()).trim()));
+                    next.is_some()
+                }
                 Some(a) if a == sel!(copyCode:) => self.code_here().is_some(),
                 Some(a) if [sel!(makeLink:), sel!(newTable:), sel!(frontMatter:), sel!(pastePlain:)].contains(&a) => self.isEditable(),
                 Some(a) if [sel!(selectStyled:), sel!(tickLine:)].contains(&a) => true,
@@ -1979,6 +2136,9 @@ impl TextView {
         };
         tc.setLineFragmentPadding(0.0);
         tc.setWidthTracksTextView(true);
+        // SAFETY: the plain initializer of the class above.
+        let ts: Retained<Typesetter> = unsafe { msg_send![super(Typesetter::alloc().set_ivars(core.clone())), init] };
+        lm.setTypesetter(&ts);
         lm.setDelegate(Some(ProtocolObject::from_ref(&*d)));
         lm.setAllowsNonContiguousLayout(true);
         lm.addTextContainer(&tc);
@@ -1997,7 +2157,8 @@ impl TextView {
         v.setTextContainerInset(NSSize::new(0.0, 28.0));
         v.setRichText(false);
         v.setImportsGraphics(false);
-        v.setAllowsUndo(true);
+        // The view keeps its own steps: see undo.rs.
+        v.setAllowsUndo(false);
         // Nothing may change characters the person did not type.
         v.setAutomaticQuoteSubstitutionEnabled(false);
         v.setAutomaticDashSubstitutionEnabled(false);
@@ -2155,10 +2316,12 @@ impl TextView {
 
     /// Shows a file for the first time.
     pub fn load(&self, text: &str) {
+        self.ivars().quiet.set(true);
         self.storage().replaceCharactersInRange_withString(NSRange::new(0, self.storage().length()), &NSString::from_str(text));
+        self.ivars().quiet.set(false);
         self.setSelectedRange(NSRange::new(0, 0));
         self.refresh();
-        self.forget_undo();
+        self.ivars().log.borrow_mut().clear();
     }
 
     /// As tall as its text: for paper.
@@ -2220,10 +2383,40 @@ impl TextView {
         self.layout().frag(self.parsed().starts[line]).origin.y + self.textContainerOrigin().y
     }
 
-    fn forget_undo(&self) {
-        if let Some(u) = self.undoManager() {
-            u.removeAllActions();
+    /// Undo, or redo: the text as it was one step before or after.
+    pub fn step(&self, redo: bool) -> bool {
+        self.finish_composing();
+        let core = self.ivars();
+        if !self.isEditable() || self.busy() {
+            return false;
         }
+        let Some((edits, sel)) = core.log.borrow_mut().go(redo) else { return false };
+        let st = self.storage();
+        core.quiet.set(true);
+        st.beginEditing();
+        for (r, new) in edits {
+            // SAFETY: the pointer and the length are those of the units.
+            let s = unsafe { NSString::initWithCharacters_length(NSString::alloc(), NonNull::new(new.as_ptr().cast_mut()).unwrap_or(NonNull::dangling()), new.len()) };
+            st.replaceCharactersInRange_withString(NSRange::new(r.start, r.len()), &s);
+        }
+        st.endEditing();
+        core.quiet.set(false);
+        let end = st.length();
+        let a = sel.start.min(end);
+        self.setSelectedRange(NSRange::new(a, sel.end.min(end).max(a) - a));
+        self.didChangeText();
+        self.scrollRangeToVisible(self.sel());
+        true
+    }
+
+    pub fn can_step(&self, redo: bool) -> Option<String> {
+        let l = self.ivars().log.borrow();
+        l.next(redo).filter(|_| self.isEditable()).map(str::to_owned)
+    }
+
+    /// What comes next is a step of its own.
+    pub fn close_step(&self) {
+        self.ivars().log.borrow_mut().close();
     }
 
     /// Takes in a new version of the file, touching only what differs, with
@@ -2236,6 +2429,7 @@ impl TextView {
         }
         let (mut top, offset) = self.top();
         let mut sel = self.sel();
+        self.ivars().quiet.set(true);
         st.beginEditing();
         for (r, new) in &edits {
             let n = new.encode_utf16().count();
@@ -2249,8 +2443,9 @@ impl TextView {
             st.replaceCharactersInRange_withString(NSRange::new(r.start, r.len()), &NSString::from_str(new));
         }
         st.endEditing();
-        // Old undo steps point at places that have moved.
-        self.forget_undo();
+        self.ivars().quiet.set(false);
+        // Steps that can be undone move with the text.
+        self.ivars().log.borrow_mut().outside(&edits.iter().map(|(r, s)| (r.clone(), s.encode_utf16().count())).collect::<Vec<_>>());
         self.setSelectedRange(sel);
         self.refresh();
         self.show_at(top, offset);
@@ -2584,8 +2779,8 @@ impl TextView {
         }
         self.storage().replaceCharactersInRange_withString(r, &s);
         self.didChangeText();
-        if let (Some(n), Some(u)) = (name, self.undoManager()) {
-            u.setActionName(&NSString::from_str(n));
+        if let Some(n) = name {
+            self.ivars().log.borrow_mut().name(n);
         }
         true
     }
@@ -2747,7 +2942,7 @@ impl TextView {
             NSBeep();
             return;
         }
-        self.breakUndoCoalescing();
+        self.close_step();
         let still = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
         if done && drawn && !still {
             core.tick.set(Some((ch, Instant::now())));
@@ -2756,7 +2951,7 @@ impl TextView {
         if !self.edit(NSRange::new(ch, 1), if done { "x" } else { " " }, Some(if done { "Tick" } else { "Untick" })) {
             return;
         }
-        self.breakUndoCoalescing();
+        self.close_step();
         self.announce(if done { "Ticked" } else { "Not ticked" });
     }
 

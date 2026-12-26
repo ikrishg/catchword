@@ -11,4 +11,5 @@ pub mod merge;
 pub mod pandoc;
 pub mod paste;
 pub mod pdf;
+pub mod undo;
 pub mod watch;

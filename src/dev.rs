@@ -124,8 +124,12 @@ fn step(cmd: &str, rest: &str) -> f64 {
             unsafe { v.setMarkedText_selectedRange_replacementRange(&NSString::from_str(rest), NSRange::new(rest.encode_utf16().count(), 0), NSRange::new(NSNotFound as usize, 0)) };
         }
         "do" => send(objc2::runtime::Sel::register(&std::ffi::CString::new(rest).unwrap())),
-        "undo" => v.undoManager().unwrap().undo(),
-        "redo" => v.undoManager().unwrap().redo(),
+        "undo" => {
+            v.step(false);
+        }
+        "redo" => {
+            v.step(true);
+        }
         "select" => v.setSelectedRange(NSRange::new(n()[0] as usize, n()[1] as usize)),
         "scroll" => {
             let h = v.frame().size.height - v.visibleRect().size.height;
@@ -214,14 +218,33 @@ fn step(cmd: &str, rest: &str) -> f64 {
                 c"moveToEndOfDocument:",
             ];
             let rep = v.bitmapImageRepForCachingDisplayInRect(v.visibleRect()).unwrap();
+            // What the text was, in case a step never ends.
+            let trail = std::env::var("CATCHWORD_TRAIL").ok();
+            let said = |s: String| {
+                if let Some(t) = &trail {
+                    std::fs::write(format!("{t}.did"), s).unwrap();
+                }
+            };
             for _ in 0..times {
+                v.close_step();
+                if let Some(t) = &trail {
+                    std::fs::write(t, &*v.text()).unwrap();
+                    let s = NSTextInputClient::selectedRange(&***v);
+                    std::fs::write(format!("{t}.sel"), format!("{} {}", s.location, s.length)).unwrap();
+                }
                 let len = v.text().encode_utf16().count();
                 match rnd(10) {
                     0..=2 => {
+                        let part = parts[rnd(parts.len())];
+                        said(format!("type {part}"));
                         // SAFETY: a string is a valid thing to insert.
-                        unsafe { v.insertText_replacementRange(&NSString::from_str(parts[rnd(parts.len())]), NSRange::new(NSNotFound as usize, 0)) }
+                        unsafe { v.insertText_replacementRange(&NSString::from_str(part), NSRange::new(NSNotFound as usize, 0)) }
                     }
-                    3 | 4 => v.setSelectedRange(NSRange::new(rnd(len + 1), 0)),
+                    3 | 4 => {
+                        let a = rnd(len + 1);
+                        said(format!("select {a}"));
+                        v.setSelectedRange(NSRange::new(a, 0));
+                    }
                     5 => {
                         let a = rnd(len + 1);
                         v.setSelectedRange(NSRange::new(a, rnd((len - a).min(40) + 1)));
@@ -232,8 +255,19 @@ fn step(cmd: &str, rest: &str) -> f64 {
                             v.toggle(b[rnd(b.len())].0, true);
                         }
                     }
-                    7 => v.undoManager().unwrap().undo(),
-                    _ => send(objc2::runtime::Sel::register(keys[rnd(keys.len())])),
+                    7 => {
+                        said("undo".into());
+                        v.step(false);
+                    }
+                    _ => {
+                        let key = keys[rnd(keys.len())];
+                        said(format!("do {key:?}"));
+                        send(objc2::runtime::Sel::register(key));
+                    }
+                }
+                said("then".into());
+                if let Some(t) = &trail {
+                    std::fs::write(format!("{t}.now"), &*v.text()).unwrap();
                 }
                 if rnd(4) == 0 {
                     let h = (v.frame().size.height - v.visibleRect().size.height).max(0.0);
@@ -243,9 +277,12 @@ fn step(cmd: &str, rest: &str) -> f64 {
                 v.point_of(rnd(len + 1));
                 v.spoken(NSRange::new(0, len));
             }
-            let u = v.undoManager().unwrap();
-            while u.canUndo() {
-                u.undo();
+            while v.step(false) {
+                if let Some(t) = &trail {
+                    std::fs::write(format!("{t}.now"), &*v.text()).unwrap();
+                    let s = NSTextInputClient::selectedRange(&***v);
+                    std::fs::write(format!("{t}.sel"), format!("{} {}", s.location, s.length)).unwrap();
+                }
             }
             println!("fuzz {rest}: back to the start = {}", v.text() == start);
         }
@@ -448,7 +485,7 @@ fn each(dir: &Path) {
                 if now.len() != before.len() || differ != 1 {
                     fail("a tick changed more than one byte");
                 }
-                v.undoManager().unwrap().undo();
+                v.step(false);
                 p.save();
             }
             let n = v.text().encode_utf16().count();
@@ -461,7 +498,7 @@ fn each(dir: &Path) {
                 if std::fs::read(&f).unwrap().len() != before.len() + 3 {
                     fail("an edit changed more than was typed");
                 }
-                v.undoManager().unwrap().undo();
+                v.step(false);
                 p.save();
             }
         }

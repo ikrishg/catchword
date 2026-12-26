@@ -94,5 +94,5 @@ Checked against [Typora's own documentation](https://support.typora.io) on 26 De
 | **The rest** | | | |
 | | VoiceOver | has it | |
 | | Input methods | has it | |
-| | Right-to-left text | not yet | |
+| | Right-to-left text | has it | A line, a list or a table goes the way of its first letter |
 | | Windows and Linux | not yet | Mac only |

@@ -148,6 +148,14 @@ pub fn font(size: f64, face: Face) -> Retained<NSFont> {
     f
 }
 
+/// As tall as `font`, with letters too narrow to see.
+pub fn no_width(size: f64, face: Face) -> Retained<NSFont> {
+    let t = NSAffineTransform::transform();
+    t.scaleXBy_yBy(1e-4, 1.0);
+    let f = font(size, face);
+    NSFont::fontWithDescriptor_textTransform(&f.fontDescriptor(), Some(&t)).unwrap_or(f)
+}
+
 /// Width of plain text, good enough to size a table column.
 pub fn text_width(s: &NSString, font: &NSFont) -> f64 {
     // SAFETY: the font attribute takes an NSFont.

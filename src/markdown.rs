@@ -173,6 +173,14 @@ pub struct Line {
     /// Comes straight after a heading, so a blank line takes less room.
     pub tight: bool,
     pub part: Part,
+    /// Runs from right to left, or follows a line that does.
+    pub rtl: bool,
+    /// Has letters that run from right to left somewhere.
+    pub mixed: bool,
+    /// It has an Indic vowel sign, or the like, stuck to a letter that runs from
+    /// right to left. Nobody writes that, and the Mac never finishes such a line
+    /// if something in it is hidden, so it shows its source.
+    pub odd: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1162,10 +1170,25 @@ pub fn masked(text: &str) -> Cow<'_, str> {
     out.map_or(Cow::Borrowed(text), |o| String::from_utf8(o).map_or(Cow::Borrowed(text), Cow::Owned))
 }
 
+/// The direction of the first letter that has one.
+pub fn right_to_left(s: &str) -> Option<bool> {
+    s.chars().find_map(|c| match c {
+        '\u{590}'..='\u{8FF}' | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFC}' | '\u{10800}'..='\u{10FFF}' | '\u{1E800}'..='\u{1EFFF}' => Some(true),
+        c if c.is_alphabetic() => Some(false),
+        _ => None,
+    })
+}
+
+fn odd(s: &str) -> bool {
+    let turned = |c: char| right_to_left(c.encode_utf8(&mut [0; 4])) == Some(true);
+    !s.is_ascii() && s.chars().zip(s.chars().skip(1)).any(|(a, b)| turned(a) && matches!(b, '\u{900}'..='\u{109F}' | '\u{1700}'..='\u{1CFF}'))
+}
+
 fn finish(text: &str, raw: Vec<Raw>, tables: Vec<Table>, headings: Vec<Heading>) -> Parsed {
     let mut lines = Vec::with_capacity(raw.len());
     let mut starts = Vec::with_capacity(raw.len());
     let mut at = 0;
+    let mut rtl = false;
     for l in raw {
         let s = &text[l.start..l.end];
         let map: Option<Vec<u32>> = (!s.is_ascii()).then(|| {
@@ -1208,6 +1231,11 @@ fn finish(text: &str, raw: Vec<Raw>, tables: Vec<Table>, headings: Vec<Heading>)
             m => m,
         });
         let tight = lines.last().is_some_and(|p: &Line| matches!(p.kind, Kind::Heading(_) | Kind::Underline));
+        let words = !matches!(l.kind, Kind::Code { .. } | Kind::Fence { .. } | Kind::Html | Kind::Meta);
+        if words && !matches!(l.kind, Kind::Row(RowKind::Body | RowKind::Delimiter)) {
+            rtl = right_to_left(s.get(l.prefix..).unwrap_or_default()).unwrap_or(rtl);
+        }
+        let rtl = rtl && words;
         lines.push(Line {
             objects: l.objects.into_iter().map(|(r, what)| Object { range: rel(&r), what }).collect(),
             tight,
@@ -1217,6 +1245,9 @@ fn finish(text: &str, raw: Vec<Raw>, tables: Vec<Table>, headings: Vec<Heading>)
             depth: l.depth,
             quote: l.quote,
             part: l.part,
+            rtl,
+            odd: odd(s),
+            mixed: !s.is_ascii() && s.chars().any(|c| right_to_left(c.encode_utf8(&mut [0; 4])) == Some(true)),
             alert: l.alert,
             prefix: to(l.prefix.min(s.len())),
             marker,
@@ -1330,6 +1361,12 @@ mod tests {
         let p = parse("   1. a\n   2. b\n");
         let n: Vec<_> = p.lines.iter().map(|l| (l.marker.clone(), l.prefix)).collect();
         assert_eq!(n[..2], [(Some(Marker::Number("1.".into())), 6), (Some(Marker::Number("2.".into())), 6)]);
+    }
+
+    #[test]
+    fn knows_which_way_words_run() {
+        let p = parse("# **שלום** x\n\nabc שלום\n\n- [x] 1 نص\n- 12\n\n```\nنص\n```\n\n| 1 |\n| - |\n| a |\n");
+        assert_eq!(p.lines.iter().map(|l| u8::from(l.rtl)).collect::<Vec<_>>(), [1, 1, 0, 0, 1, 1, 1, 0, 0, 0, 1, 1, 1, 1, 1]);
     }
 
     #[test]
