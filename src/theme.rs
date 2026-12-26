@@ -49,6 +49,13 @@ fn pair(light: (u32, f64), dark: (u32, f64)) -> Retained<NSColor> {
     unsafe { NSColor::colorWithName_dynamicProvider(None, &pick) }
 }
 
+/// Whether what is being drawn now is drawn on a dark ground.
+pub fn dark() -> bool {
+    // SAFETY: the two names are constants exported by AppKit.
+    let (a, d) = unsafe { (NSAppearanceNameAqua, NSAppearanceNameDarkAqua) };
+    NSAppearance::currentDrawingAppearance().bestMatchFromAppearancesWithNames(&NSArray::from_slice(&[a, d])).is_some_and(|n| *n == *d)
+}
+
 impl Colors {
     fn new(l: &Look) -> Colors {
         let p = |c: &[(u32, f64); 2]| pair(c[0], c[1]);
@@ -83,6 +90,7 @@ pub fn wear(l: Look) {
     COLORS.set(Rc::new(Colors::new(&l)));
     FONTS.with_borrow_mut(HashMap::clear);
     LOOK.set(Rc::new(l));
+    crate::draw::forget();
 }
 
 pub fn colors() -> Rc<Colors> {

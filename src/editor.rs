@@ -3,6 +3,7 @@
 //! table cells are the row's own characters set side by side.
 
 use crate::commands::{Copy, table_menu};
+use crate::draw;
 use crate::pictures::{self, Place, State};
 use crate::theme::{self, Face, MONO, TEXT, colors, font};
 use catchword::code::{COMMENT, STRING, WORD};
@@ -120,7 +121,9 @@ struct Drawn {
 
 enum Show {
     Picture(Place),
-    Emoji(&'static str),
+    Emoji(&'static str, f64),
+    Maths(Rc<draw::Formula>, f64),
+    Diagram(Rc<draw::Diagram>),
     /// Words in place of a picture that is not there (yet).
     Words(String),
 }
@@ -174,23 +177,63 @@ impl Core {
         self.measure.get() - self.indent(l)
     }
 
-    fn drawn(&self, o: &Object, room: f64) -> Drawn {
+    /// The cursor is in the line, or in the drawing it is a part of.
+    fn is_active(&self, i: usize) -> bool {
+        self.active.get().is_some_and(|a| a == i || self.parsed.borrow().together(i).contains(&a))
+    }
+
+    /// The end of a line that only holds source of the drawing above it.
+    fn folded(&self, at: usize) -> Option<usize> {
+        let p = self.parsed();
+        let i = p.line_at(at);
+        let l = p.lines.get(i)?;
+        (matches!(l.part, Part::Middle | Part::Last) && !self.source.get() && !self.is_active(i) && l.full > 0 && at < p.starts[i] + l.full).then(|| p.starts[i] + l.full)
+    }
+
+    /// Centred on the page, as maths and diagrams are that stand on their own.
+    fn centred(l: &Line) -> bool {
+        l.cells.is_empty() && matches!(&l.objects[..], [Object { what: What::Math(_, true) | What::Diagram(..), range }] if *range == (l.prefix..l.len)) && l.marker.is_none()
+    }
+
+    fn drawn(&self, l: &Line, o: &Object, room: f64) -> Drawn {
         let s = self.size.get();
+        // Among the words of a heading it is as large as they are.
+        let own = if let Kind::Heading(_) = l.kind { self.look(l, false).size } else { s };
+        let words = |t: String| {
+            let w = theme::text_width(&NSString::from_str(&t), &font(s * 0.82, TEXT)) + s * 1.4;
+            Drawn { size: NSSize::new(w.min(room).ceil(), (s * 1.45).round()), drop: (s * 0.42).round(), what: Show::Words(t) }
+        };
         let p = match &o.what {
             What::Picture(p) => p,
             What::Emoji(e) => {
-                let f = font(s, TEXT);
+                let f = font(own, TEXT);
                 let w = theme::text_width(&NSString::from_str(e), &f);
-                return Drawn { size: NSSize::new(w.ceil(), (f.ascender() - f.descender()).ceil()), drop: -f.descender(), what: Show::Emoji(e) };
+                return Drawn { size: NSSize::new(w.ceil(), (f.ascender() - f.descender()).ceil()), drop: -f.descender(), what: Show::Emoji(e, own) };
+            }
+            What::Math(t, display) => {
+                return match draw::formula(t, *display) {
+                    Ok(f) => {
+                        let k = own * if *display { 1.18 } else { 1.1 };
+                        let k = k * (room / (f.width * k)).min(1.0);
+                        Drawn { size: NSSize::new((f.width * k).max(1.0), ((f.height + f.depth) * k).max(1.0)), drop: f.depth * k, what: Show::Maths(f, k) }
+                    }
+                    // Among words what was typed says more than what is wrong.
+                    Err(e) => words(if *display { e } else { t.to_string() }),
+                };
+            }
+            What::Diagram(lang, t) => {
+                return match draw::diagram(lang, t, !self.paper.get() && theme::dark()) {
+                    Ok(d) => {
+                        let k = (s * 0.82 / 14.0).min(room / d.size.width);
+                        Drawn { size: NSSize::new((d.size.width * k).max(1.0), (d.size.height * k).max(1.0)), drop: 0.0, what: Show::Diagram(d) }
+                    }
+                    Err(e) => words(e),
+                };
             }
             What::Break => return Drawn { size: NSSize::ZERO, drop: 0.0, what: Show::Words(String::new()) },
         };
         let root = front_matter(&self.text.borrow(), "typora-root-url");
         let at = pictures::place(&p.src, &self.folder.borrow(), root.as_deref());
-        let words = |t: String| {
-            let w = theme::text_width(&NSString::from_str(&t), &font(s * 0.82, TEXT)) + s * 1.4;
-            Drawn { size: NSSize::new(w.min(room).ceil(), (s * 1.45).round()), drop: (s * 0.42).round(), what: Show::Words(t) }
-        };
         let named = |els: &str| if p.alt.trim().is_empty() { els.to_owned() } else { p.alt.trim().to_owned() };
         let Some(at) = at else { return words(named("Picture")) };
         if let Place::Web(a) = &at {
@@ -229,15 +272,15 @@ impl Core {
     /// A line that is one drawing and nothing else. It stays when the cursor
     /// comes, with its source under it.
     fn alone(&self, l: &Line) -> bool {
-        l.cells.is_empty() && l.objects.len() == 1 && matches!(l.objects[0].what, What::Picture(_)) && l.objects[0].range == (l.prefix..l.len) && l.marker.is_none()
+        Self::centred(l) || l.cells.is_empty() && l.objects.len() == 1 && matches!(l.objects[0].what, What::Picture(_)) && l.objects[0].range == (l.prefix..l.len) && l.marker.is_none()
     }
 
     /// Room for the drawing above the source of the active line.
     fn above(&self, i: usize, l: &Line) -> f64 {
-        if self.source.get() || self.active.get() != Some(i) || !self.alone(l) {
+        if self.source.get() || !self.is_active(i) || !self.alone(l) {
             return 0.0;
         }
-        (self.drawn(&l.objects[0], self.room(i, l, 0)).size.height + self.size.get() * 0.5).round()
+        (self.drawn(l, &l.objects[0], self.room(i, l, 0)).size.height + self.size.get() * 0.5).round()
     }
 
     fn look(&self, l: &Line, active: bool) -> Look {
@@ -255,6 +298,8 @@ impl Core {
         }
         let sliver = Look { size: 1.0, face: TEXT, height: 1.0, before: 0.0, after: 0.0 };
         match l.kind {
+            _ if l.part == Part::First && !active => look(1.0, TEXT, 1.58, 0.0, 0.0),
+            _ if l.part != Part::None && !active => sliver,
             Kind::Toc if !active => look(1.0, TEXT, TOC_ROW * self.parsed().contents().len().max(1) as f64, 0.0, 0.0),
             Kind::Blank if l.tight => look(1.0, TEXT, 0.42, 0.0, 0.0),
             Kind::Blank => look(1.0, TEXT, 0.95, 0.0, 0.0),
@@ -406,10 +451,17 @@ impl Core {
             return;
         }
         hide(0..l.prefix, NOTHING);
+        if matches!(l.part, Part::Middle | Part::Last) && !active {
+            hide(l.prefix..l.len, NOTHING);
+            return;
+        }
         if !active {
             for o in &l.objects {
                 hide(o.range.start..o.range.start + 1, if o.what == What::Break { BREAK } else { OBJECT });
                 hide(o.range.start + 1..o.range.end, NOTHING);
+            }
+            if l.part == Part::First {
+                return;
             }
         }
         match l.kind {
@@ -495,7 +547,7 @@ impl Core {
                         }
                         let (mut total, mut word) = (0.0, 0.0);
                         let mut at = cell.inner.start;
-                        let active = self.active.get() == Some(i);
+                        let active = self.is_active(i);
                         while at < cell.inner.end {
                             if let Some(o) = l.objects.iter().find(|o| !active && o.range.contains(&at)) {
                                 if o.what == What::Break {
@@ -505,7 +557,7 @@ impl Core {
                                     at = o.range.end;
                                     continue;
                                 }
-                                let w = self.drawn(o, column).size.width;
+                                let w = self.drawn(l, o, column).size.width;
                                 total += w;
                                 word += w.min(s * 5.0);
                                 at = o.range.end;
@@ -615,7 +667,7 @@ impl Core {
         drop(row);
         // The space between paragraphs is made here: the text system leaves it
         // out when a paragraph starts with hidden characters.
-        if i > 0 && rel <= self.lead(l, self.active.get() == Some(i)) {
+        if i > 0 && rel <= self.lead(l, self.is_active(i)) {
             let above = &parsed.lines[i - 1];
             y += self.look(l, false).before + self.look(above, false).after;
         }
@@ -626,7 +678,7 @@ impl Core {
         let mut w = measure - self.indent(l);
         if let Kind::Heading(_) = l.kind
             && rel <= l.prefix
-            && self.active.get() == Some(i)
+            && self.is_active(i)
             && let Some(m) = l.runs.first().filter(|r| r.flags == MARK && r.range.start == l.prefix)
         {
             // The marks of a heading hang in the margin, so the words stay put.
@@ -657,7 +709,7 @@ impl Core {
         let p = self.parsed();
         let i = p.line_at(ci);
         let (from, room) = self.filling.get();
-        let (Some(l), false) = (p.lines.get(i), self.source.get() || self.active.get() == Some(i)) else { return true };
+        let (Some(l), false) = (p.lines.get(i), self.source.get() || self.is_active(i)) else { return true };
         let br = l.objects.iter().filter(|o| o.what == What::Break).map(|o| p.starts[i] + o.range.start).find(|b| *b >= ci);
         let Some(br) = br.filter(|b| from < *b && from >= p.starts[i]) else { return true };
         self.extent(st, from..br) > room
@@ -677,7 +729,7 @@ impl Core {
                     let p = self.parsed();
                     let i = p.line_at(at);
                     let rel = at - p.starts[i];
-                    p.lines[i].objects.iter().find(|o| o.range.start == rel).map_or(0.0, |o| self.drawn(o, self.room(i, &p.lines[i], rel)).size.width)
+                    p.lines[i].objects.iter().find(|o| o.range.start == rel).map_or(0.0, |o| self.drawn(&p.lines[i], o, self.room(i, &p.lines[i], rel)).size.width)
                 }
                 _ => 0.0,
             };
@@ -688,7 +740,7 @@ impl Core {
 
     /// A line of text that starts with `<br>` holds nothing else.
     fn breaks(&self, i: usize, l: &Line, rel: usize) -> bool {
-        self.active.get() != Some(i) && l.objects.iter().any(|o| o.range.start == rel && o.what == What::Break)
+        !self.is_active(i) && l.objects.iter().any(|o| o.range.start == rel && o.what == What::Break)
     }
 
     fn pad(&self) -> f64 {
@@ -722,7 +774,7 @@ impl Core {
         // Hidden characters at the start all stand for the first one that shows.
         let mut shows = c.inner.start;
         for m in l.runs.iter().filter(|m| m.flags & MARK != 0 && m.flags & CODE == 0) {
-            if m.range.start == shows && self.active.get() != Some(line) && !l.objects.iter().any(|o| o.range.start == shows) {
+            if m.range.start == shows && !self.is_active(line) && !l.objects.iter().any(|o| o.range.start == shows) {
                 shows = m.range.end;
             }
         }
@@ -763,22 +815,23 @@ impl Core {
         let parsed = self.parsed();
         let i = parsed.line_at(ci);
         let Some(l) = parsed.lines.get(i) else { return };
-        if !self.source.get() && self.breaks(i, l, ci - parsed.starts[i]) {
+        let folded = matches!(l.part, Part::Middle | Part::Last) && !self.is_active(i);
+        if !self.source.get() && (folded || self.breaks(i, l, ci - parsed.starts[i])) {
             rect.size.height = 0.01;
             used.size.height = 0.01;
             return;
         }
-        let k = self.look(l, self.active.get() == Some(i));
+        let k = self.look(l, self.is_active(i));
         let f = font(k.size, k.face);
         let extra = k.height - (f.ascender() - f.descender());
         if extra > 0.0 && rect.size.height >= k.height {
             *base -= (extra / 2.0).round();
         }
-        if !l.objects.is_empty() && self.active.get() != Some(i) && !self.source.get() {
+        if !l.objects.is_empty() && !self.is_active(i) && !self.source.get() {
             let at = parsed.starts[i];
             let (mut tall, mut low) = (0.0f64, 0.0f64);
             for o in l.objects.iter().filter(|o| (ci..end).contains(&(at + o.range.start))) {
-                let d = self.drawn(o, self.room(i, l, o.range.start));
+                let d = self.drawn(l, o, self.room(i, l, o.range.start));
                 let drop = if self.alone(l) { 0.0 } else { d.drop };
                 (tall, low) = (tall.max(d.size.height - drop), low.max(drop));
             }
@@ -988,28 +1041,33 @@ impl Layout {
         if core.source.get() || l.objects.is_empty() {
             return Vec::new();
         }
-        if core.active.get() == Some(i) {
+        let across = |x: f64, d: &Drawn| {
+            let room = core.room(i, l, 0);
+            // Maths and diagrams stand in the middle.
+            if Core::centred(l) && !matches!(d.what, Show::Words(_)) { core.margins(self.container().map_or(0.0, |c| c.size().width)).0 + core.indent(l) + ((room - d.size.width) / 2.0).max(0.0).round() } else if l.part == Part::First { x - self.ivars().size.get() * 0.9 } else { x }
+        };
+        if core.is_active(i) {
             let up = core.above(i, l);
             if up == 0.0 {
                 return Vec::new();
             }
             let f = self.frag(at + l.prefix);
-            let d = core.drawn(&l.objects[0], core.room(i, l, 0));
-            return vec![(0, NSRect::new(NSPoint::new(f.origin.x, f.origin.y - up), d.size))];
+            let d = core.drawn(l, &l.objects[0], core.room(i, l, 0));
+            return vec![(0, NSRect::new(NSPoint::new(across(f.origin.x, &d), f.origin.y - up), d.size))];
         }
         let place = |(n, o): (usize, &Object)| {
             let g = self.glyph(at + o.range.start)?;
             // SAFETY: a null range pointer is allowed.
             let f = unsafe { self.lineFragmentRectForGlyphAtIndex_effectiveRange(g, std::ptr::null_mut()) };
             let q = self.locationForGlyphAtIndex(g);
-            let d = core.drawn(o, core.room(i, l, o.range.start));
+            let d = core.drawn(l, o, core.room(i, l, o.range.start));
             let y = if core.alone(l) { f.origin.y } else { f.origin.y + q.y - d.size.height + d.drop };
-            Some((n, NSRect::new(NSPoint::new(f.origin.x + q.x, y), d.size)))
+            Some((n, NSRect::new(NSPoint::new(across(f.origin.x + q.x, &d), y), d.size)))
         };
         l.objects.iter().enumerate().filter_map(place).collect()
     }
 
-    fn draw_object(&self, d: &Drawn, r: NSRect) {
+    fn draw_object(&self, d: &Drawn, r: NSRect, ink: &NSColor) {
         let core = self.ivars();
         let (s, c) = (core.size.get(), colors());
         match &d.what {
@@ -1022,7 +1080,12 @@ impl Layout {
                     fill(r);
                 }
             }
-            Show::Emoji(e) => text(e, r.origin, &font(s, TEXT), &c.ink),
+            Show::Emoji(e, s) => text(e, r.origin, &font(*s, TEXT), &c.ink),
+            Show::Diagram(d) => {
+                // SAFETY: no hints are passed.
+                unsafe { d.image.drawInRect_fromRect_operation_fraction_respectFlipped_hints(r, NSRect::ZERO, NSCompositingOperation::SourceOver, 1.0, true, None) };
+            }
+            Show::Maths(f, k) => f.draw(r.origin, *k, ink),
             Show::Words(t) if t.is_empty() => {}
             Show::Words(t) => {
                 let h = r.size.height;
@@ -1062,7 +1125,7 @@ impl Layout {
         let (left, measure) = core.column(tc.size().width);
         let rect = |x: f64, y: f64, w: f64, h: f64| NSRect::new(NSPoint::new(x + o.x, y + o.y), NSSize::new(w, h));
         // The drawing above an active line belongs to the line after it.
-        let last = if core.active.get() == Some(last + 1) { last + 1 } else { last };
+        let last = if core.is_active(last + 1) { last + 1 } else { last };
         for i in first..=last.min(p.lines.len().saturating_sub(1)) {
             let (l, at) = (&p.lines[i], p.starts[i]);
             if l.full == 0 && l.marker.is_none() {
@@ -1082,7 +1145,7 @@ impl Layout {
                 fill(rect(left + f64::from(q) * s * 1.2 + 1.0, y0, 2.0, next - y0));
             }
             match l.kind {
-                Kind::Code { .. } | Kind::Fence { .. } => {
+                Kind::Code { .. } | Kind::Fence { .. } if l.part == Part::None || core.is_active(i) => {
                     let (open, close) = match l.kind {
                         Kind::Fence { open } => (open, !open || !matches!(p.lines.get(i + 1), Some(n) if matches!(n.kind, Kind::Code { .. } | Kind::Fence { open: false }))),
                         Kind::Code { first, last } => (
@@ -1096,18 +1159,18 @@ impl Layout {
                     c.wash.setFill();
                     round(rect(x, y0, measure - (x - left), y1 - y0), 6.0, open, close);
                 }
-                Kind::Rule if core.active.get() != Some(i) => {
+                Kind::Rule if !core.is_active(i) => {
                     c.line.setFill();
                     let x = left + core.indent(l);
                     fill(rect(x, ((y0 + y1) / 2.0).round(), measure - (x - left), 1.0));
                 }
-                Kind::Alert(n) if core.active.get() != Some(i) => {
+                Kind::Alert(n) if !core.is_active(i) => {
                     let f = font(s, Face { bold: true, ..TEXT });
                     let y = self.baseline(at + l.prefix) - f.ascender();
                     let ink = if n > 2 { &c.red } else { &c.ink };
                     text(ALERTS[n as usize], NSPoint::new(left + core.indent(l) + o.x, y + o.y), &f, ink);
                 }
-                Kind::Toc if core.active.get() != Some(i) => self.contents(&p, rect(left, y0, measure, y1 - y0)),
+                Kind::Toc if !core.is_active(i) => self.contents(&p, rect(left, y0, measure, y1 - y0)),
                 Kind::Row(k) if k != RowKind::Delimiter => {
                     if let Some((t, g)) = core.geo(i) {
                         let b = self.row_bottom(at, l, core.pad());
@@ -1125,7 +1188,7 @@ impl Layout {
                 _ => {}
             }
             for r in l.runs.iter().filter(|r| r.flags & (CODE | KEY) != 0) {
-                if r.flags & MARK != 0 && core.active.get() != Some(i) && l.runs.iter().any(|n| n.range.end == r.range.start && n.flags & (CODE | KEY) != 0) {
+                if r.flags & MARK != 0 && !core.is_active(i) && l.runs.iter().any(|n| n.range.end == r.range.start && n.flags & (CODE | KEY) != 0) {
                     continue;
                 }
                 // From the opening mark to the closing one, once.
@@ -1161,7 +1224,8 @@ impl Layout {
             }
             for (n, r) in self.places(&p, i) {
                 let o2 = NSRect::new(NSPoint::new(r.origin.x + o.x, r.origin.y + o.y), r.size);
-                self.draw_object(&core.drawn(&l.objects[n], core.room(i, l, l.objects[n].range.start)), o2);
+                let ink = if l.quote > 0 && l.alert == 0 { &c.soft } else { &c.ink };
+                self.draw_object(&core.drawn(l, &l.objects[n], core.room(i, l, l.objects[n].range.start)), o2, ink);
             }
             for (ch, done, r) in self.boxes(&p, i) {
                 self.checkbox(ch, done, NSRect::new(NSPoint::new(r.origin.x + o.x, r.origin.y + o.y), r.size));
@@ -1384,7 +1448,7 @@ define_class!(
                     let q = core.parsed();
                     let i = q.line_at(ci);
                     let rel = ci - q.starts[i];
-                    q.lines[i].objects.iter().find(|o| o.range.start == rel).map_or(1.0, |o| core.drawn(o, core.room(i, &q.lines[i], rel)).size.width)
+                    q.lines[i].objects.iter().find(|o| o.range.start == rel).map_or(1.0, |o| core.drawn(&q.lines[i], o, core.room(i, &q.lines[i], rel)).size.width)
                 }
                 _ => core.size.get() * 0.2,
             };
@@ -1742,6 +1806,11 @@ define_class!(
             self.copy_as(Copy::Words);
         }
 
+        #[unsafe(method(copyCode:))]
+        fn copy_code(&self, _s: Option<&AnyObject>) {
+            self.copy_as(Copy::Code);
+        }
+
         #[unsafe(method(pastePlain:))]
         fn paste_plain(&self, _s: Option<&AnyObject>) {
             // SAFETY: the type name is a constant exported by AppKit.
@@ -1757,6 +1826,7 @@ define_class!(
             match i.action() {
                 Some(a) if a == sel!(format:) => self.can(i.tag()),
                 Some(a) if [sel!(copyMarkdown:), sel!(copyHTML:), sel!(copyWords:)].contains(&a) => any,
+                Some(a) if a == sel!(copyCode:) => self.code_here().is_some(),
                 Some(a) if [sel!(makeLink:), sel!(newTable:), sel!(frontMatter:), sel!(pastePlain:)].contains(&a) => self.isEditable(),
                 Some(a) if [sel!(selectStyled:), sel!(tickLine:)].contains(&a) => true,
                 // SAFETY: the same call, passed on.
@@ -2013,6 +2083,10 @@ impl TextView {
         let s = st.string();
         let mut out: Vec<u16> = Vec::new();
         while at < end {
+            if let Some(next) = self.ivars().folded(at) {
+                at = next.min(end);
+                continue;
+            }
             let mut run = NSRange::new(0, 0);
             let how = hidden(&st, at, &mut run);
             let stop = (run.location + run.length).clamp(at + 1, end);
@@ -2027,6 +2101,7 @@ impl TextView {
                     match p.lines[i].objects.iter().find(|o| o.range.start == rel).map(|o| &o.what) {
                         Some(What::Picture(q)) => out.extend(q.alt.encode_utf16()),
                         Some(What::Emoji(e)) => out.extend(e.encode_utf16()),
+                        Some(What::Math(t, _) | What::Diagram(_, t)) => out.extend(t.encode_utf16()),
                         _ => {}
                     }
                 }
@@ -2252,6 +2327,10 @@ impl TextView {
         let mut run = NSRange::new(0, 0);
         let mut at = r.location;
         while at < end {
+            if let Some(next) = self.ivars().folded(at) {
+                at = next.min(end);
+                continue;
+            }
             let how = hidden(&st, at, &mut run);
             let stop = (run.location + run.length).clamp(at + 1, end);
             if how == 0 {
@@ -2263,6 +2342,8 @@ impl TextView {
                     match &o.what {
                         What::Picture(q) => out.extend(format!("picture: {}", if q.alt.is_empty() { q.src.rsplit('/').next().unwrap_or_default() } else { &q.alt }).encode_utf16()),
                         What::Emoji(e) => out.extend(e.encode_utf16()),
+                        What::Math(t, _) => out.extend(format!("maths: {t}").encode_utf16()),
+                        What::Diagram(_, t) => out.extend(format!("diagram: {t}").encode_utf16()),
                         What::Break => {}
                     }
                 }
@@ -2327,16 +2408,16 @@ impl TextView {
         };
         st.beginEditing();
         for i in contents {
-            core.style_line(&st, &p, i, core.active.get() == Some(i));
+            core.style_line(&st, &p, i, core.is_active(i));
         }
         for i in dirty.clone() {
-            core.style_line(&st, &p, i, core.active.get() == Some(i));
+            core.style_line(&st, &p, i, core.is_active(i));
         }
         // The line that was active may have moved with the edit.
         let was = was.map(|w| if w >= head { (w + b.len()).saturating_sub(a.len()) } else { w });
-        for i in [was, core.active.get()].into_iter().flatten() {
+        for i in [was, core.active.get()].into_iter().flatten().flat_map(|i| p.together(i)) {
             if i < b.len() && !dirty.contains(&i) {
-                core.style_line(&st, &p, i, core.active.get() == Some(i));
+                core.style_line(&st, &p, i, core.is_active(i));
             }
         }
         st.endEditing();
@@ -2375,7 +2456,7 @@ impl TextView {
         let (st, p) = (self.storage(), core.parsed());
         st.beginEditing();
         for i in 0..p.lines.len() {
-            core.style_line(&st, &p, i, core.active.get() == Some(i));
+            core.style_line(&st, &p, i, core.is_active(i));
         }
         st.endEditing();
         self.show_at(top, offset);
@@ -2389,7 +2470,7 @@ impl TextView {
         }
         let p = core.parsed();
         let i = p.line_at(sel.location);
-        (sel.length == 0 || p.line_at(sel.location + sel.length) == i).then_some(i)
+        (sel.length == 0 || p.together(i).contains(&p.line_at(sel.location + sel.length))).then_some(i)
     }
 
     /// Shows the marks of the line the cursor is in and hides the last one's.
@@ -2404,12 +2485,17 @@ impl TextView {
         if old == new {
             return;
         }
-        core.row.take();
         let (st, p) = (self.storage(), core.parsed());
+        if let (Some(a), Some(b)) = (old, new)
+            && p.together(a).contains(&b)
+        {
+            return;
+        }
+        core.row.take();
         st.beginEditing();
-        for i in [old, new].into_iter().flatten() {
+        for i in [old, new].into_iter().flatten().flat_map(|i| p.together(i)) {
             if i < p.lines.len() {
-                core.style_line(&st, &p, i, new == Some(i));
+                core.style_line(&st, &p, i, core.is_active(i));
             }
         }
         st.endEditing();
@@ -2611,7 +2697,7 @@ impl TextView {
         }
         let q = NSPoint::new(at.x - o.x, at.y - o.y);
         let i = self.line_near(q)?;
-        if p.lines[i].kind != Kind::Toc || core.active.get() == Some(i) {
+        if p.lines[i].kind != Kind::Toc || core.is_active(i) {
             return None;
         }
         let f = lm.frag(p.starts[i]);

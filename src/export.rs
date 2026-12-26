@@ -1,9 +1,11 @@
 //! Out of the app: PDF, HTML, a picture, and other formats through Pandoc.
 
 use crate::app;
+use crate::draw;
 use crate::pictures::{self, Place};
 use crate::theme::{colors, look};
 use crate::window::{Page, explain};
+use catchword::markdown::DIAGRAMS;
 use catchword::{doc, html, pandoc};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
@@ -155,9 +157,21 @@ impl Page {
             Some(Place::File(f)) if there != dir || root.is_some() => Some(pictures::percent_encode(&pictures::relative(&there, &f))),
             _ => None,
         };
-        let hooks = html::Hooks { picture: &picture, ..html::PLAIN };
-        let body = html::body(&text, crate::settings::extras(), &hooks);
+        let math = |t: &str, display: bool| draw::formula(&t.into(), display).ok().map(|f| f.svg(t, display));
         let look = look();
+        let diagram = |lang: &str, t: &str| {
+            let lang = &*lang.to_ascii_lowercase();
+            if !DIAGRAMS.contains(&lang) {
+                return None;
+            }
+            let (light, w, h) = catchword::diagram::svg(lang, t, &look, false).ok()?;
+            let dark = catchword::diagram::svg(lang, t, &look, true).ok().filter(|_| styled);
+            let data = |s: &str| format!("data:image/svg+xml;base64,{}", NSData::with_bytes(s.as_bytes()).base64EncodedStringWithOptions(NSDataBase64EncodingOptions(0)));
+            let dark = dark.map_or(String::new(), |d| format!("<source media=\"(prefers-color-scheme: dark)\" srcset=\"{}\">", data(&d.0)));
+            Some(format!("<picture>{dark}<img src=\"{}\" width=\"{w:.0}\" height=\"{h:.0}\" alt=\"{}\"></picture>", data(&light), html::escape(t.trim()).replace('\n', "&#10;")))
+        };
+        let hooks = html::Hooks { picture: &picture, math: &math, diagram: &diagram };
+        let body = html::body(&text, crate::settings::extras(), &hooks);
         let page = html::page(&self.heading_title(), &body, styled.then_some(&*look));
         doc::write_new(to, page.as_bytes(), true)
     }

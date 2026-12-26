@@ -3,6 +3,7 @@ mod app;
 mod dev;
 mod commands;
 mod editor;
+mod draw;
 mod export;
 mod pictures;
 mod quick;

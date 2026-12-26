@@ -19,7 +19,7 @@ Checked against [Typora's own documentation](https://support.typora.io) on 26 De
 | | Code blocks | has it | |
 | | Code blocks: colours by language | differs | About 80 language names; comments, strings and the language's own words |
 | | Code blocks: line numbers | not yet | |
-| | Code blocks: copy the contents | not yet | |
+| | Code blocks: copy the contents | has it | Edit > Copy As > Code Block |
 | | Tables, with alignment | has it | |
 | | Table: add, delete and move rows and columns | has it | Return adds a row |
 | | Table: set the alignment | has it | |
@@ -59,9 +59,9 @@ Checked against [Typora's own documentation](https://support.typora.io) on 26 De
 | | Rename, move or delete a picture's file | not yet | |
 | | Upload pictures | not yet | Not planned: Catchword uses no services |
 | **Maths and diagrams** | | | |
-| | LaTeX maths, inline and in blocks | not yet | |
-| | Mermaid diagrams | not yet | |
-| | `sequence` and `flow` diagrams | not yet | |
+| | LaTeX maths, inline and in blocks | differs | `$…$`, `$$…$$` and ```` ```math ````, laid out by RaTeX with KaTeX's fonts and drawn natively. What KaTeX knows works; packages such as `physics`, automatic numbering across the file and `\label` with `\ref` do not. Inline maths shows its source while the cursor is in the line, without a preview |
+| | Mermaid diagrams | differs | Drawn natively by naiad, a port of Mermaid 13, in the colours of your theme. Links in a diagram do nothing, and a Mermaid `theme` set in the diagram may look different |
+| | `sequence` and `flow` diagrams | differs | `sequence` is drawn as a Mermaid diagram; `flow` stays as code |
 | **Files** | | | |
 | | Autosave | has it | Always on |
 | | Versions and recovery | differs | A copy is kept whenever something could be lost |

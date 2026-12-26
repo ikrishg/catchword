@@ -159,7 +159,8 @@ pub fn body(text: &str, extras: Extras, hooks: &Hooks) -> String {
     let mut meta = false;
     // The end of a callout needs another tag than the end of a quote.
     let mut quotes: Vec<bool> = Vec::new();
-    for e in Parser::new_ext(&text, o) {
+    let calm = if extras.math { masked(&text) } else { std::borrow::Cow::Borrowed(&*text) };
+    for (e, at) in Parser::new_ext(&calm, o).into_offset_iter() {
         if let Some((info, src)) = &mut code {
             match e {
                 Event::Text(t) => src.push_str(&t),
@@ -228,10 +229,14 @@ pub fn body(text: &str, extras: Extras, hooks: &Hooks) -> String {
                 Some(m) => Event::InlineHtml(m.into()),
                 None => Event::Code(format!("${t}$").into()),
             }),
-            Event::DisplayMath(t) => out.push(match (hooks.math)(&t, true) {
-                Some(m) => Event::InlineHtml(m.into()),
-                None => Event::Code(format!("$${t}$$").into()),
-            }),
+            Event::DisplayMath(t) => {
+                // The words of a block were hidden from the reader of Markdown.
+                let t = text.get(at.start + 2..at.end.saturating_sub(2)).unwrap_or(&t).trim();
+                out.push(match (hooks.math)(t, true) {
+                    Some(m) => Event::InlineHtml(m.into()),
+                    None => Event::Code(format!("$${t}$$").into()),
+                });
+            }
             e => out.push(e),
         }
     }

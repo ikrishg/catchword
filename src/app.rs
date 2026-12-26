@@ -1007,6 +1007,7 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
     add(&cm, "Markdown", sel!(copyMarkdown:), "C");
     add(&cm, "HTML", sel!(copyHTML:), "");
     add(&cm, "Plain Text", sel!(copyWords:), "");
+    add(&cm, "Code Block", sel!(copyCode:), "");
     m.addItem(&ci);
     add(&m, "Paste as Plain Text", sel!(pastePlain:), "V");
     line(&m);

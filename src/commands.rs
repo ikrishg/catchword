@@ -381,6 +381,15 @@ impl TextView {
 
     pub fn copy_as(&self, how: Copy) {
         let r = self.selected();
+        if let Copy::Code = how {
+            if let Some(c) = self.code_here() {
+                let b = board();
+                b.clearContents();
+                // SAFETY: the type name is a constant exported by AppKit.
+                b.setString_forType(&NSString::from_str(&c), unsafe { NSPasteboardTypeString });
+            }
+            return;
+        }
         if r.length == 0 {
             return;
         }
@@ -396,6 +405,7 @@ impl TextView {
             Copy::Markdown => put(&md),
             Copy::Html => put(&html()),
             Copy::Words => put(&self.words(r)),
+            Copy::Code => false,
             Copy::Usual => {
                 put(&md);
                 if !self.in_code(r.location) && !self.is_source() {
@@ -405,6 +415,25 @@ impl TextView {
                 true
             }
         };
+    }
+
+    pub fn code_here(&self) -> Option<String> {
+        let p = self.core().parsed.borrow().clone();
+        let i = p.line_at(self.selected().location);
+        let code = |i: usize| p.lines.get(i).is_some_and(|l| matches!(l.kind, Kind::Code { .. }));
+        // On a fence the block is the one next to it.
+        let i = match p.lines.get(i)?.kind {
+            Kind::Code { .. } => i,
+            Kind::Fence { open: true } => i + 1,
+            Kind::Fence { open: false } => i.checked_sub(1)?,
+            _ => return None,
+        };
+        if !code(i) {
+            return None;
+        }
+        let a = (0..=i).rev().take_while(|i| code(*i)).last()?;
+        let z = (i..p.lines.len()).take_while(|i| code(*i)).last()?;
+        Some((a..=z).map(|i| self.slice(p.starts[i] + p.lines[i].prefix..p.starts[i] + p.lines[i].len.max(p.lines[i].prefix))).collect::<Vec<_>>().join("\n"))
     }
 
     /// Rich text on the pasteboard as Markdown, unless it is copied from here.
@@ -432,6 +461,8 @@ pub enum Copy {
     Markdown,
     Html,
     Words,
+    /// The code block the cursor is in, without its fence.
+    Code,
 }
 
 /// The table commands, for the menu under the pointer.

@@ -4,6 +4,7 @@ pub mod merge;
 pub mod markdown;
 pub mod watch;
 pub mod code;
+pub mod diagram;
 pub mod edit;
 pub mod html;
 pub mod paste;

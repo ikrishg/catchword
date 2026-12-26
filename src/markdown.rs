@@ -5,6 +5,7 @@
 
 use crate::code;
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
+use std::borrow::Cow;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -108,7 +109,25 @@ pub enum What {
     Emoji(&'static str),
     /// `<br>`
     Break,
+    /// TeX, and whether it stands on its own.
+    Math(Rc<str>, bool),
+    /// The language after the backticks, and the source.
+    Diagram(Rc<str>, Rc<str>),
 }
+
+/// Where a line is in a block that is drawn as one thing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Part {
+    #[default]
+    None,
+    /// Holds the drawing.
+    First,
+    Middle,
+    Last,
+}
+
+/// Languages whose code is drawn as a diagram.
+pub const DIAGRAMS: [&str; 2] = ["mermaid", "sequence"];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Picture {
@@ -145,6 +164,7 @@ pub struct Line {
     pub cells: Vec<CellSpan>,
     /// Comes straight after a heading, so a blank line takes less room.
     pub tight: bool,
+    pub part: Part,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -185,6 +205,22 @@ impl Parsed {
         usize::from(title)..self.headings.len()
     }
 
+    /// The lines that are drawn as one thing with this one, or only itself.
+    pub fn together(&self, i: usize) -> Range<usize> {
+        let part = |i: usize| self.lines.get(i).map_or(Part::None, |l| l.part);
+        if part(i) == Part::None {
+            return i..i + 1;
+        }
+        let (mut a, mut z) = (i, i);
+        while part(a) != Part::First && a > 0 {
+            a -= 1;
+        }
+        while part(z) != Part::Last && z + 1 < self.lines.len() {
+            z += 1;
+        }
+        a..z + 1
+    }
+
     /// The line holding a UTF-16 offset. The end of the text belongs to the last line.
     pub fn line_at(&self, at: usize) -> usize {
         self.starts.partition_point(|s| *s <= at).saturating_sub(1)
@@ -204,6 +240,7 @@ struct Raw {
     objects: Vec<(Range<usize>, What)>,
     alert: u8,
     cells: Vec<(Range<usize>, Range<usize>, Option<bool>)>,
+    part: Part,
 }
 
 fn split(text: &str) -> Vec<Raw> {
@@ -226,6 +263,7 @@ fn split(text: &str) -> Vec<Raw> {
             objects: Vec::new(),
             alert: 0,
             cells: Vec::new(),
+            part: Part::None,
         });
     };
     while i < b.len() {
@@ -525,6 +563,9 @@ pub fn parse_with(text: &str, extras: Extras) -> Parsed {
         | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
         | Options::ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS;
 
+    let options = if extras.math { options | Options::ENABLE_MATH } else { options };
+    let calm = if extras.math { masked(text) } else { Cow::Borrowed(text) };
+
     let line_of = |raw: &[Raw], at: usize| raw.partition_point(|l| l.start <= at).saturating_sub(1);
     // Lines a block covers, without blank lines at the end.
     let cover = |raw: &[Raw], r: &Range<usize>| {
@@ -593,6 +634,19 @@ pub fn parse_with(text: &str, extras: Extras) -> Parsed {
         }
     }
 
+    /// Makes one drawing of several lines. The first one holds it.
+    fn whole(raw: &mut [Raw], lines: Range<usize>, what: What) {
+        let z = lines.end - 1;
+        if lines.len() < 2 || raw[lines.start].marker.is_some() {
+            return;
+        }
+        for i in lines.clone() {
+            raw[i].part = if i == lines.start { Part::First } else if i == z { Part::Last } else { Part::Middle };
+        }
+        let l = &mut raw[lines.start];
+        l.objects = vec![(l.start + l.prefix..l.end, what)];
+    }
+
     let (mut quote, mut depth) = (0u8, 0u8);
     let mut items: Vec<Item> = Vec::new();
     let mut open: Vec<Open> = Vec::new();
@@ -601,7 +655,7 @@ pub fn parse_with(text: &str, extras: Extras) -> Parsed {
     // Tags of inline HTML that wait for their end.
     let mut tags: Vec<(String, Range<usize>, Option<Rc<str>>)> = Vec::new();
 
-    for (event, r) in Parser::new_ext(text, options).into_offset_iter() {
+    for (event, r) in Parser::new_ext(&calm, options).into_offset_iter() {
         // Text inside a link tells where its marks end and begin.
         if matches!(
             event,
@@ -744,6 +798,18 @@ pub fn parse_with(text: &str, extras: Extras) -> Parsed {
                         }
                         for (i, l) in raw.iter_mut().enumerate().take(z).skip(a) {
                             l.kind = Kind::Code { first: i == a, last: i + 1 == z };
+                        }
+                        if let CodeBlockKind::Fenced(i) = &kind {
+                            let name = i.split_whitespace().next().unwrap_or_default().to_ascii_lowercase();
+                            let math = name == "math" && extras.math;
+                            // Only a block that is closed: one being typed is still text.
+                            if (math || DIAGRAMS.contains(&&*name)) && z < lines.end && z > a {
+                                let src: String = raw[a..z].iter().map(|l| &text[(l.start + l.prefix).min(l.end)..l.end]).collect::<Vec<_>>().join("\n");
+                                if !src.trim().is_empty() {
+                                    let what = if math { What::Math(src.trim().into(), true) } else { What::Diagram(name.into(), src.into()) };
+                                    whole(&mut raw, lines.clone(), what);
+                                }
+                            }
                         }
                         if let Some(lang) = lang {
                             let mut state = code::State::default();
@@ -909,6 +975,33 @@ pub fn parse_with(text: &str, extras: Extras) -> Parsed {
                     }
                 }
             }
+            Event::InlineMath(_) | Event::DisplayMath(_) => {
+                let n = if b[r.start..].starts_with(b"$$") { 2 } else { 1 };
+                let src = text.get(r.start + n..r.end.saturating_sub(n)).unwrap_or_default();
+                if let Some(h) = heading {
+                    headings[h].text.push_str(src);
+                }
+                span(&mut raw, r.clone(), HTML, None);
+                let (a, z) = (line_of(&raw, r.start), line_of(&raw, r.end.saturating_sub(1).max(r.start)));
+                if a == z {
+                    object(&mut raw, r.clone(), What::Math(src.trim().into(), n == 2));
+                } else if n == 2 && r.start == raw[a].start + raw[a].prefix && text[r.end..raw[z].end].trim().is_empty() && raw[a].marker.is_none() && raw[a].kind == Kind::Para {
+                    // Between the marks it is like code.
+                    let own = |l: &Raw| text[(l.start + l.prefix).min(l.end)..l.end].trim() == "$$";
+                    let (top, foot) = (own(&raw[a]), own(&raw[z]));
+                    for i in a..=z {
+                        raw[i].kind = match i {
+                            _ if i == a && top => Kind::Fence { open: true },
+                            _ if i == z && foot => Kind::Fence { open: false },
+                            _ => Kind::Code { first: i == a + usize::from(top), last: i + usize::from(foot) == z },
+                        };
+                        raw[i].spans.retain(|s| s.1 != HTML);
+                    }
+                    let inner: String = raw[a..=z].iter().map(|l| &text[(l.start + l.prefix).min(l.end)..l.end]).collect::<Vec<_>>().join("\n");
+                    let inner = inner.trim().trim_start_matches("$$").trim_end_matches("$$").trim();
+                    whole(&mut raw, a..z + 1, What::Math(inner.into(), true));
+                }
+            }
             Event::FootnoteReference(name) => {
                 span(&mut raw, r.clone(), SUP | LINK, Some(format!("#fn-{name}").into()));
                 span(&mut raw, r.start..r.start + 2, MARK, None);
@@ -1022,6 +1115,53 @@ pub fn parse_with(text: &str, extras: Extras) -> Parsed {
     finish(text, raw, tables, headings)
 }
 
+/// The text with what is inside `$$` blocks made plain, letter for letter, so
+/// that nothing in there is taken for a list or for emphasis.
+pub fn masked(text: &str) -> Cow<'_, str> {
+    if !text.contains("$$") {
+        return Cow::Borrowed(text);
+    }
+    let mut out: Option<Vec<u8>> = None;
+    let mut fence: Option<(u8, usize)> = None;
+    let mut open: Option<usize> = None;
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        let (from, t) = (at, line.trim());
+        at += line.len();
+        if let Some(a) = open {
+            if t.is_empty() {
+                // Maths ends with its paragraph; this was something else.
+                open = None;
+            } else if t.ends_with("$$") {
+                let z = from + line.trim_end().len() - 2;
+                let o = out.get_or_insert_with(|| text.as_bytes().to_vec());
+                for c in &mut o[a..z] {
+                    if !c.is_ascii_whitespace() {
+                        *c = b'x';
+                    }
+                }
+                // White space at the start of a line could still mean code.
+                open = None;
+            }
+            continue;
+        }
+        let mark = t.bytes().next().filter(|c| matches!(c, b'`' | b'~'));
+        let run = mark.map_or(0, |m| t.bytes().take_while(|c| *c == m).count());
+        match fence {
+            Some((m, n)) => {
+                if mark == Some(m) && run >= n && t.len() == run {
+                    fence = None;
+                }
+            }
+            None if run >= 3 => fence = mark.map(|m| (m, run)),
+            None if t.starts_with("$$") && !t[2..].contains("$$") => open = Some(from + line.find("$$").unwrap_or(0) + 2),
+            None => {}
+        }
+    }
+    // Only ASCII letters were put in, whole characters at a time or byte by byte.
+    out.map_or(Cow::Borrowed(text), |o| String::from_utf8(o).map_or(Cow::Borrowed(text), Cow::Owned))
+}
+
 fn finish(text: &str, raw: Vec<Raw>, tables: Vec<Table>, headings: Vec<Heading>) -> Parsed {
     let mut lines = Vec::with_capacity(raw.len());
     let mut starts = Vec::with_capacity(raw.len());
@@ -1076,6 +1216,7 @@ fn finish(text: &str, raw: Vec<Raw>, tables: Vec<Table>, headings: Vec<Heading>)
             kind: l.kind,
             depth: l.depth,
             quote: l.quote,
+            part: l.part,
             alert: l.alert,
             prefix: to(l.prefix.min(s.len())),
             marker,
@@ -1198,6 +1339,29 @@ mod tests {
         let p = parse("   1. a\n   2. b\n");
         let n: Vec<_> = p.lines.iter().map(|l| (l.marker.clone(), l.prefix)).collect();
         assert_eq!(n[..2], [(Some(Marker::Number("1.".into())), 6), (Some(Marker::Number("2.".into())), 6)]);
+    }
+
+    #[test]
+    fn finds_maths_and_diagrams() {
+        let m = |s: &str, d| What::Math(s.into(), d);
+        let p = parse("It is $x^2$ and costs $5 or $6.\n\n$$a_b*c*d$$\n\n$$\n- a &= *b* \\\\\n    1. c\n$$\n\nafter *it*\n");
+        assert_eq!(p.lines[0].objects, [Object { range: 6..11, what: m("x^2", false) }]);
+        assert_eq!(p.lines[2].objects, [Object { range: 0..11, what: m("a_b*c*d", true) }]);
+        assert_eq!(p.lines[4].objects, [Object { range: 0..2, what: m("- a &= *b* \\\\\n1. c", true) }]);
+        assert_eq!(p.lines[4..8].iter().map(|l| l.part).collect::<Vec<_>>(), [Part::First, Part::Middle, Part::Middle, Part::Last]);
+        assert_eq!((p.together(6), p.together(3), p.together(9)), (4..8, 3..4, 9..10));
+        assert!(p.lines[5].runs.iter().all(|r| r.flags & ITALIC == 0) && p.lines[9].runs.iter().any(|r| r.flags & ITALIC != 0));
+        let p = parse("```mermaid\ngraph TD\nA-->B\n```\n\n```mermaid\nstill typing\n\n```math\n");
+        assert_eq!(p.lines[0].objects, [Object { range: 0..10, what: What::Diagram("mermaid".into(), "graph TD\nA-->B".into()) }]);
+        assert_eq!(p.lines[5].part, Part::None);
+        assert_eq!(parse("```math\nx\n```").lines[0].objects, [Object { range: 0..7, what: m("x", true) }]);
+        // In code it stays code, and the text keeps its length.
+        let p = parse("```\n$$\n- x\n$$\n```\n\n$$\nनमस्ते\n$$\n");
+        assert!(p.lines[1].part == Part::None && p.lines[6].part == Part::First);
+        for t in ["$$\nनमस्ते *é*\n$$", "$$ x\ny $$ z", "$$", "$$\n\n$$"] {
+            assert_eq!(masked(t).len(), t.len());
+        }
+        assert!(parse_with("$x$", Extras { math: false, ..Extras::default() }).lines[0].objects.is_empty());
     }
 
     #[test]
