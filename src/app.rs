@@ -209,7 +209,7 @@ pub fn allow_web(path: &Path, yes: bool) {
 
 pub fn settings_changed() {
     for p in pages() {
-        p.view.restyle();
+        p.view.reread();
         p.arrange();
     }
 }

@@ -4,6 +4,7 @@
 
 use crate::pictures::{self, Place, State};
 use crate::theme::{self, Face, MONO, TEXT, colors, font};
+use catchword::code::{COMMENT, STRING, WORD};
 use catchword::markdown::*;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
@@ -35,6 +36,8 @@ const SLIVER: isize = 2;
 const PIPE: isize = 3;
 /// The first character of something drawn: as wide as the drawing.
 const OBJECT: isize = 4;
+/// `<br>`: the line ends here.
+const BREAK: isize = 5;
 
 /// Height of a line in the table of contents, in text sizes.
 const TOC_ROW: f64 = 1.5;
@@ -94,6 +97,8 @@ pub struct Core {
     styles: RefCell<HashMap<u32, Retained<NSParagraphStyle>>>,
     widths: RefCell<HashMap<(bool, bool, u16), f64>>,
     host: RefCell<Option<Weak<dyn Host>>>,
+    /// Where the line of text being filled starts, and its width.
+    filling: Cell<(usize, f64)>,
     /// The folder pictures are looked for in, and whether the web may be asked.
     pub folder: RefCell<std::path::PathBuf>,
     pub web: Cell<bool>,
@@ -109,6 +114,7 @@ struct Drawn {
 
 enum Show {
     Picture(Place),
+    Emoji(&'static str),
     /// Words in place of a picture that is not there (yet).
     Words(String),
 }
@@ -164,7 +170,15 @@ impl Core {
 
     fn drawn(&self, o: &Object, room: f64) -> Drawn {
         let s = self.size.get();
-        let What::Picture(p) = &o.what;
+        let p = match &o.what {
+            What::Picture(p) => p,
+            What::Emoji(e) => {
+                let f = font(s, TEXT);
+                let w = theme::text_width(&NSString::from_str(e), &f);
+                return Drawn { size: NSSize::new(w.ceil(), (f.ascender() - f.descender()).ceil()), drop: -f.descender(), what: Show::Emoji(e) };
+            }
+            What::Break => return Drawn { size: NSSize::ZERO, drop: 0.0, what: Show::Words(String::new()) },
+        };
         let root = front_matter(&self.text.borrow(), "typora-root-url");
         let at = pictures::place(&p.src, &self.folder.borrow(), root.as_deref());
         let words = |t: String| {
@@ -209,7 +223,7 @@ impl Core {
     /// A line that is one drawing and nothing else. It stays when the cursor
     /// comes, with its source under it.
     fn alone(&self, l: &Line) -> bool {
-        l.cells.is_empty() && l.objects.len() == 1 && l.objects[0].range == (l.prefix..l.len) && l.marker.is_none()
+        l.cells.is_empty() && l.objects.len() == 1 && matches!(l.objects[0].what, What::Picture(_)) && l.objects[0].range == (l.prefix..l.len) && l.marker.is_none()
     }
 
     /// Room for the drawing above the source of the active line.
@@ -280,7 +294,7 @@ impl Core {
         let done = matches!(l.marker, Some(Marker::Task { done: true, .. }))
             || l.cells.iter().any(|c| c.task == Some(true));
         let source = self.source.get();
-        let ink = if !source && (done || matches!(l.kind, Kind::Html | Kind::Meta | Kind::Row(RowKind::Header)) || l.quote > 0) {
+        let ink = if !source && (done || matches!(l.kind, Kind::Html | Kind::Meta | Kind::Row(RowKind::Header)) || l.quote > 0 && l.alert == 0) {
             &c.soft
         } else {
             &c.ink
@@ -306,7 +320,7 @@ impl Core {
             unsafe { st.addAttribute_value_range(key, v, NSRange::new(at + r.start, r.len())) };
         };
         // SAFETY: these are constant keys exported by AppKit.
-        let (kfont, kcolor, kunder, kundercolor, kstrike, klink) = unsafe {
+        let (kfont, kcolor, kunder, kundercolor, kstrike, klink, kraise) = unsafe {
             (
                 NSFontAttributeName,
                 NSForegroundColorAttributeName,
@@ -314,6 +328,7 @@ impl Core {
                 NSUnderlineColorAttributeName,
                 NSStrikethroughStyleAttributeName,
                 NSLinkAttributeName,
+                NSBaselineOffsetAttributeName,
             )
         };
         let one = NSNumber::new_isize(1);
@@ -321,8 +336,11 @@ impl Core {
         for r in &l.runs {
             let mark = r.flags & MARK != 0;
             if mark && !shown {
-                let code = r.flags & CODE != 0 && r.flags & (LINK | IMAGE) == 0;
-                hide(r.range.clone(), if code { SLIVER } else { NOTHING });
+                let code = r.flags & (CODE | KEY) != 0 && r.flags & (LINK | IMAGE) == 0;
+                hide(r.range.clone(), NOTHING);
+                if code {
+                    hide(r.range.start..r.range.start + 1, SLIVER);
+                }
                 continue;
             }
             if source {
@@ -333,10 +351,11 @@ impl Core {
             }
             let face = Face {
                 mono: k.face.mono || r.flags & (CODE | HTML) != 0,
-                bold: (k.face.bold || r.flags & BOLD != 0) && !mark,
+                bold: (k.face.bold || r.flags & (BOLD | WORD) != 0) && !mark,
                 italic: r.flags & ITALIC != 0 && !mark,
             };
-            let size = if face.mono && !k.face.mono { k.size * 0.86 } else { k.size };
+            let raised = r.flags & (SUP | SUB) != 0 && !mark;
+            let size = k.size * if face.mono && !k.face.mono { 0.86 } else { 1.0 } * if raised { 0.72 } else { 1.0 } * if r.flags & KEY != 0 { 0.8 } else { 1.0 };
             if face != k.face || size != k.size {
                 set(kfont, &font(size, face), &r.range);
             }
@@ -352,12 +371,26 @@ impl Core {
                 set(kstrike, &one, &r.range);
                 set(kcolor, &c.soft, &r.range);
             }
-            if r.flags & (HTML | IMAGE) != 0 {
+            if r.flags & (HTML | IMAGE | COMMENT) != 0 {
                 set(kcolor, &c.soft, &r.range);
             }
-            if r.flags & LINK != 0 {
+            if r.flags & STRING != 0 {
+                set(kcolor, &c.leaf, &r.range);
+            }
+            if raised {
+                let up = if r.flags & SUP != 0 { 0.34 } else { -0.16 };
+                set(kraise, &NSNumber::new_f64(k.size * up), &r.range);
+            }
+            if r.flags & UNDER != 0 {
                 set(kunder, &one, &r.range);
-                set(kundercolor, &c.red_soft, &r.range);
+            }
+            if r.flags & LINK != 0 {
+                if raised {
+                    set(kcolor, &c.red, &r.range);
+                } else {
+                    set(kunder, &one, &r.range);
+                    set(kundercolor, &c.red_soft, &r.range);
+                }
                 if let (Some(u), false) = (&r.link, active) {
                     set(klink, &NSString::from_str(u), &r.range);
                 }
@@ -369,19 +402,19 @@ impl Core {
         hide(0..l.prefix, NOTHING);
         if !active {
             for o in &l.objects {
-                hide(o.range.start..o.range.start + 1, OBJECT);
+                hide(o.range.start..o.range.start + 1, if o.what == What::Break { BREAK } else { OBJECT });
                 hide(o.range.start + 1..o.range.end, NOTHING);
             }
         }
         match l.kind {
             // One thin character stays, so the line has a place to draw in
             // even when nothing follows it.
-            Kind::Rule | Kind::Toc if !active => {
+            Kind::Rule | Kind::Toc | Kind::Alert(_) if !active => {
                 hide(l.prefix..l.len, NOTHING);
                 hide(l.prefix..(l.prefix + 1).min(l.len), SLIVER);
             }
             Kind::Underline | Kind::Fence { .. } if !active => hide(l.prefix..l.len, NOTHING),
-            Kind::Rule | Kind::Underline | Kind::Fence { .. } => set(kcolor, &c.soft, &(0..l.len)),
+            Kind::Rule | Kind::Underline | Kind::Fence { .. } | Kind::Alert(_) => set(kcolor, &c.soft, &(0..l.len)),
             Kind::Row(RowKind::Delimiter) => hide(l.prefix..l.len, NOTHING),
             Kind::Row(_) => {
                 let mut at = l.prefix;
@@ -459,6 +492,13 @@ impl Core {
                         let active = self.active.get() == Some(i);
                         while at < cell.inner.end {
                             if let Some(o) = l.objects.iter().find(|o| !active && o.range.contains(&at)) {
+                                if o.what == What::Break {
+                                    natural[n] = natural[n].max(total);
+                                    least[n] = least[n].max(word);
+                                    (total, word) = (0.0, 0.0);
+                                    at = o.range.end;
+                                    continue;
+                                }
                                 let w = self.drawn(o, column).size.width;
                                 total += w;
                                 word += w.min(s * 5.0);
@@ -607,6 +647,44 @@ impl Core {
         at
     }
 
+    fn may_break(&self, st: &NSTextStorage, ci: usize) -> bool {
+        let p = self.parsed();
+        let i = p.line_at(ci);
+        let (from, room) = self.filling.get();
+        let (Some(l), false) = (p.lines.get(i), self.source.get() || self.active.get() == Some(i)) else { return true };
+        let br = l.objects.iter().filter(|o| o.what == What::Break).map(|o| p.starts[i] + o.range.start).find(|b| *b >= ci);
+        let Some(br) = br.filter(|b| from < *b && from >= p.starts[i]) else { return true };
+        self.extent(st, from..br) > room
+    }
+
+    /// Width of the characters that show, set in one line.
+    fn extent(&self, st: &NSTextStorage, r: Range<usize>) -> f64 {
+        let (mut at, mut w) = (r.start, 0.0);
+        while at < r.end {
+            let mut run = NSRange::new(0, 0);
+            let how = hidden(st, at, &mut run);
+            let end = (run.location + run.length).clamp(at + 1, r.end);
+            w += match how {
+                0 => st.attributedSubstringFromRange(NSRange::new(at, end - at)).size().width,
+                SLIVER => self.size.get() * 0.2,
+                OBJECT => {
+                    let p = self.parsed();
+                    let i = p.line_at(at);
+                    let rel = at - p.starts[i];
+                    p.lines[i].objects.iter().find(|o| o.range.start == rel).map_or(0.0, |o| self.drawn(o, self.room(i, &p.lines[i], rel)).size.width)
+                }
+                _ => 0.0,
+            };
+            at = end;
+        }
+        w
+    }
+
+    /// A line of text that starts with `<br>` holds nothing else.
+    fn breaks(&self, i: usize, l: &Line, rel: usize) -> bool {
+        self.active.get() != Some(i) && l.objects.iter().any(|o| o.range.start == rel && o.what == What::Break)
+    }
+
     fn pad(&self) -> f64 {
         (self.size.get() * 0.4).round()
     }
@@ -657,6 +735,11 @@ impl Core {
             r.latest = rel;
             r.y += r.h;
         }
+        if self.breaks(line, l, rel) {
+            // `<br>` takes no height of its own.
+            r.h = 0.0;
+            return rect(x, r.y, w, p.size.height);
+        }
         r.h = p.size.height;
         r.bottom = r.bottom.max(r.y + r.h);
         if c.outer.end >= l.len {
@@ -674,6 +757,11 @@ impl Core {
         let parsed = self.parsed();
         let i = parsed.line_at(ci);
         let Some(l) = parsed.lines.get(i) else { return };
+        if !self.source.get() && self.breaks(i, l, ci - parsed.starts[i]) {
+            rect.size.height = 0.01;
+            used.size.height = 0.01;
+            return;
+        }
         let k = self.look(l, self.active.get() == Some(i));
         let f = font(k.size, k.face);
         let extra = k.height - (f.ascender() - f.descender());
@@ -689,7 +777,8 @@ impl Core {
                 (tall, low) = (tall.max(d.size.height - drop), low.max(drop));
             }
             // Alone it has the line to itself; among words it stands on them.
-            let need = if self.alone(l) { tall + (k.size * 0.3).round() } else { tall + (k.size * 0.2).round() };
+            let gap = if l.objects.iter().all(|o| matches!(o.what, What::Picture(_))) { 0.2 } else { 0.0 };
+            let need = tall + (k.size * if self.alone(l) { 0.3 } else { gap }).round();
             let up = (need - *base).max(0.0).ceil();
             let more = up + (low + 2.0 - (rect.size.height - *base)).max(0.0).ceil();
             if tall > 0.0 && more > 0.0 {
@@ -791,7 +880,10 @@ define_class!(
                 // SAFETY: AppKit passes null or a rectangle to fill in.
                 unsafe { *rest = NSRect::ZERO };
             }
-            self.ivars().place(p, ci, self.size().width)
+            let core = self.ivars();
+            let r = core.place(p, ci, self.size().width);
+            core.filling.set((ci, r.size.width));
+            r
         }
 
         #[unsafe(method(isSimpleRectangularTextContainer))]
@@ -924,6 +1016,8 @@ impl Layout {
                     fill(r);
                 }
             }
+            Show::Emoji(e) => text(e, r.origin, &font(s, TEXT), &c.ink),
+            Show::Words(t) if t.is_empty() => {}
             Show::Words(t) => {
                 let h = r.size.height;
                 let r = NSRect::new(r.origin, NSSize::new(r.size.width - s * 0.2, h));
@@ -972,7 +1066,11 @@ impl Layout {
             let bottom = self.frag((at + l.full).saturating_sub(1).max(at));
             let (y0, y1) = (top.origin.y, bottom.origin.y + bottom.size.height);
             for q in 0..l.quote {
-                c.line.setFill();
+                match l.alert {
+                    4 | 5 if q + 1 == l.quote => c.red.setFill(),
+                    1..=3 if q + 1 == l.quote => c.soft.setFill(),
+                    _ => c.line.setFill(),
+                }
                 // Joins with the next line of the same quote.
                 let next = p.lines.get(i + 1).filter(|n| n.quote > q).map_or(y1, |_| self.frag(at + l.full).origin.y.max(y1));
                 fill(rect(left + f64::from(q) * s * 1.2 + 1.0, y0, 2.0, next - y0));
@@ -997,6 +1095,12 @@ impl Layout {
                     let x = left + core.indent(l);
                     fill(rect(x, ((y0 + y1) / 2.0).round(), measure - (x - left), 1.0));
                 }
+                Kind::Alert(n) if core.active.get() != Some(i) => {
+                    let f = font(s, Face { bold: true, ..TEXT });
+                    let y = self.baseline(at + l.prefix) - f.ascender();
+                    let ink = if n > 2 { &c.red } else { &c.ink };
+                    text(ALERTS[n as usize], NSPoint::new(left + core.indent(l) + o.x, y + o.y), &f, ink);
+                }
                 Kind::Toc if core.active.get() != Some(i) => self.contents(&p, rect(left, y0, measure, y1 - y0)),
                 Kind::Row(k) if k != RowKind::Delimiter => {
                     if let Some((t, g)) = core.geo(i) {
@@ -1014,19 +1118,22 @@ impl Layout {
                 }
                 _ => {}
             }
-            for r in l.runs.iter().filter(|r| r.flags & CODE != 0) {
-                if r.flags & MARK != 0 && core.active.get() != Some(i) && l.runs.iter().any(|n| n.range.end == r.range.start && n.flags & CODE != 0) {
+            for r in l.runs.iter().filter(|r| r.flags & (CODE | KEY) != 0) {
+                if r.flags & MARK != 0 && core.active.get() != Some(i) && l.runs.iter().any(|n| n.range.end == r.range.start && n.flags & (CODE | KEY) != 0) {
                     continue;
                 }
                 // From the opening mark to the closing one, once.
-                if l.runs.iter().any(|n| n.range.end == r.range.start && n.flags & CODE != 0) {
+                if l.runs.iter().any(|n| n.range.end == r.range.start && n.flags & (CODE | KEY) != 0) {
                     continue;
                 }
                 let mut end = r.range.end;
-                while let Some(n) = l.runs.iter().find(|n| n.range.start == end && n.flags & CODE != 0) {
+                while let Some(n) = l.runs.iter().find(|n| n.range.start == end && n.flags & (CODE | KEY) != 0) {
                     end = n.range.end;
                 }
-                self.chips(at + r.range.start..at + end, s, o);
+                self.chips(at + r.range.start..at + end, s, o, &c.wash);
+            }
+            for r in l.runs.iter().filter(|r| r.flags & HILITE != 0 && r.flags & MARK == 0) {
+                self.chips(at + r.range.start..at + r.range.end, s, o, &c.mark);
             }
             match &l.marker {
                 Some(Marker::Bullet) => {
@@ -1036,20 +1143,13 @@ impl Layout {
                     let y = self.baseline(at + l.prefix) - s * 0.31 - d / 2.0;
                     NSBezierPath::bezierPathWithOvalInRect(rect(x, y, d, d)).fill();
                 }
-                Some(Marker::Number(n)) => {
+                Some(Marker::Number(n) | Marker::Note(n)) => {
                     let f = font(s * 0.92, TEXT);
-                    let n = NSString::from_str(n);
-                    let w = theme::text_width(&n, &f);
+                    let short = if n.chars().count() > 5 { n.chars().take(4).chain(['…']).collect() } else { n.clone() };
+                    let w = theme::text_width(&NSString::from_str(&short), &f);
                     let x = self.frag(at + l.prefix).origin.x - s * 0.45 - w;
                     let y = self.baseline(at + l.prefix) - f.ascender();
-                    // SAFETY: each key is given the class AppKit documents for it.
-                    unsafe {
-                        let a = NSDictionary::<NSAttributedStringKey, AnyObject>::from_slices(
-                            &[NSFontAttributeName, NSForegroundColorAttributeName],
-                            &[&***f, &***c.soft],
-                        );
-                        n.drawAtPoint_withAttributes(NSPoint::new(x + o.x, y + o.y), Some(&a));
-                    }
+                    text(&short, NSPoint::new(x + o.x, y + o.y), &f, &c.soft);
                 }
                 _ => {}
             }
@@ -1106,11 +1206,11 @@ impl Layout {
     }
 
     /// A quiet ground behind inline code, one piece for each line it runs over.
-    fn chips(&self, r: Range<usize>, s: f64, o: NSPoint) {
+    fn chips(&self, r: Range<usize>, s: f64, o: NSPoint, ink: &NSColor) {
         // SAFETY: null range pointers are allowed.
         let all = unsafe { self.glyphRangeForCharacterRange_actualCharacterRange(NSRange::new(r.start, r.len()), std::ptr::null_mut()) };
         let (mut g, end) = (all.location, all.location + all.length);
-        colors().wash.setFill();
+        ink.setFill();
         while g < end {
             let mut line = NSRange::new(0, 0);
             // SAFETY: `line` is a valid place for the range.
@@ -1122,7 +1222,7 @@ impl Layout {
             let x1 = if end < stop { f.origin.x + self.locationForGlyphAtIndex(end).x } else { used.origin.x + used.size.width };
             if x1 - x0 > 1.0 {
                 let h = (s * 1.22).min(f.size.height).round();
-                let y = (f.origin.y + (f.size.height - h) / 2.0).round();
+                let y = (f.origin.y + self.locationForGlyphAtIndex(g).y - s * 0.3 - h / 2.0).round();
                 let r = NSRect::new(NSPoint::new(x0 + o.x, y + o.y), NSSize::new(x1 - x0, h));
                 NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(r, 3.5, 3.5).fill();
             }
@@ -1169,6 +1269,15 @@ impl Layout {
         }
         c.red.setStroke();
         tick.stroke();
+    }
+}
+
+/// Words drawn by hand, from their top left corner.
+fn text(t: &str, at: NSPoint, f: &NSFont, ink: &NSColor) {
+    // SAFETY: each key is given the class AppKit documents for it.
+    unsafe {
+        let a = NSDictionary::<NSAttributedStringKey, AnyObject>::from_slices(&[NSFontAttributeName, NSForegroundColorAttributeName], &[f, ink]);
+        NSString::from_str(t).drawAtPoint_withAttributes(at, Some(&a));
     }
 }
 
@@ -1238,14 +1347,23 @@ define_class!(
             n
         }
 
+        /// The word before a `<br>` stays where it fits. It would go down with
+        /// the break, since nothing lets a line end between the two.
+        #[unsafe(method(layoutManager:shouldBreakLineByWordBeforeCharacterAtIndex:))]
+        fn may_break(&self, lm: &NSLayoutManager, ci: usize) -> bool {
+            // SAFETY: the storage outlives its layout manager's layout.
+            let st = unsafe { lm.textStorage() };
+            st.is_none_or(|st| self.ivars().may_break(&st, ci))
+        }
+
         #[unsafe(method(layoutManager:shouldUseAction:forControlCharacterAtIndex:))]
         fn action(&self, lm: &NSLayoutManager, a: NSControlCharacterAction, ci: usize) -> NSControlCharacterAction {
             // SAFETY: as above.
             let Some(st) = (unsafe { lm.textStorage() }) else { return a };
-            if ci < st.length() && hidden(&st, ci, &mut NSRange::new(0, 0)) > NOTHING {
-                NSControlCharacterAction::Whitespace
-            } else {
-                a
+            let how = if ci < st.length() { hidden(&st, ci, &mut NSRange::new(0, 0)) } else { 0 };
+            match how {
+                h if h > NOTHING => NSControlCharacterAction::Whitespace,
+                _ => a,
             }
         }
 
@@ -1255,7 +1373,7 @@ define_class!(
             let how = unsafe { lm.textStorage() }.map_or(0, |st| hidden(&st, ci, &mut NSRange::new(0, 0)));
             let core = self.ivars();
             let w = match how {
-                PIPE => 1e5,
+                PIPE | BREAK => 1e5,
                 OBJECT => {
                     let q = core.parsed();
                     let i = q.line_at(ci);
@@ -1285,7 +1403,7 @@ define_class!(
             }
             let core = self.ivars();
             let text = plain(&st.string());
-            let new = Rc::new(parse(&text));
+            let new = Rc::new(parse_with(&text, crate::settings::extras()));
             *core.text.borrow_mut() = text.into();
             let old = std::mem::replace(&mut *core.parsed.borrow_mut(), new);
             core.styled.borrow_mut().get_or_insert((old, core.active.get()));
@@ -1742,7 +1860,7 @@ impl TextView {
     pub fn size_picture(&self, line: usize, n: usize, zoom: u32) {
         let p = self.ivars().parsed();
         let Some(o) = p.lines.get(line).and_then(|l| l.objects.get(n)) else { return };
-        let What::Picture(q) = &o.what;
+        let What::Picture(q) = &o.what else { return };
         let r = NSRange::new(p.starts[line] + o.range.start, o.range.len());
         self.edit(r, &resized(q, zoom), Some("Picture Size"));
     }
@@ -1891,9 +2009,14 @@ impl TextView {
                 let i = p.line_at(at);
                 let rel = at - p.starts[i];
                 if let Some(o) = p.lines[i].objects.iter().find(|o| o.range.start == rel) {
-                    let What::Picture(q) = &o.what;
-                    out.extend(format!("picture: {}", if q.alt.is_empty() { q.src.rsplit('/').next().unwrap_or_default() } else { &q.alt }).encode_utf16());
+                    match &o.what {
+                        What::Picture(q) => out.extend(format!("picture: {}", if q.alt.is_empty() { q.src.rsplit('/').next().unwrap_or_default() } else { &q.alt }).encode_utf16()),
+                        What::Emoji(e) => out.extend(e.encode_utf16()),
+                        What::Break => {}
+                    }
                 }
+            } else if how == BREAK {
+                out.push(10);
             } else if how == PIPE {
                 out.extend(", ".encode_utf16());
             } else if how == NOTHING && !core.source.get() {
@@ -1978,6 +2101,14 @@ impl TextView {
         // SAFETY: a null range pointer is allowed.
         unsafe { self.layout().invalidateLayoutForCharacterRange_actualCharacterRange(NSRange::new(a, z - a), std::ptr::null_mut()) };
         self.setNeedsDisplay(true);
+    }
+
+    /// Reads the text again: after a change of what counts as Markdown.
+    pub fn reread(&self) {
+        let core = self.ivars();
+        let new = Rc::new(parse_with(&core.text.borrow().clone(), crate::settings::extras()));
+        *core.parsed.borrow_mut() = new;
+        self.restyle();
     }
 
     /// Styles every line again: after a change of size or of view.
@@ -2079,7 +2210,7 @@ impl TextView {
     fn own_menu(&self, e: &NSEvent) -> Option<Retained<NSMenu>> {
         let core = self.ivars();
         let (i, n, o) = self.object_at(self.convertPoint_fromView(e.locationInWindow(), None))?;
-        let What::Picture(p) = &o.what;
+        let What::Picture(p) = &o.what else { return None };
         let root = front_matter(&core.text.borrow(), "typora-root-url");
         let file = match pictures::place(&p.src, &core.folder.borrow(), root.as_deref()) {
             Some(Place::File(f)) if f.is_file() => Some(f),
@@ -2112,7 +2243,7 @@ impl TextView {
         let root = front_matter(&core.text.borrow(), "typora-root-url");
         let dir = core.folder.borrow().clone();
         let mine = |o: &Object| {
-            let What::Picture(p) = &o.what;
+            let What::Picture(p) = &o.what else { return false };
             pictures::place(&p.src, &dir, root.as_deref()).as_ref() == Some(place)
         };
         let lines: Vec<usize> = (0..p.lines.len()).filter(|i| p.lines[*i].objects.iter().any(mine)).collect();
@@ -2344,6 +2475,7 @@ impl TextView {
                 let new = format!("{}{}", k + 1, n.chars().next_back().unwrap_or('.'));
                 prefix.replacen(n.as_str(), &new, 1)
             }
+            Some(Marker::Note(_)) => String::new(),
             Some(Marker::Bullet) => prefix,
             None if quoted => prefix,
             None if matches!(l.kind, Kind::Code { .. }) || l.depth > 0 => prefix,

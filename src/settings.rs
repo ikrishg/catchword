@@ -28,6 +28,15 @@ pub fn picture_folder() -> isize {
 /// Each group, and its switches with what they are until changed.
 const GROUPS: &[(&str, &[Switch])] = &[
     ("Files", &[switch("OpenInTabs", "Open files in tabs", false)]),
+    (
+        "Markdown",
+        &[
+            switch("Highlight", "==Highlight==", true),
+            switch("Scripts", "x^2^ and H~2~O", false),
+            switch("Emoji", "Emoji names, such as :tada:", true),
+            switch("Maths", "Maths between dollar signs", true),
+        ],
+    ),
 ];
 
 fn all() -> impl Iterator<Item = &'static Switch> {
@@ -36,6 +45,10 @@ fn all() -> impl Iterator<Item = &'static Switch> {
 
 pub fn store() -> Retained<NSUserDefaults> {
     NSUserDefaults::standardUserDefaults()
+}
+
+pub fn extras() -> catchword::markdown::Extras {
+    catchword::markdown::Extras { highlight: on("Highlight"), scripts: on("Scripts"), emoji: on("Emoji"), math: on("Maths") }
 }
 
 pub fn on(key: &str) -> bool {

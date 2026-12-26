@@ -22,6 +22,9 @@ pub struct Colors {
     pub red: Retained<NSColor>,
     pub red_soft: Retained<NSColor>,
     pub select: Retained<NSColor>,
+    /// A highlighter, and strings in code.
+    pub mark: Retained<NSColor>,
+    pub leaf: Retained<NSColor>,
 }
 
 fn rgb(hex: u32, alpha: f64) -> Retained<NSColor> {
@@ -56,6 +59,8 @@ impl Colors {
             red: pair((0xBE3A24, 1.0), (0xF07A61, 1.0)),
             red_soft: pair((0xBE3A24, 0.42), (0xF07A61, 0.5)),
             select: pair((0xF7DAD3, 1.0), (0x57302A, 1.0)),
+            mark: pair((0xFBE9A6, 1.0), (0x5B4C1C, 1.0)),
+            leaf: pair((0x41694F, 1.0), (0x9FC2A8, 1.0)),
         }
     }
 }

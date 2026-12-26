@@ -3,6 +3,7 @@
 //! should look like. Offsets are UTF-16 units from the start of the line, so an
 //! unchanged line compares equal wherever it moves to.
 
+use crate::code;
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
 use std::ops::Range;
 use std::rc::Rc;
@@ -14,6 +15,12 @@ pub const CODE: u16 = 8;
 pub const LINK: u16 = 16;
 pub const HTML: u16 = 32;
 pub const IMAGE: u16 = 64;
+pub const HILITE: u16 = 256;
+pub const SUP: u16 = 512;
+pub const SUB: u16 = 1024;
+pub const UNDER: u16 = 2048;
+/// A key on a keyboard.
+pub const KEY: u16 = 4096;
 /// Marks that show only while the cursor is in the line.
 pub const MARK: u16 = 128;
 
@@ -39,6 +46,26 @@ pub enum Kind {
     Toc,
     Html,
     Meta,
+    /// `[!NOTE]` and its like, by their place in `ALERTS`.
+    Alert(u8),
+}
+
+pub const ALERTS: [&str; 5] = ["Note", "Tip", "Important", "Warning", "Caution"];
+
+/// What to read beyond GitHub's Markdown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Extras {
+    pub highlight: bool,
+    /// `x^2^` and `H~2~O`; then one `~` no longer strikes out.
+    pub scripts: bool,
+    pub emoji: bool,
+    pub math: bool,
+}
+
+impl Default for Extras {
+    fn default() -> Extras {
+        Extras { highlight: true, scripts: false, emoji: true, math: true }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,6 +74,8 @@ pub enum Marker {
     Number(String),
     /// Offset of the character between the brackets, and whether it is ticked.
     Task { at: usize, done: bool },
+    /// The name of a footnote, before its text.
+    Note(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,6 +105,9 @@ pub struct Object {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum What {
     Picture(Rc<Picture>),
+    Emoji(&'static str),
+    /// `<br>`
+    Break,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -104,6 +136,8 @@ pub struct Line {
     pub kind: Kind,
     pub depth: u8,
     pub quote: u8,
+    /// One more than the place in `ALERTS` of the callout this line is in.
+    pub alert: u8,
     /// Indent, `>`, list marker and checkbox: never shown as text.
     pub prefix: usize,
     pub marker: Option<Marker>,
@@ -168,6 +202,7 @@ struct Raw {
     marker: Option<(Marker, usize)>,
     spans: Vec<(Range<usize>, u16, Option<Rc<str>>)>,
     objects: Vec<(Range<usize>, What)>,
+    alert: u8,
     cells: Vec<(Range<usize>, Range<usize>, Option<bool>)>,
 }
 
@@ -189,6 +224,7 @@ fn split(text: &str) -> Vec<Raw> {
             marker: None,
             spans: Vec::new(),
             objects: Vec::new(),
+            alert: 0,
             cells: Vec::new(),
         });
     };
@@ -291,6 +327,93 @@ fn bare_urls(s: &str, from: usize) -> Vec<Range<usize>> {
             at = p + url.len();
         }
     }
+    // `www.` and mail addresses, as GitHub finds them.
+    let edge = |c: Option<char>| c.is_none_or(|c| c.is_whitespace() || matches!(c, '*' | '_' | '~' | '(' | '|'));
+    for (p, _) in s.match_indices("www.").filter(|m| m.0 >= from) {
+        if !edge(s[..p].chars().next_back()) {
+            continue;
+        }
+        let end = s[p..].find(|c: char| c.is_whitespace() || matches!(c, '<' | '|' | '"' | '`')).map_or(s.len(), |i| p + i);
+        let mut url = s[p..end].trim_end_matches(['.', ',', ';', ':', '!', '?', '\'', '*', '_', '~']);
+        while url.ends_with(')') && url.matches(')').count() > url.matches('(').count() {
+            url = &url[..url.len() - 1];
+        }
+        if url.len() > 6 && url[4..].contains('.') {
+            out.push(p..p + url.len());
+        }
+    }
+    for (p, _) in s.match_indices('@').filter(|m| m.0 > from) {
+        let name = s[..p].len() - s[..p].trim_end_matches(|c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+')).len();
+        let host = &s[p + 1..];
+        let host = &host[..host.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))).unwrap_or(host.len())];
+        let host = host.trim_end_matches('.');
+        let r = p - name..p + 1 + host.len();
+        let good = name > 0 && host.contains('.') && !host.ends_with(['-', '_']) && !host.contains("..");
+        if good && r.start >= from && !s[..r.start].ends_with(['/', ':']) && !out.iter().any(|o: &Range<usize>| o.start < r.end && r.start < o.end) {
+            out.push(r);
+        }
+    }
+    out
+}
+
+/// `==marked==`
+fn highlights(s: &str, from: usize) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let b = s.as_bytes();
+    let mut at = from;
+    let pair = |i: usize| b[i..].starts_with(b"==") && b.get(i + 2) != Some(&b'=') && (i == 0 || b[i - 1] != b'=');
+    while let Some(a) = s.get(at..).and_then(|t| t.find("==")).map(|i| at + i) {
+        at = a + 2;
+        while b.get(at) == Some(&b'=') {
+            at += 1;
+        }
+        if !pair(a) || b.get(a + 2).is_none_or(u8::is_ascii_whitespace) {
+            continue;
+        }
+        let end = (a + 3..s.len().saturating_sub(1)).find(|i| b[*i] == b'=' && pair(*i) && !b[*i - 1].is_ascii_whitespace());
+        if let Some(z) = end {
+            out.push(a..z + 2);
+            at = z + 2;
+        }
+    }
+    out
+}
+
+/// `x^2^` and `H~2~O`: one mark on each side and no space within.
+fn scripts(s: &str, from: usize, mark: char) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let mut open: Option<usize> = None;
+    for (i, c) in s.char_indices().skip_while(|c| c.0 < from) {
+        if c.is_whitespace() {
+            open = None;
+        } else if c == mark {
+            if s[..i].ends_with(mark) || s[i + 1..].starts_with(mark) || s[..i].ends_with(['[', '\\']) {
+                open = None;
+            } else if let Some(a) = open.take().filter(|a| a + 1 < i) {
+                out.push(a..i + 1);
+            } else {
+                open = Some(i);
+            }
+        }
+    }
+    out
+}
+
+fn emoji(s: &str, from: usize) -> Vec<(Range<usize>, &'static str)> {
+    let mut out = Vec::new();
+    let mut at = from;
+    while let Some(a) = s.get(at..).and_then(|t| t.find(':')).map(|i| at + i) {
+        at = a + 1;
+        let n = s[at..].find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '+' | '-'))).unwrap_or(s.len() - at);
+        if n > 0
+            && s[at + n..].starts_with(':')
+            && !s[..a].ends_with(|c: char| c.is_ascii_alphanumeric() || c == ':')
+            && let Some(e) = emojis::get_by_shortcode(&s[at..at + n])
+        {
+            out.push((a..at + n + 1, e.as_str()));
+            at += n + 1;
+        }
+    }
     out
 }
 
@@ -360,6 +483,20 @@ fn picture_tag(tag: &str) -> Option<Picture> {
     (!p.src.is_empty()).then_some(p)
 }
 
+fn tag_flags(name: &str) -> Option<u16> {
+    Some(match name {
+        "u" | "ins" => UNDER,
+        "mark" => HILITE,
+        "sub" => SUB,
+        "sup" => SUP,
+        "kbd" => KEY,
+        "b" | "strong" => BOLD,
+        "i" | "em" | "cite" | "var" => ITALIC,
+        "s" | "del" | "strike" => STRIKE,
+        _ => return None,
+    })
+}
+
 struct Item {
     /// Column where the item's own text starts, for code inside lists.
     column: usize,
@@ -371,6 +508,10 @@ enum Open {
 }
 
 pub fn parse(text: &str) -> Parsed {
+    parse_with(text, Extras::default())
+}
+
+pub fn parse_with(text: &str, extras: Extras) -> Parsed {
     let mut raw = split(text);
     let mut tables = Vec::new();
     let mut headings: Vec<Heading> = Vec::new();
@@ -380,7 +521,9 @@ pub fn parse(text: &str) -> Parsed {
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_FOOTNOTES
-        | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS;
+        | Options::ENABLE_GFM
+        | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
+        | Options::ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS;
 
     let line_of = |raw: &[Raw], at: usize| raw.partition_point(|l| l.start <= at).saturating_sub(1);
     // Lines a block covers, without blank lines at the end.
@@ -430,6 +573,14 @@ pub fn parse(text: &str) -> Parsed {
         }
     }
 
+    /// Takes back what was said of exactly this stretch.
+    fn unspan(raw: &mut [Raw], r: &Range<usize>) {
+        let i = raw.partition_point(|l| l.start <= r.start).saturating_sub(1);
+        if let Some(l) = raw.get_mut(i) {
+            l.spans.retain(|s| s.0 != *r || s.1 != HTML);
+        }
+    }
+
     // Only what lies in one line can be drawn in it.
     fn object(raw: &mut [Raw], r: Range<usize>, what: What) {
         let i = raw.partition_point(|l| l.start <= r.start).saturating_sub(1);
@@ -447,6 +598,8 @@ pub fn parse(text: &str) -> Parsed {
     let mut open: Vec<Open> = Vec::new();
     let mut heading: Option<usize> = None;
     let mut last_end = 0;
+    // Tags of inline HTML that wait for their end.
+    let mut tags: Vec<(String, Range<usize>, Option<Rc<str>>)> = Vec::new();
 
     for (event, r) in Parser::new_ext(text, options).into_offset_iter() {
         // Text inside a link tells where its marks end and begin.
@@ -477,9 +630,16 @@ pub fn parse(text: &str) -> Parsed {
                     lines
                 };
                 match tag {
-                    Tag::BlockQuote(_) => {
+                    Tag::BlockQuote(kind) => {
                         quote = quote.saturating_add(1);
-                        for l in cover(&raw, &r) {
+                        let alert = kind.map_or(0, |k| k as u8 + 1);
+                        for (n, l) in cover(&raw, &r).enumerate() {
+                            if alert > 0 {
+                                raw[l].alert = alert;
+                                if n == 0 {
+                                    raw[l].kind = Kind::Alert(alert - 1);
+                                }
+                            }
                             raw[l].quote = quote;
                             raw[l].depth = depth;
                             raw[l].prefix = raw[l].prefix.max(lead(&raw[l], quote, usize::MAX));
@@ -517,6 +677,22 @@ pub fn parse(text: &str) -> Parsed {
                         l.marker = Some((marker, 0));
                         items.push(Item { column: i - l.start });
                     }
+                    Tag::FootnoteDefinition(name) => {
+                        depth = depth.saturating_add(1);
+                        let lines = cover(&raw, &r);
+                        for l in lines.clone() {
+                            raw[l].depth = depth;
+                            raw[l].quote = quote;
+                        }
+                        let l = &mut raw[lines.start];
+                        let s = &text[l.start..l.end];
+                        if let Some(i) = s.find("]:") {
+                            l.kind = Kind::Para;
+                            l.prefix = (i + 2 + usize::from(s[i + 2..].starts_with(' '))).min(s.len());
+                            l.marker = Some((Marker::Note(name.to_string()), 0));
+                        }
+                        items.push(Item { column: 4 });
+                    }
                     Tag::Paragraph => {
                         block(&mut raw, Kind::Para);
                     }
@@ -548,6 +724,7 @@ pub fn parse(text: &str) -> Parsed {
                         let lines = block(&mut raw, Kind::Code { first: false, last: false });
                         let column = items.last().map_or(0, |i| i.column);
                         let fenced = matches!(kind, CodeBlockKind::Fenced(_));
+                        let lang = if let CodeBlockKind::Fenced(i) = &kind { code::lang(i) } else { None };
                         let extra = if fenced { 0 } else { 4 };
                         for i in lines.clone() {
                             if raw[i].marker.is_none() {
@@ -566,6 +743,15 @@ pub fn parse(text: &str) -> Parsed {
                         }
                         for (i, l) in raw.iter_mut().enumerate().take(z).skip(a) {
                             l.kind = Kind::Code { first: i == a, last: i + 1 == z };
+                        }
+                        if let Some(lang) = lang {
+                            let mut state = code::State::default();
+                            for l in &mut raw[a..z] {
+                                let from = (l.start + l.prefix).min(l.end);
+                                for (r, f) in code::colour(lang, &text[from..l.end], &mut state) {
+                                    l.spans.push((from + r.start..from + r.end, f, None));
+                                }
+                            }
                         }
                     }
                     Tag::HtmlBlock => {
@@ -625,7 +811,7 @@ pub fn parse(text: &str) -> Parsed {
                     Tag::Strikethrough => {
                         open.push(Open::Other);
                         let n = if b[r.start..].starts_with(b"~~") { 2 } else { 1 };
-                        span(&mut raw, r.clone(), STRIKE, None);
+                        span(&mut raw, r.clone(), if n == 1 && extras.scripts { SUB } else { STRIKE }, None);
                         span(&mut raw, r.start..r.start + n, MARK, None);
                         span(&mut raw, r.end - n..r.end, MARK, None);
                     }
@@ -647,6 +833,10 @@ pub fn parse(text: &str) -> Parsed {
                     items.pop();
                 }
                 TagEnd::Heading(_) => heading = None,
+                TagEnd::FootnoteDefinition => {
+                    depth = depth.saturating_sub(1);
+                    items.pop();
+                }
                 TagEnd::Strong | TagEnd::Emphasis | TagEnd::Strikethrough => {
                     open.pop();
                 }
@@ -697,6 +887,31 @@ pub fn parse(text: &str) -> Parsed {
                 if let Some(p) = picture_tag(&t) {
                     object(&mut raw, r.clone(), What::Picture(Rc::new(p)));
                 }
+                let name: String = t.trim_start_matches(['<', '/']).chars().take_while(char::is_ascii_alphanumeric).collect::<String>().to_ascii_lowercase();
+                if name == "br" {
+                    object(&mut raw, r.clone(), What::Break);
+                } else if t.starts_with("</") {
+                    if let Some(i) = tags.iter().rposition(|t| t.0 == name) {
+                        let (_, a, link) = tags.swap_remove(i);
+                        tags.truncate(i);
+                        let f = tag_flags(&name).unwrap_or(LINK);
+                        span(&mut raw, a.start..r.end, f, link);
+                        for m in [a, r.clone()] {
+                            unspan(&mut raw, &m);
+                            span(&mut raw, m, MARK, None);
+                        }
+                    }
+                } else if !t.ends_with("/>") {
+                    let link = (name == "a").then(|| attributes(&t).into_iter().find(|a| a.0 == "href").map(|a| a.1.into())).flatten();
+                    if tag_flags(&name).is_some() || link.is_some() {
+                        tags.push((name, r.clone(), link));
+                    }
+                }
+            }
+            Event::FootnoteReference(name) => {
+                span(&mut raw, r.clone(), SUP | LINK, Some(format!("#fn-{name}").into()));
+                span(&mut raw, r.start..r.start + 2, MARK, None);
+                span(&mut raw, r.end - 1..r.end, MARK, None);
             }
             Event::SoftBreak | Event::HardBreak => {
                 if let Some(h) = heading {
@@ -757,7 +972,48 @@ pub fn parse(text: &str) -> Parsed {
                 x.1 & (CODE | LINK | HTML | IMAGE) != 0 && x.0.start < r.end && r.start < x.0.end
             };
             if !l.spans.iter().any(taken) {
-                l.spans.push((r, LINK, Some(s[u].into())));
+                let to = &s[u];
+                let to = if to.starts_with("http") { to.into() } else if to.contains('@') { format!("mailto:{to}") } else { format!("http://{to}") };
+                l.spans.push((r, LINK, Some(to.into())));
+            }
+        }
+        let clear = |spans: &[(Range<usize>, u16, Option<Rc<str>>)], r: &Range<usize>| {
+            let within = |x: &(Range<usize>, u16, Option<Rc<str>>)| x.1 & (CODE | HTML | IMAGE | MARK) != 0 && x.0.start < r.end && r.start < x.0.end;
+            // Inside the address of a link counts as well: its marks cover it.
+            !spans.iter().any(within)
+        };
+        if extras.highlight {
+            for r in highlights(s, l.prefix) {
+                let r = l.start + r.start..l.start + r.end;
+                let (a, z) = (r.start..r.start + 2, r.end - 2..r.end);
+                if clear(&l.spans, &a) && clear(&l.spans, &z) {
+                    l.spans.push((r, HILITE, None));
+                    l.spans.push((a, MARK, None));
+                    l.spans.push((z, MARK, None));
+                }
+            }
+        }
+        if extras.scripts {
+            for (c, f) in [('^', SUP), ('~', SUB)] {
+                for r in scripts(s, l.prefix, c) {
+                    let r = l.start + r.start..l.start + r.end;
+                    let (a, z) = (r.start..r.start + 1, r.end - 1..r.end);
+                    if clear(&l.spans, &a) && clear(&l.spans, &z) {
+                        l.spans.push((r, f, None));
+                        l.spans.push((a, MARK, None));
+                        l.spans.push((z, MARK, None));
+                    }
+                }
+            }
+        }
+        if extras.emoji {
+            for (r, e) in emoji(s, l.prefix) {
+                let r = l.start + r.start..l.start + r.end;
+                let taken = |x: &(Range<usize>, u16, Option<Rc<str>>)| x.1 & LINK != 0 && x.2.as_ref().is_some_and(|u| u.contains(&text[r.clone()])) && x.0.start < r.end && r.start < x.0.end;
+                if clear(&l.spans, &r) && !l.spans.iter().any(taken) {
+                    let at = l.objects.partition_point(|o| o.0.start < r.start);
+                    l.objects.insert(at, (r, What::Emoji(e)));
+                }
             }
         }
     }
@@ -819,6 +1075,7 @@ fn finish(text: &str, raw: Vec<Raw>, tables: Vec<Table>, headings: Vec<Heading>)
             kind: l.kind,
             depth: l.depth,
             quote: l.quote,
+            alert: l.alert,
             prefix: to(l.prefix.min(s.len())),
             marker,
             runs,
@@ -904,10 +1161,37 @@ mod tests {
             .collect()
     }
 
+    fn runs(src: &str) -> String {
+        let p = parse(src);
+        let u: Vec<u16> = src.encode_utf16().collect();
+        let mut out = Vec::new();
+        for (l, at) in p.lines.iter().zip(&p.starts) {
+            for r in &l.runs {
+                let t = String::from_utf16_lossy(&u[at + r.range.start..at + r.range.end]);
+                out.push(format!("{t}:{}{}", r.flags, r.link.as_ref().map(|l| format!("({l})")).unwrap_or_default()));
+            }
+        }
+        out.join(" ")
+    }
+
+    #[test]
+    fn reads_more_than_the_basics() {
+        assert_eq!(runs("a ==b== c == d == `==x==`"), "==:384 b:256 ==:384 `:136 ==x==:8 `:136");
+        assert_eq!(runs("H<sub>2</sub>O <kbd>é</kbd> <x>"), "<sub>:1152 2:1024 </sub>:1152 <kbd>:4224 é:4096 </kbd>:4224 <x>:32");
+        assert_eq!(runs("www.a.b, x@y.zz (www.c.d)"), "www.a.b:16(http://www.a.b) x@y.zz:16(mailto:x@y.zz) www.c.d:16(http://www.c.d)");
+        assert_eq!(runs("a[^n]\n\n[^n]: b"), "[^:656(#fn-n) n:528(#fn-n) ]:656(#fn-n)");
+        let p = parse("> [!WARNING]\n> hot\n\n[^n]: b\n\n    more\n\n:tada: a:b:c :no: 10:30:20<br>x");
+        assert_eq!((p.lines[0].kind, p.lines[1].alert, p.lines[1].kind), (Kind::Alert(3), 4, Kind::Para));
+        assert_eq!((p.lines[3].marker.clone(), p.lines[3].prefix, p.lines[5].depth), (Some(Marker::Note("n".into())), 6, 1));
+        assert_eq!(p.lines[7].objects, [Object { range: 0..6, what: What::Emoji("🎉") }, Object { range: 26..30, what: What::Break }]);
+        let p = parse_with("x^2^ H~2~ ~~no~~", Extras { scripts: true, ..Extras::default() });
+                assert!(p.lines[0].runs.iter().any(|r| r.flags == SUP) && p.lines[0].runs.iter().any(|r| r.flags == SUB) && p.lines[0].runs.iter().any(|r| r.flags == STRIKE));
+    }
+
     #[test]
     fn finds_pictures() {
         let p = parse("a ![b *c*](d%20e.png) é <img src='f.png' width=\"200\" alt=\"x &amp; y\"/>\n\n<p align=center>\n  <img src=g.svg style=\"zoom:50%;height:20px\">\n</p>\n");
-        let pics: Vec<_> = p.lines.iter().flat_map(|l| &l.objects).map(|o| (o.range.clone(), match &o.what { What::Picture(p) => (**p).clone() })).collect();
+        let pics: Vec<_> = p.lines.iter().flat_map(|l| &l.objects).map(|o| (o.range.clone(), match &o.what { What::Picture(p) => (**p).clone(), _ => unreachable!() })).collect();
         assert_eq!(pics.len(), 3);
         assert_eq!((pics[0].0.clone(), pics[0].1.src.as_str(), pics[0].1.alt.as_str()), (2..21, "d%20e.png", "b *c*"));
         assert_eq!(pics[1].1, Picture { src: "f.png".into(), alt: "x & y".into(), width: Some(Measure::Points(200)), ..Picture::default() });

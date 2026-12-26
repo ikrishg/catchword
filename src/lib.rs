@@ -3,3 +3,4 @@ pub mod doc;
 pub mod merge;
 pub mod markdown;
 pub mod watch;
+pub mod code;

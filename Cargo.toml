@@ -18,6 +18,7 @@ objc2-core-graphics = "0.3"
 block2 = "0.6"
 dispatch2 = "0.3"
 objc2-image-io = "0.3"
+emojis = "0.9.1"
 
 [profile.dev]
 debug = "line-tables-only"
