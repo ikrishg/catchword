@@ -1,0 +1,146 @@
+//! Markdown files in a folder: listing, searching and matching names.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+/// Folders that hold other people's files, or none worth reading.
+const SKIP: [&str; 6] = ["node_modules", "target", "vendor", "dist", "build", "Pods"];
+const MOST: usize = 20_000;
+
+pub fn is_markdown(p: &Path) -> bool {
+    p.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(&*e.to_ascii_lowercase(), "md" | "markdown" | "mdown" | "mkd" | "txt" | "mdx"))
+}
+
+/// What a folder shows: folders first, then Markdown files, by name.
+pub fn list(dir: &Path) -> Vec<(PathBuf, bool)> {
+    let mut out: Vec<(PathBuf, bool)> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+        .filter_map(|e| {
+            let p = e.path();
+            // A link to a folder could lead round in a circle.
+            let dir = e.file_type().ok()?.is_dir();
+            (if dir { !SKIP.contains(&&*e.file_name().to_string_lossy()) } else { is_markdown(&p) }).then_some((p, dir))
+        })
+        .collect();
+    let key = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+    out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| key(&a.0).cmp(&key(&b.0))));
+    out
+}
+
+/// Every Markdown file under a folder, newest first. `stop` ends it early.
+pub fn walk(root: &Path, stop: &dyn Fn() -> bool) -> Vec<PathBuf> {
+    let mut found: Vec<(PathBuf, SystemTime)> = Vec::new();
+    let mut todo = vec![(root.to_owned(), 0)];
+    while let Some((d, deep)) = todo.pop() {
+        if stop() || found.len() >= MOST {
+            break;
+        }
+        for (p, dir) in list(&d) {
+            if dir {
+                if deep < 24 {
+                    todo.push((p, deep + 1));
+                }
+            } else {
+                let t = fs::metadata(&p).and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
+                found.push((p, t));
+            }
+        }
+    }
+    found.sort_by_key(|x| std::cmp::Reverse(x.1));
+    found.into_iter().map(|x| x.0).collect()
+}
+
+/// Lines that hold the words: the number of each and what to show of it. A
+/// capital letter in the query makes case count.
+pub fn search(text: &str, query: &str) -> Vec<(usize, String)> {
+    let exact = query.chars().any(char::is_uppercase);
+    let low = query.to_lowercase();
+    let mut out = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        let hit = if exact { line.find(query) } else { line.to_lowercase().find(&low) };
+        let Some(at) = hit else { continue };
+        // Start a little before the words when they are far along.
+        let mut from = if at > 40 { at - 24 } else { 0 };
+        while from > 0 && !line.is_char_boundary(from) {
+            from -= 1;
+        }
+        let from = from.min(line.len());
+        let mut s: String = line[from..].trim().chars().take(160).collect();
+        if from > 0 {
+            s.insert(0, '…');
+        }
+        out.push((n, s));
+        if out.len() == 50 {
+            break;
+        }
+    }
+    out
+}
+
+/// How well a name fits what was typed, or nothing if a letter is missing.
+/// Letters together, at the start of words and in the name itself count more.
+pub fn fits(query: &str, name: &str) -> Option<i32> {
+    let q: Vec<char> = query.to_lowercase().chars().filter(|c| !c.is_whitespace()).collect();
+    if q.is_empty() {
+        return Some(0);
+    }
+    let own: Vec<char> = name.chars().collect();
+    let n: Vec<char> = own.iter().map(|c| c.to_lowercase().next().unwrap_or(*c)).collect();
+    let file = n.iter().rposition(|c| *c == '/').map_or(0, |i| i + 1);
+    let edge = |i: usize| i == 0 || !n[i - 1].is_alphanumeric() || (own[i].is_uppercase() && own[i - 1].is_lowercase());
+    // The best of starting at each place the first letter is found.
+    let mut best: Option<i32> = None;
+    for s in (0..n.len()).filter(|i| n[*i] == q[0]) {
+        let (mut at, mut score, mut last) = (s, 0, None);
+        for c in &q {
+            let Some(i) = (at..n.len()).find(|i| n[*i] == *c) else {
+                score = i32::MIN;
+                break;
+            };
+            score += if last == Some(i.wrapping_sub(1)) { 8 } else { 1 } + if edge(i) { 6 } else { 0 } + if i >= file { 3 } else { 0 };
+            last = Some(i);
+            at = i + 1;
+        }
+        if score > i32::MIN {
+            let score = score - (n.len() as i32) / 12;
+            best = Some(best.map_or(score, |b| b.max(score)));
+        }
+    }
+    best
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_and_lines_are_found() {
+        assert!(fits("rdm", "docs/README.md").is_some());
+        assert!(fits("xyz", "README.md").is_none());
+        assert!(fits("read", "README.md") > fits("read", "old/reader/data.md"));
+        assert!(fits("note", "a/note.md") > fits("note", "note/abc.md"));
+        assert!(fits("नम", "नमस्ते.md").is_some());
+        assert_eq!(search("One\ntwo ONE\n\nx", "one"), [(0, "One".into()), (1, "two ONE".into())]);
+        assert_eq!(search("One\ntwo ONE", "One"), [(0, "One".into())]);
+        let long = format!("{}needle", "é ".repeat(60));
+        assert!(search(&long, "needle")[0].1.starts_with('…'));
+        assert!(search("İstanbul x", "x").len() == 1);
+    }
+
+    #[test]
+    fn folders_are_listed() {
+        let d = std::env::temp_dir().join(format!("cw-find-{}", std::process::id()));
+        fs::create_dir_all(d.join("b/node_modules")).unwrap();
+        for f in ["Z.md", "a.markdown", "c.png", ".h.md", "b/d.md", "b/node_modules/e.md"] {
+            fs::write(d.join(f), "x").unwrap();
+        }
+        let l: Vec<_> = list(&d).into_iter().map(|p| p.0.strip_prefix(&d).unwrap().display().to_string()).collect();
+        assert_eq!(l, ["b", "a.markdown", "Z.md"]);
+        assert_eq!(walk(&d, &|| false).len(), 3);
+        fs::remove_dir_all(d).unwrap();
+    }
+}

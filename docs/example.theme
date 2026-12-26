@@ -1,0 +1,16 @@
+# A Catchword theme. Each colour is light, dark. Leave out what you like as it is.
+name = Example
+paper = #FBF7F0, #1E1B18
+ink = #2B2622, #E3DCD2
+soft = #6F655B, #A79C90
+accent = #8A3B12, #E9A27C
+select = #EFDCCB, #4F3626
+mark = #F6E3A1, #5A4A1C
+leaf = #3F6650, #A3C4AF
+
+# A font on this Mac, by its family name.
+# font = Iowan Old Style
+# code-font = Menlo
+
+# How wide the text may be, in text sizes.
+width = 39

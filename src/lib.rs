@@ -7,3 +7,5 @@ pub mod code;
 pub mod edit;
 pub mod html;
 pub mod paste;
+pub mod find;
+pub mod look;
