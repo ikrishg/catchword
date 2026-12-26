@@ -20,6 +20,7 @@ use std::time::Instant;
 pub trait Host {
     fn changed(&self);
     fn follow(&self, link: &str);
+    fn go_heading(&self, h: usize);
     fn drop_files(&self, urls: Vec<Retained<NSURL>>);
 }
 
@@ -28,6 +29,9 @@ const NOTHING: isize = 1;
 const SLIVER: isize = 2;
 /// A closing pipe: too wide to fit, so the next cell starts a line of its own.
 const PIPE: isize = 3;
+
+/// Height of a line in the table of contents, in text sizes.
+const TOC_ROW: f64 = 1.5;
 
 fn hide_key() -> &'static NSString {
     ns_string!("CatchwordHide")
@@ -69,6 +73,8 @@ pub struct Core {
     row: RefCell<Row>,
     pub size: Cell<f64>,
     pub source: Cell<bool>,
+    /// Laid out for print, without the window's margins.
+    pub paper: Cell<bool>,
     /// The cursor counts once the person has clicked or typed.
     engaged: Cell<bool>,
     tracking: Cell<bool>,
@@ -101,6 +107,9 @@ impl Core {
 
     /// Left edge and width of the text column.
     pub fn column(&self, width: f64) -> (f64, f64) {
+        if self.paper.get() {
+            return (0.0, width);
+        }
         let s = self.size.get();
         let margin = if width < s * 34.0 { s * 1.6 } else { s * 3.2 };
         let measure = (s * 39.0).min(width - 2.0 * margin).max(s * 6.0);
@@ -128,6 +137,7 @@ impl Core {
         }
         let sliver = Look { size: 1.0, face: TEXT, height: 1.0, before: 0.0, after: 0.0 };
         match l.kind {
+            Kind::Toc if !active => look(1.0, TEXT, TOC_ROW * self.parsed().contents().len().max(1) as f64, 0.0, 0.0),
             Kind::Blank if l.tight => look(1.0, TEXT, 0.42, 0.0, 0.0),
             Kind::Blank => look(1.0, TEXT, 0.95, 0.0, 0.0),
             Kind::Heading(1) => look(1.72, bold, 2.15, 0.3, 0.0),
@@ -260,7 +270,13 @@ impl Core {
         }
         hide(0..l.prefix, NOTHING);
         match l.kind {
-            Kind::Rule | Kind::Underline | Kind::Fence { .. } if !active => hide(l.prefix..l.len, NOTHING),
+            // One thin character stays, so the line has a place to draw in
+            // even when nothing follows it.
+            Kind::Rule | Kind::Toc if !active => {
+                hide(l.prefix..l.len, NOTHING);
+                hide(l.prefix..(l.prefix + 1).min(l.len), SLIVER);
+            }
+            Kind::Underline | Kind::Fence { .. } if !active => hide(l.prefix..l.len, NOTHING),
             Kind::Rule | Kind::Underline | Kind::Fence { .. } => set(kcolor, &c.soft, &(0..l.len)),
             Kind::Row(RowKind::Delimiter) => hide(l.prefix..l.len, NOTHING),
             Kind::Row(_) => {
@@ -773,6 +789,7 @@ impl Layout {
                     let x = left + core.indent(l);
                     fill(rect(x, ((y0 + y1) / 2.0).round(), measure - (x - left), 1.0));
                 }
+                Kind::Toc if core.active.get() != Some(i) => self.contents(&p, rect(left, y0, measure, y1 - y0)),
                 Kind::Row(k) if k != RowKind::Delimiter => {
                     if let Some((t, g)) = core.geo(i) {
                         let b = self.row_bottom(at, l, core.pad());
@@ -831,6 +848,36 @@ impl Layout {
             for (ch, done, r) in self.boxes(&p, i) {
                 self.checkbox(ch, done, NSRect::new(NSPoint::new(r.origin.x + o.x, r.origin.y + o.y), r.size));
             }
+        }
+    }
+
+    /// The table of contents that stands for `[toc]`.
+    fn contents(&self, p: &Parsed, r: NSRect) {
+        let core = self.ivars();
+        let (s, c) = (core.size.get(), colors());
+        let list = &p.headings[p.contents()];
+        let step = r.size.height / list.len().max(1) as f64;
+        let least = list.iter().map(|h| h.level).min().unwrap_or(1);
+        let style = NSMutableParagraphStyle::new();
+        style.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+        let draw = |t: &str, x: f64, y: f64, ink: &NSColor| {
+            let f = font(s * 0.94, TEXT);
+            // SAFETY: each key is given the class AppKit documents for it.
+            unsafe {
+                let a = NSDictionary::<NSAttributedStringKey, AnyObject>::from_slices(
+                    &[NSFontAttributeName, NSForegroundColorAttributeName, NSParagraphStyleAttributeName],
+                    &[&***f, &**ink, &***style],
+                );
+                let h = f.ascender() - f.descender();
+                NSString::from_str(t).drawInRect_withAttributes(NSRect::new(NSPoint::new(x, y + ((step - h) / 2.0).round()), NSSize::new(r.origin.x + r.size.width - x, h + 4.0)), Some(&a));
+            }
+        };
+        if list.is_empty() {
+            draw("No headings yet", r.origin.x, r.origin.y, &c.soft);
+        }
+        for (n, h) in list.iter().enumerate() {
+            let deep = h.level - least;
+            draw(&h.text, r.origin.x + f64::from(deep) * s * 1.3, r.origin.y + n as f64 * step, if deep == 0 { &c.ink } else { &c.soft });
         }
     }
 
@@ -1169,6 +1216,12 @@ define_class!(
                 h.follow(&u);
                 return;
             }
+            if let Some(n) = self.contents_at(at)
+                && let Some(h) = core.host()
+            {
+                h.go_heading(n);
+                return;
+            }
             // Marks appear when the button comes up, so nothing moves under the pointer.
             core.tracking.set(true);
             // SAFETY: the same call, passed on.
@@ -1182,6 +1235,10 @@ define_class!(
         fn mouse_moved(&self, e: &NSEvent) {
             if self.box_at(self.convertPoint_fromView(e.locationInWindow(), None)).is_some() {
                 NSCursor::arrowCursor().set();
+                return;
+            }
+            if self.contents_at(self.convertPoint_fromView(e.locationInWindow(), None)).is_some() {
+                NSCursor::pointingHandCursor().set();
                 return;
             }
             // SAFETY: the same call, passed on.
@@ -1466,6 +1523,16 @@ impl TextView {
         self.forget_undo();
     }
 
+    /// As tall as its text: for paper.
+    pub fn fit(&self) {
+        let lm = self.layout();
+        if let Some(tc) = lm.container() {
+            lm.ensureLayoutForTextContainer(&tc);
+            let h = lm.usedRectForTextContainer(&tc).size.height;
+            self.setFrameSize(NSSize::new(self.frame().size.width, h.ceil() + 1.0));
+        }
+    }
+
     fn forget_undo(&self) {
         if let Some(u) = self.undoManager() {
             u.removeAllActions();
@@ -1550,6 +1617,12 @@ impl TextView {
             } else if how == NOTHING && !core.source.get() {
                 let i = p.line_at(at);
                 let l = &p.lines[i];
+                if l.kind == Kind::Toc && at < p.starts[i] + l.len {
+                    out.extend("Contents: ".encode_utf16());
+                    out.extend(p.headings[p.contents()].iter().map(|h| h.text.as_str()).collect::<Vec<_>>().join(", ").encode_utf16());
+                    at = stop;
+                    continue;
+                }
                 let cells = l.cells.iter().filter_map(|c| c.task.map(|t| (c.inner.start + 1, t)));
                 let own = if let Some(Marker::Task { at, done }) = l.marker { Some((at, done)) } else { None };
                 for (a, done) in own.into_iter().chain(cells) {
@@ -1590,7 +1663,16 @@ impl TextView {
             dirty = if dirty.is_empty() { x..y } else { dirty.start.min(x)..dirty.end.max(y) };
         }
         let st = self.storage();
+        // The contents list changes with the headings, wherever it is.
+        let contents: Vec<usize> = if old.headings.iter().map(|h| (h.level, &h.text)).eq(p.headings.iter().map(|h| (h.level, &h.text))) {
+            Vec::new()
+        } else {
+            (0..b.len()).filter(|i| b[*i].kind == Kind::Toc && !dirty.contains(i)).collect()
+        };
         st.beginEditing();
+        for i in contents {
+            core.style_line(&st, &p, i, core.active.get() == Some(i));
+        }
         for i in dirty.clone() {
             core.style_line(&st, &p, i, core.active.get() == Some(i));
         }
@@ -1710,6 +1792,30 @@ impl TextView {
             let hit = q.x > r.origin.x - by && q.x < r.origin.x + r.size.width + by && q.y > r.origin.y - by && q.y < r.origin.y + r.size.height + by;
             hit.then(|| (ch, NSRect::new(NSPoint::new(r.origin.x + o.x, r.origin.y + o.y), r.size)))
         })
+    }
+
+    /// The heading named in the table of contents at a point.
+    fn contents_at(&self, at: NSPoint) -> Option<usize> {
+        let core = self.ivars();
+        let (lm, o, p) = (self.layout(), self.textContainerOrigin(), core.parsed());
+        if core.source.get() || lm.length() == 0 || p.contents().is_empty() {
+            return None;
+        }
+        let q = NSPoint::new(at.x - o.x, at.y - o.y);
+        let i = self.line_near(q)?;
+        if p.lines[i].kind != Kind::Toc || core.active.get() == Some(i) {
+            return None;
+        }
+        let f = lm.frag(p.starts[i]);
+        let list = p.contents();
+        let row = (q.y - f.origin.y) / (f.size.height / list.len() as f64);
+        let n = (row >= 0.0).then_some(row as usize).map(|n| n + list.start).filter(|n| list.contains(n))?;
+        // Beside the words, a click puts the cursor in the line instead.
+        let s = core.size.get();
+        let least = p.headings[list].iter().map(|h| h.level).min().unwrap_or(1);
+        let x = core.column(self.frame().size.width).0 + f64::from(p.headings[n].level - least) * s * 1.3;
+        let w = theme::text_width(&NSString::from_str(&p.headings[n].text), &font(s * 0.94, TEXT));
+        (q.x > x - s * 0.5 && q.x < x + w + s * 0.5).then_some(n)
     }
 
     /// The source line at a height, whatever the horizontal position.

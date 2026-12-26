@@ -1,0 +1,123 @@
+//! What the person can change, and the window to change it in.
+
+use objc2::rc::Retained;
+use objc2::runtime::NSObjectProtocol;
+use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::*;
+use objc2_foundation::*;
+use std::cell::RefCell;
+
+pub struct Switch {
+    pub key: &'static str,
+    title: &'static str,
+    on: bool,
+}
+
+const fn switch(key: &'static str, title: &'static str, on: bool) -> Switch {
+    Switch { key, title, on }
+}
+
+/// Each group, and its switches with what they are until changed.
+const GROUPS: &[(&str, &[Switch])] = &[
+    ("Files", &[switch("OpenInTabs", "Open files in tabs", false)]),
+];
+
+fn all() -> impl Iterator<Item = &'static Switch> {
+    GROUPS.iter().flat_map(|g| g.1)
+}
+
+pub fn store() -> Retained<NSUserDefaults> {
+    NSUserDefaults::standardUserDefaults()
+}
+
+pub fn on(key: &str) -> bool {
+    let k = NSString::from_str(key);
+    match store().objectForKey(&k) {
+        Some(_) => store().boolForKey(&k),
+        None => all().find(|s| s.key == key).is_some_and(|s| s.on),
+    }
+}
+
+define_class!(
+    // SAFETY: NSObject has no rules for subclasses; no Drop is implemented.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "CWSettings"]
+    struct Target;
+
+    unsafe impl NSObjectProtocol for Target {}
+
+    impl Target {
+        #[unsafe(method(flip:))]
+        fn flip(&self, b: &NSButton) {
+            if let Some(s) = all().nth(b.tag().max(0) as usize) {
+                store().setBool_forKey(b.state() == NSControlStateValueOn, &NSString::from_str(s.key));
+                crate::app::settings_changed();
+            }
+        }
+    }
+);
+
+thread_local! {
+    static WINDOW: RefCell<Option<(Retained<NSWindow>, Retained<Target>)>> = const { RefCell::new(None) };
+}
+
+pub fn show(mtm: MainThreadMarker) {
+    let made = WINDOW.with_borrow(|w| w.as_ref().map(|w| w.0.clone()));
+    let w = made.unwrap_or_else(|| {
+        let (w, t) = make(mtm);
+        WINDOW.set(Some((w.clone(), t)));
+        w
+    });
+    w.makeKeyAndOrderFront(None);
+}
+
+fn make(mtm: MainThreadMarker) -> (Retained<NSWindow>, Retained<Target>) {
+    // SAFETY: a plain initialiser.
+    let target: Retained<Target> = unsafe { msg_send![Target::alloc(mtm), init] };
+    let grid = NSGridView::gridViewWithNumberOfColumns_rows(2, 0, mtm);
+    grid.setRowSpacing(8.0);
+    grid.setColumnSpacing(14.0);
+    let mut n = 0;
+    for (g, (name, switches)) in GROUPS.iter().enumerate() {
+        for (i, s) in switches.iter().enumerate() {
+            let label = NSTextField::labelWithString(&NSString::from_str(if i == 0 { name } else { "" }), mtm);
+            label.setTextColor(Some(&NSColor::secondaryLabelColor()));
+            // SAFETY: the target implements the action and is kept with the window.
+            let b = unsafe { NSButton::checkboxWithTitle_target_action(&NSString::from_str(s.title), Some(&target), Some(sel!(flip:)), mtm) };
+            b.setTag(n);
+            b.setState(if on(s.key) { NSControlStateValueOn } else { NSControlStateValueOff });
+            n += 1;
+            let views: [Retained<NSView>; 2] = [Retained::into_super(Retained::into_super(label)), Retained::into_super(Retained::into_super(b))];
+            let row = grid.addRowWithViews(&NSArray::from_retained_slice(&views));
+            if i == 0 && g > 0 {
+                row.setTopPadding(12.0);
+            }
+        }
+    }
+    grid.columnAtIndex(0).setXPlacement(NSGridCellPlacement::Trailing);
+    grid.setRowAlignment(NSGridRowAlignment::FirstBaseline);
+    let size = grid.fittingSize();
+    let edge = 24.0;
+    let frame = NSRect::new(NSPoint::ZERO, NSSize::new((size.width + 2.0 * edge).max(380.0), size.height + 2.0 * edge));
+    // SAFETY: the designated initialiser; the window is kept by `Retained`, not released on close.
+    let w = unsafe {
+        let w = NSWindow::initWithContentRect_styleMask_backing_defer(
+            NSWindow::alloc(mtm),
+            frame,
+            NSWindowStyleMask::Titled | NSWindowStyleMask::Closable,
+            NSBackingStoreType::Buffered,
+            false,
+        );
+        w.setReleasedWhenClosed(false);
+        w
+    };
+    w.setTitle(ns_string!("Settings"));
+    w.setTabbingMode(NSWindowTabbingMode::Disallowed);
+    grid.setFrame(NSRect::new(NSPoint::new(edge, edge), NSSize::new(frame.size.width - 2.0 * edge, size.height)));
+    if let Some(v) = w.contentView() {
+        v.addSubview(&grid);
+    }
+    w.center();
+    (w, target)
+}

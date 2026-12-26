@@ -70,6 +70,7 @@ fn step(cmd: &str, rest: &str) -> f64 {
             each(Path::new(rest));
             return 0.02;
         }
+        "new" => app::new_file(if rest == "tab" { app::Place::Tab } else { app::Place::Window }),
         "wait" => return n()[0] / 1000.0,
         "say" => println!("{rest}"),
         "look" => app::appearance(n()[0] as isize),
@@ -231,6 +232,27 @@ fn step(cmd: &str, rest: &str) -> f64 {
             // SAFETY: the sender has a tag, which is all that is read from it.
             unsafe { v.performTextFinderAction(Some(&i)) };
         }
+        "menu" => {
+            // Any menu command, by its action.
+            let a = objc2::runtime::Sel::register(&std::ffi::CString::new(rest).unwrap());
+            // SAFETY: the same as choosing it in the menu.
+            let ok = unsafe { app.sendAction_to_from(a, None, None) };
+            if !ok {
+                println!("nobody does {rest}");
+            }
+        }
+        "opentab" => app::open_at(Path::new(rest), app::Place::Tab),
+        "saveto" => println!("saved {}", p.save_to(Path::new(rest))),
+        "moveto" => p.move_to(Path::new(rest)),
+        "drop" => println!("dropped {}", p.drop_draft()),
+        "pdf" => println!("pdf {}", p.pdf(Path::new(rest))),
+        "tabs" => {
+            for p in pages() {
+                let t = p.window.tabbedWindows().map_or(1, |t| t.count());
+                println!("{:?} title={:?} tabs={t} draft={}", p.path().file_name().unwrap(), p.window.title().to_string(), p.is_draft());
+            }
+        }
+        "settings" => crate::settings::show(mtm),
         "save" => println!("saved {}", p.save()),
         "text" => println!("{:?}", v.text()),
         "at" => {

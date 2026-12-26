@@ -290,6 +290,71 @@ impl Doc {
         }
     }
 
+    /// Writes the text to another file and goes on with that one. A file that
+    /// is replaced is kept first: the person agreed to lose its place, but may
+    /// have picked the wrong name.
+    pub fn save_as(&mut self, text: &str, to: &Path) -> io::Result<()> {
+        // Through a link, to the real file.
+        let to = fs::canonicalize(to).unwrap_or_else(|_| to.to_owned());
+        let new = self.encode(text);
+        match read(&to) {
+            Ok(old) => {
+                if old != new {
+                    self.keep(&old)?;
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        write_new(&to, &new, true)?;
+        self.path = fs::canonicalize(&to)?;
+        self.base = new;
+        self.before = None;
+        self.locked = None;
+        self.check_lock();
+        Ok(())
+    }
+
+    /// Puts a copy of the text next to the file under a free name.
+    pub fn duplicate(&self, text: &str, dir: Option<&Path>) -> io::Result<PathBuf> {
+        let dir = dir.or(self.path.parent()).ok_or(io::ErrorKind::InvalidInput)?;
+        let new = self.encode(text);
+        for p in free_names(dir, &self.path) {
+            match write_new(&p, &new, false) {
+                Ok(()) => return Ok(p),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(io::Error::other("no free name"))
+    }
+
+    /// Renames or moves the file. Nothing at the new place is ever replaced.
+    pub fn move_to(&mut self, to: &Path) -> io::Result<()> {
+        let (a, b) = (c(&self.path)?, c(to)?);
+        // SAFETY: both strings are NUL-terminated and outlive the call.
+        if unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_EXCL) } != 0 {
+            let e = io::Error::last_os_error();
+            // The same name in other letters: the disk sees one file.
+            let same = fs::metadata(&self.path).ok().zip(fs::metadata(to).ok()).is_some_and(|(x, y)| x.ino() == y.ino() && x.dev() == y.dev());
+            if e.raw_os_error() == Some(libc::EEXIST) && same {
+                fs::rename(&self.path, to)?;
+            } else if e.raw_os_error() == Some(libc::EXDEV) {
+                // Another disk: copy, check the copy, and only then remove.
+                let bytes = read(&self.path)?;
+                write_new(to, &bytes, false)?;
+                if read(to)? != bytes || read(&self.path)? != bytes {
+                    return Err(io::Error::other("the file changed while it was being moved, so both are kept"));
+                }
+                fs::remove_file(&self.path)?;
+            } else {
+                return Err(e);
+            }
+        }
+        self.path = fs::canonicalize(to)?;
+        Ok(())
+    }
+
     /// The disk wins. The window's text is kept.
     pub fn use_disk(&mut self, text: &str) -> io::Result<Option<String>> {
         let disk = read(&self.path)?;
@@ -324,6 +389,42 @@ impl Doc {
     pub fn keep_text(&self, text: &str) -> io::Result<PathBuf> {
         self.keep(&self.encode(text))
     }
+}
+
+/// Writes a whole file under a new name, or over an old one if `replace`.
+pub fn write_new(to: &Path, bytes: &[u8], replace: bool) -> io::Result<()> {
+    static N: AtomicU32 = AtomicU32::new(0);
+    let dir = to.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let tmp = Temp(dir.join(format!(".catchword-new-{}-{}-{}", std::process::id(), stamp(), N.fetch_add(1, Ordering::Relaxed))));
+    let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp.0)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    drop(f);
+    if replace {
+        fs::rename(&tmp.0, to)?;
+    } else {
+        let (a, b) = (c(&tmp.0)?, c(to)?);
+        // SAFETY: both strings are NUL-terminated and outlive the call.
+        if unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_EXCL) } != 0 {
+            let e = io::Error::last_os_error();
+            if !matches!(e.raw_os_error(), Some(libc::ENOTSUP | libc::EINVAL)) {
+                return Err(e);
+            }
+            // A disk without that call: claim the name first, then fill it.
+            OpenOptions::new().write(true).create_new(true).open(to)?;
+            fs::rename(&tmp.0, to)?;
+        }
+    }
+    sync_dir(dir);
+    Ok(())
+}
+
+/// `note copy.md`, `note copy 2.md` and so on.
+fn free_names(dir: &Path, like: &Path) -> impl Iterator<Item = PathBuf> {
+    let stem = like.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let ext = like.extension().map_or("md".into(), |e| e.to_string_lossy().into_owned());
+    let dir = dir.to_owned();
+    (1..1000).map(move |n| dir.join(if n == 1 { format!("{stem} copy.{ext}") } else { format!("{stem} copy {n}.{ext}") }))
 }
 
 fn stamp() -> u128 {
@@ -671,6 +772,44 @@ mod tests {
         d.put("one\ntwo\n");
         std::thread::sleep(Duration::from_millis(200));
         assert!(!doc.settling());
+    }
+
+    #[test]
+    fn save_as_moves_on_and_keeps_what_it_replaced() {
+        let d = Dir::new();
+        let p = d.put("one\r\n");
+        let (mut doc, t) = d.open(&p);
+        let to = d.0.join("b.md");
+        fs::write(&to, "theirs").unwrap();
+        doc.save_as(&(t + "two"), &to).unwrap();
+        assert_eq!(fs::read(&p).unwrap(), b"one\r\n", "the first file is left alone");
+        assert_eq!(fs::read(&to).unwrap(), b"one\r\ntwo");
+        assert_eq!(d.kept(), [b"theirs".to_vec()]);
+        assert!(!doc.dirty("one\r\ntwo"));
+        assert_eq!(doc.save("one\r\ntwo!").unwrap(), Saved::Written);
+        assert_eq!(fs::read(&to).unwrap(), b"one\r\ntwo!");
+        assert_eq!(d.files(), 2);
+    }
+
+    #[test]
+    fn duplicate_and_move_never_replace() {
+        let d = Dir::new();
+        let p = d.put("text");
+        let (mut doc, _) = d.open(&p);
+        let a = doc.duplicate("text now", None).unwrap();
+        let b = doc.duplicate("text now", None).unwrap();
+        assert!(a.ends_with("a copy.md") && b.ends_with("a copy 2.md"));
+        assert_eq!(fs::read(&a).unwrap(), b"text now");
+        assert_eq!(doc.move_to(&a).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&a).unwrap(), b"text now");
+        let to = d.0.join("new name.md");
+        doc.move_to(&to).unwrap();
+        assert!(!p.exists());
+        // Only the case of the letters.
+        doc.move_to(&d.0.join("New Name.md")).unwrap();
+        assert_eq!(doc.save("changed").unwrap(), Saved::Written);
+        assert_eq!(fs::read(&to).unwrap(), b"changed");
+        assert_eq!(d.files(), 3);
     }
 
     #[test]

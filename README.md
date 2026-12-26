@@ -51,4 +51,4 @@ It uses TextKit 1, because that version lets an app hide glyphs and place lines 
 
 ## Licence
 
-MIT. The crates it uses are under MIT, Apache 2.0, Zlib or the Unlicense.
+Copyright © 2027 Krish Gupta. [GPL-3.0-only](LICENSE). The crates it is built with are listed in [THIRD-PARTY.md](THIRD-PARTY.md).

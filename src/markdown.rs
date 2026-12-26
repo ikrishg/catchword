@@ -35,6 +35,8 @@ pub enum Kind {
     Fence { open: bool },
     Row(RowKind),
     Rule,
+    /// `[toc]` alone in a paragraph.
+    Toc,
     Html,
     Meta,
 }
@@ -112,6 +114,13 @@ pub struct Parsed {
 }
 
 impl Parsed {
+    /// The headings for a table of contents: all but a title that stands alone
+    /// at the top, which would only name the page it is on.
+    pub fn contents(&self) -> std::ops::Range<usize> {
+        let title = self.headings.first().is_some_and(|h| h.level == 1) && self.headings.len() > 1 && self.headings[1..].iter().all(|h| h.level > 1);
+        usize::from(title)..self.headings.len()
+    }
+
     /// The line holding a UTF-16 offset. The end of the text belongs to the last line.
     pub fn line_at(&self, at: usize) -> usize {
         self.starts.partition_point(|s| *s <= at).saturating_sub(1)
@@ -594,6 +603,19 @@ pub fn parse(text: &str) -> Parsed {
         }
     }
 
+    for i in 0..raw.len() {
+        let apart = |j: Option<usize>| j.and_then(|j| raw.get(j)).is_none_or(|l| l.kind != Kind::Para);
+        if raw[i].kind == Kind::Para
+            && raw[i].depth == 0
+            && raw[i].quote == 0
+            && text[raw[i].start..raw[i].end].trim().eq_ignore_ascii_case("[toc]")
+            && apart(i.checked_sub(1))
+            && apart(Some(i + 1))
+        {
+            raw[i].kind = Kind::Toc;
+            raw[i].spans.clear();
+        }
+    }
     for l in &mut raw {
         if !matches!(l.kind, Kind::Para | Kind::Heading(_) | Kind::Row(RowKind::Header | RowKind::Body)) {
             continue;
@@ -686,7 +708,7 @@ pub fn words(text: &str, parsed: &Parsed) -> usize {
     let mut count = 0;
     let units: Vec<u16> = text.encode_utf16().collect();
     for (l, start) in parsed.lines.iter().zip(&parsed.starts) {
-        if matches!(l.kind, Kind::Blank | Kind::Fence { .. } | Kind::Rule | Kind::Underline | Kind::Row(RowKind::Delimiter) | Kind::Meta) {
+        if matches!(l.kind, Kind::Blank | Kind::Fence { .. } | Kind::Rule | Kind::Toc | Kind::Underline | Kind::Row(RowKind::Delimiter) | Kind::Meta) {
             continue;
         }
         let mut shown = String::new();

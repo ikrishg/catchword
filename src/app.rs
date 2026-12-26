@@ -1,6 +1,7 @@
 //! The application: windows, menus and settings.
 
 use crate::editor::tick_selector;
+use crate::settings::{on, store as settings};
 use crate::theme::{DEFAULT_SIZE, SIZES};
 use crate::window::{Page, explain};
 use objc2::rc::Retained;
@@ -15,6 +16,8 @@ use std::rc::Rc;
 thread_local! {
     static PAGES: RefCell<Vec<Rc<Page>>> = const { RefCell::new(Vec::new()) };
     static QUITTING: Cell<bool> = const { Cell::new(false) };
+    /// Files closed since the start, latest last.
+    static CLOSED: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
 }
 
 fn mtm() -> MainThreadMarker {
@@ -50,21 +53,43 @@ impl Tag {
     }
 }
 
-fn settings() -> Retained<NSUserDefaults> {
-    NSUserDefaults::standardUserDefaults()
-}
-
 fn text_size() -> f64 {
     let s = settings().doubleForKey(ns_string!("TextSize"));
     if SIZES.contains(&s) { s } else { DEFAULT_SIZE }
 }
 
-pub fn kept_folder() -> PathBuf {
+/// Everything Catchword keeps for itself. A test build has a place of its own.
+fn support() -> PathBuf {
+    if cfg!(feature = "dev") {
+        return std::env::temp_dir().join("catchword-dev");
+    }
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    home.join("Library/Application Support/Catchword/Kept Versions")
+    home.join("Library/Application Support/Catchword")
+}
+
+pub fn kept_folder() -> PathBuf {
+    support().join("Kept Versions")
+}
+
+/// Files that have no name yet live here, so they are saved and come back like
+/// any other.
+pub fn drafts() -> PathBuf {
+    support().join("Drafts")
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Place {
+    /// As the Mac and the settings say.
+    Usual,
+    Window,
+    Tab,
 }
 
 pub fn open(path: &Path) {
+    open_at(path, Place::Usual);
+}
+
+pub fn open_at(path: &Path, place: Place) {
     let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
     if let Some(p) = pages().into_iter().find(|p| p.path() == real) {
         p.window.makeKeyAndOrderFront(None);
@@ -73,10 +98,10 @@ pub fn open(path: &Path) {
     let mtm = mtm();
     match Page::new(mtm, path, &kept_folder(), text_size()) {
         Ok(p) => {
-            let others = pages();
+            let next_to = front();
             let w = &p.window;
             w.center();
-            if let Some(o) = others.last() {
+            if let Some(o) = &next_to {
                 let f = o.window.frame();
                 w.setFrame_display(NSRect::new(NSPoint::new(f.origin.x + 24.0, f.origin.y - 24.0), f.size), false);
             } else {
@@ -85,45 +110,141 @@ pub fn open(path: &Path) {
             }
             PAGES.with_borrow_mut(|v| v.push(p.clone()));
             p.arrange();
+            match place {
+                Place::Tab => w.setTabbingMode(NSWindowTabbingMode::Preferred),
+                Place::Window => w.setTabbingMode(NSWindowTabbingMode::Disallowed),
+                Place::Usual if on("OpenInTabs") => w.setTabbingMode(NSWindowTabbingMode::Preferred),
+                Place::Usual => {}
+            }
+            if place == Place::Tab
+                && let Some(o) = &next_to
+            {
+                o.window.addTabbedWindow_ordered(w, NSWindowOrderingMode::Above);
+            }
             if cfg!(feature = "dev") {
                 // Test windows stay out of the way.
                 w.orderBack(None);
             } else {
                 w.makeKeyAndOrderFront(None);
             }
+            // It decided only where this window starts.
+            w.setTabbingMode(NSWindowTabbingMode::Automatic);
             // Once more when the text has been laid out at its final width.
             let q = Rc::downgrade(&p);
             crate::window::later(0.0, move || {
+                for p in pages() {
+                    p.arrange();
+                }
                 if let Some(p) = q.upgrade() {
                     p.arrange();
                 }
             });
-            let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
-            NSDocumentController::sharedDocumentController(mtm).noteNewRecentDocumentURL(&url);
+            if !p.is_draft() {
+                note_recent(path);
+            }
             remember();
         }
         Err(e) => {
-            let a = NSAlert::new(mtm);
             let name = path.file_name().unwrap_or_default().to_string_lossy();
-            a.setMessageText(&NSString::from_str(&format!("“{name}” can’t be opened.")));
-            a.setInformativeText(&NSString::from_str(&format!("{}.", explain(&e))));
-            a.runModal();
+            alert(&format!("“{name}” can’t be opened."), &format!("{}.", explain(&e)));
         }
+    }
+}
+
+pub fn alert(title: &str, text: &str) {
+    let a = NSAlert::new(mtm());
+    a.setMessageText(&NSString::from_str(title));
+    a.setInformativeText(&NSString::from_str(text));
+    a.runModal();
+}
+
+pub fn note_recent(path: &Path) {
+    let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+    NSDocumentController::sharedDocumentController(mtm()).noteNewRecentDocumentURL(&url);
+}
+
+/// An empty file without a name.
+pub fn new_file(place: Place) {
+    let dir = drafts();
+    let made = std::fs::create_dir_all(&dir).and_then(|()| {
+        for n in 1..10_000 {
+            let p = dir.join(if n == 1 { "Untitled.md".into() } else { format!("Untitled {n}.md") });
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(&p) {
+                Ok(_) => return Ok(p),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(std::io::Error::other("too many untitled files"))
+    });
+    match made {
+        Ok(p) => open_at(&p, place),
+        Err(e) => alert("A new file can’t be made.", &format!("{}.", explain(&e))),
+    }
+}
+
+pub fn settings_changed() {
+    for p in pages() {
+        p.view.restyle();
+        p.arrange();
     }
 }
 
 pub fn closed(p: &Rc<Page>) {
     PAGES.with_borrow_mut(|v| v.retain(|o| !Rc::ptr_eq(o, p)));
+    if !p.is_draft() {
+        CLOSED.with_borrow_mut(|v| v.push(p.path()));
+    }
     if !QUITTING.get() {
         remember();
     }
 }
 
-/// The open files come back at the next start.
-fn remember() {
-    let v: Vec<_> = pages().iter().map(|p| NSString::from_str(&p.path().to_string_lossy())).collect();
-    // SAFETY: an array of strings is a property list.
-    unsafe { settings().setObject_forKey(Some(&NSArray::from_retained_slice(&v)), ns_string!("Open")) };
+/// The open files come back at the next start, in the same tabs.
+pub fn remember() {
+    let mut groups: Vec<Vec<PathBuf>> = Vec::new();
+    let all = pages();
+    let mut seen: Vec<usize> = Vec::new();
+    for p in &all {
+        if seen.contains(&p.id) {
+            continue;
+        }
+        let tabs: Vec<Rc<Page>> = match p.window.tabbedWindows() {
+            Some(t) => t.iter().filter_map(|w| all.iter().find(|q| q.window == w).cloned()).collect(),
+            None => vec![p.clone()],
+        };
+        seen.extend(tabs.iter().map(|p| p.id));
+        groups.push(tabs.iter().map(|p| p.path()).collect());
+    }
+    let files: Vec<_> = groups.iter().flatten().map(|p| NSString::from_str(&p.to_string_lossy())).collect();
+    let sizes: Vec<_> = groups.iter().map(|g| NSNumber::new_usize(g.len())).collect();
+    // SAFETY: arrays of strings and numbers are property lists.
+    unsafe {
+        settings().setObject_forKey(Some(&NSArray::from_retained_slice(&files)), ns_string!("Open"));
+        settings().setObject_forKey(Some(&NSArray::from_retained_slice(&sizes)), ns_string!("Tabs"));
+    }
+}
+
+fn restore() {
+    let files: Vec<PathBuf> = settings()
+        .stringArrayForKey(ns_string!("Open"))
+        .map(|a| a.iter().map(|s| PathBuf::from(s.to_string())).collect())
+        .unwrap_or_default();
+    let mut sizes: Vec<usize> = settings()
+        .arrayForKey(ns_string!("Tabs"))
+        .map(|a| a.iter().filter_map(|n| n.downcast::<NSNumber>().ok().map(|n| n.as_usize())).collect())
+        .unwrap_or_default();
+    if sizes.iter().sum::<usize>() != files.len() {
+        sizes = vec![1; files.len()];
+    }
+    let mut files = files.into_iter();
+    for n in sizes {
+        let mut place = Place::Window;
+        for p in files.by_ref().take(n).filter(|p| p.is_file()).collect::<Vec<_>>() {
+            open_at(&p, place);
+            place = Place::Tab;
+        }
+    }
 }
 
 fn choose() {
@@ -157,13 +278,7 @@ define_class!(
                 return;
             }
             if pages().is_empty() {
-                let last: Vec<PathBuf> = settings()
-                    .stringArrayForKey(ns_string!("Open"))
-                    .map(|a| a.iter().map(|s| PathBuf::from(s.to_string())).collect())
-                    .unwrap_or_default();
-                for p in last.iter().filter(|p| p.is_file()) {
-                    open(p);
-                }
+                restore();
             }
             if pages().is_empty() {
                 choose();
@@ -192,7 +307,7 @@ define_class!(
             QUITTING.set(true);
             remember();
             for p in pages() {
-                if !p.may_close() {
+                if !p.may_close(true) {
                     QUITTING.set(false);
                     return NSApplicationTerminateReply::TerminateCancel;
                 }
@@ -235,6 +350,88 @@ define_class!(
             choose();
         }
 
+        #[unsafe(method(newFile:))]
+        fn new_file(&self, _s: Option<&AnyObject>) {
+            new_file(Place::Usual);
+        }
+
+        #[unsafe(method(newWindow:))]
+        fn new_window(&self, _s: Option<&AnyObject>) {
+            new_file(Place::Window);
+        }
+
+        /// Also what the plus in the tab bar asks for.
+        #[unsafe(method(newWindowForTab:))]
+        fn new_tab(&self, _s: Option<&AnyObject>) {
+            new_file(Place::Tab);
+        }
+
+        #[unsafe(method(reopenClosed:))]
+        fn reopen_closed(&self, _s: Option<&AnyObject>) {
+            while let Some(p) = CLOSED.with_borrow_mut(Vec::pop) {
+                if p.is_file() {
+                    open(&p);
+                    return;
+                }
+            }
+            NSBeep();
+        }
+
+        #[unsafe(method(closeAllTabs:))]
+        fn close_tabs(&self, _s: Option<&AnyObject>) {
+            let Some(p) = front() else { return };
+            let all = p.window.tabbedWindows().map_or(vec![p.window.clone()], |t| t.to_vec());
+            for w in all {
+                w.performClose(None);
+            }
+        }
+
+        #[unsafe(method(saveAs:))]
+        fn save_as(&self, _s: Option<&AnyObject>) {
+            if let Some(p) = front() {
+                p.save_as();
+            }
+        }
+
+        #[unsafe(method(duplicateFile:))]
+        fn duplicate(&self, _s: Option<&AnyObject>) {
+            if let Some(p) = front() {
+                p.duplicate();
+            }
+        }
+
+        #[unsafe(method(renameFile:))]
+        fn rename(&self, _s: Option<&AnyObject>) {
+            if let Some(p) = front() {
+                p.rename();
+            }
+        }
+
+        #[unsafe(method(moveFile:))]
+        fn move_file(&self, _s: Option<&AnyObject>) {
+            if let Some(p) = front() {
+                p.move_file();
+            }
+        }
+
+        #[unsafe(method(showSettings:))]
+        fn show_settings(&self, _s: Option<&AnyObject>) {
+            crate::settings::show(self.mtm());
+        }
+
+        #[unsafe(method(printFile:))]
+        fn print_file(&self, _s: Option<&AnyObject>) {
+            if let Some(p) = front() {
+                p.print();
+            }
+        }
+
+        #[unsafe(method(pageSetup:))]
+        fn page_setup(&self, _s: Option<&AnyObject>) {
+            // SAFETY: a plain call on the main thread.
+            NSPageLayout::pageLayout(self.mtm()).runModal();
+        }
+
         #[unsafe(method(openRecent:))]
         fn open_recent(&self, s: &NSMenuItem) {
             if let Some(p) = s.representedObject().and_then(|o| o.downcast::<NSURL>().ok()).and_then(|u| u.path()) {
@@ -251,8 +448,12 @@ define_class!(
         #[unsafe(method(saveNow:))]
         fn save_now(&self, _s: Option<&AnyObject>) {
             if let Some(p) = front() {
-                p.look();
-                p.save();
+                if p.is_draft() {
+                    p.save_as();
+                } else {
+                    p.look();
+                    p.save();
+                }
             }
         }
 
@@ -329,7 +530,13 @@ define_class!(
                     on(p.as_ref().is_some_and(|p| p.view.core().source.get()));
                     p.is_some()
                 }
-                Some(a) if [sel!(outline:), sel!(countWords:), sel!(saveNow:), sel!(showInFinder:)].contains(&a) => front().is_some(),
+                Some(a) if a == sel!(reopenClosed:) => CLOSED.with_borrow(|c| !c.is_empty()),
+                Some(a) if [sel!(renameFile:), sel!(moveFile:), sel!(duplicateFile:)].contains(&a) => front().is_some_and(|p| !p.is_draft()),
+                Some(a)
+                    if [sel!(outline:), sel!(countWords:), sel!(saveNow:), sel!(saveAs:), sel!(printFile:), sel!(closeAllTabs:), sel!(showInFinder:)].contains(&a) =>
+                {
+                    front().is_some()
+                }
                 _ => true,
             }
         }
@@ -385,6 +592,8 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
     let (i, m) = menu("Catchword");
     add(&m, "About Catchword", sel!(orderFrontStandardAboutPanel:), "");
     line(&m);
+    add(&m, "Settings…", sel!(showSettings:), ",");
+    line(&m);
     add(&m, "Hide Catchword", sel!(hide:), "h");
     add(&m, "Hide Others", sel!(hideOtherApplications:), "h").setKeyEquivalentModifierMask(M::Command | M::Option);
     add(&m, "Show All", sel!(unhideAllApplications:), "");
@@ -393,16 +602,30 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
     bar.addItem(&i);
 
     let (i, m) = menu("File");
+    add(&m, "New", sel!(newFile:), "n");
+    add(&m, "New Tab", sel!(newWindowForTab:), "t");
+    add(&m, "New Window", sel!(newWindow:), "N");
+    line(&m);
     add(&m, "Open…", sel!(openFile:), "o");
     let (ri, rm) = menu("Open Recent");
     rm.setDelegate(Some(ProtocolObject::from_ref(d)));
     m.addItem(&ri);
+    add(&m, "Reopen Closed File", sel!(reopenClosed:), "T");
     line(&m);
     add(&m, "Close", sel!(performClose:), "w");
+    add(&m, "Close Window", sel!(closeAllTabs:), "W");
+    line(&m);
     add(&m, "Save", sel!(saveNow:), "s");
+    add(&m, "Save As…", sel!(saveAs:), "S");
+    add(&m, "Duplicate", sel!(duplicateFile:), "");
+    add(&m, "Rename…", sel!(renameFile:), "");
+    add(&m, "Move To…", sel!(moveFile:), "");
     line(&m);
     add(&m, "Show in Finder", sel!(showInFinder:), "");
     add(&m, "Kept Versions", sel!(showKept:), "");
+    line(&m);
+    add(&m, "Page Setup…", sel!(pageSetup:), "P");
+    add(&m, "Print…", sel!(printFile:), "p");
     bar.addItem(&i);
 
     let (i, m) = menu("Edit");
@@ -459,6 +682,8 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
     let (i, m) = menu("Window");
     add(&m, "Minimize", sel!(performMiniaturize:), "m");
     add(&m, "Zoom", sel!(performZoom:), "");
+    line(&m);
+    add(&m, "Bring All to Front", sel!(arrangeInFront:), "");
     bar.addItem(&i);
     app.setWindowsMenu(Some(&m));
     app.setMainMenu(Some(&bar));

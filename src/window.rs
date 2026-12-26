@@ -46,6 +46,8 @@ pub struct Page {
     look_timer: RefCell<Option<Retained<NSTimer>>>,
     next: Cell<Option<usize>>,
     kept: Cell<Option<u64>>,
+    /// A new file the person did not want.
+    dropped: Cell<bool>,
     /// Never used again for another window.
     pub id: usize,
     me: Weak<Page>,
@@ -75,7 +77,7 @@ define_class!(
     unsafe impl NSWindowDelegate for WindowDelegate {
         #[unsafe(method(windowShouldClose:))]
         fn should_close(&self, _w: &NSWindow) -> bool {
-            self.page().is_none_or(|p| p.may_close())
+            self.page().is_none_or(|p| p.may_close(false))
         }
 
         #[unsafe(method(windowWillClose:))]
@@ -236,6 +238,10 @@ impl Host for Page {
         }
     }
 
+    fn go_heading(&self, h: usize) {
+        self.go_to(h);
+    }
+
     fn drop_files(&self, urls: Vec<Retained<NSURL>>) {
         for u in urls {
             if let Some(p) = u.path() {
@@ -334,6 +340,7 @@ impl Page {
                 id: crate::app::next_id(),
                 next: Cell::new(None),
                 kept: Cell::new(None),
+                dropped: Cell::new(false),
                 me: me.clone(),
             }
         });
@@ -402,8 +409,218 @@ impl Page {
 
     fn name(&self) {
         let p = self.path();
+        if self.is_draft() {
+            self.window.setTitle(&NSString::from_str(&p.file_stem().unwrap_or_default().to_string_lossy()));
+            self.window.setRepresentedURL(None);
+            return;
+        }
         self.window.setTitle(&NSString::from_str(&p.file_name().unwrap_or_default().to_string_lossy()));
         self.window.setRepresentedURL(Some(&NSURL::fileURLWithPath(&NSString::from_str(&p.to_string_lossy()))));
+    }
+
+    /// It has no name of its own yet.
+    pub fn is_draft(&self) -> bool {
+        let dir = crate::app::drafts();
+        self.path().parent().is_some_and(|p| p == dir || std::fs::canonicalize(&dir).is_ok_and(|d| p == d))
+    }
+
+    /// After the file got another name or place.
+    fn renamed(&self) {
+        self.free();
+        self.name();
+        self.start_watch();
+        self.show_lock();
+        self.since.set(None);
+        self.window.setDocumentEdited(self.doc.borrow().dirty(&self.view.text()));
+        if !self.is_draft() {
+            crate::app::note_recent(&self.path());
+        }
+        crate::app::remember();
+    }
+
+    /// True when the file has the name the person chose.
+    pub fn save_as(&self) -> bool {
+        self.view.finish_composing();
+        let old = self.path();
+        let draft = self.is_draft();
+        let panel = NSSavePanel::savePanel(self.view.mtm());
+        let name = if draft { self.first_words() } else { old.file_name().unwrap_or_default().to_string_lossy().into_owned() };
+        panel.setNameFieldStringValue(&NSString::from_str(&name));
+        panel.setCanCreateDirectories(true);
+        panel.setExtensionHidden(false);
+        if !draft && let Some(d) = old.parent() {
+            panel.setDirectoryURL(Some(&NSURL::fileURLWithPath(&NSString::from_str(&d.to_string_lossy()))));
+        }
+        if panel.runModal() != NSModalResponseOK {
+            return false;
+        }
+        let Some(to) = panel.URL().and_then(|u| u.path()) else { return false };
+        self.save_to(Path::new(&to.to_string()))
+    }
+
+    pub fn save_to(&self, to: &Path) -> bool {
+        let mut to = to.to_owned();
+        if to.extension().is_none() {
+            to.set_extension("md");
+        }
+        let old = self.path();
+        let draft = self.is_draft();
+        let real = std::fs::canonicalize(&to).unwrap_or_else(|_| to.clone());
+        if real == old {
+            self.look();
+            return self.save();
+        }
+        if crate::app::pages().iter().any(|p| p.path() == real) {
+            crate::app::alert("That file is open in another window.", "Close it first, or choose another name.");
+            return false;
+        }
+        let r = self.doc.borrow_mut().save_as(&self.view.text(), &to);
+        if let Err(e) = r {
+            crate::app::alert("The file can’t be saved there.", &format!("{}.", reason(&e)));
+            return false;
+        }
+        self.renamed();
+        if draft {
+            // Its text is now in the file with a name.
+            let _ = std::fs::remove_file(&old);
+        }
+        true
+    }
+
+    /// A name for a new file, from its first line.
+    fn first_words(&self) -> String {
+        let t = self.view.text();
+        let line = t.lines().map(|l| l.trim_start_matches(['#', '-', '*', '>', ' ', '[', ']'])).find(|l| !l.trim().is_empty()).unwrap_or("Untitled");
+        let s: String = line.chars().filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '\'' | ',')).take(48).collect();
+        format!("{}.md", if s.trim().is_empty() { "Untitled" } else { s.trim() })
+    }
+
+    pub fn duplicate(&self) {
+        self.view.finish_composing();
+        let r = self.doc.borrow().duplicate(&self.view.text(), None);
+        match r {
+            Ok(p) => crate::app::open(&p),
+            Err(e) => crate::app::alert("The file can’t be duplicated.", &format!("{}.", reason(&e))),
+        }
+    }
+
+    pub fn rename(&self) {
+        let mtm = self.view.mtm();
+        let old = self.path();
+        let a = NSAlert::new(mtm);
+        a.setMessageText(ns_string!("Rename"));
+        a.addButtonWithTitle(ns_string!("Rename"));
+        a.addButtonWithTitle(ns_string!("Cancel"));
+        let f = NSTextField::textFieldWithString(&NSString::from_str(&old.file_name().unwrap_or_default().to_string_lossy()), mtm);
+        f.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(260.0, 24.0)));
+        a.setAccessoryView(Some(&f));
+        a.window().setInitialFirstResponder(Some(&f));
+        if a.runModal() != NSAlertFirstButtonReturn {
+            return;
+        }
+        let mut name = f.stringValue().to_string().trim().replace(['/', ':'], "-");
+        if name.is_empty() || name.starts_with('.') {
+            return;
+        }
+        if Path::new(&name).extension().is_none()
+            && let Some(e) = old.extension()
+        {
+            name = format!("{name}.{}", e.to_string_lossy());
+        }
+        self.move_to(&old.with_file_name(name));
+    }
+
+    pub fn move_file(&self) {
+        let p = NSOpenPanel::openPanel(self.view.mtm());
+        p.setCanChooseFiles(false);
+        p.setCanChooseDirectories(true);
+        p.setCanCreateDirectories(true);
+        p.setPrompt(Some(ns_string!("Move")));
+        if p.runModal() != NSModalResponseOK {
+            return;
+        }
+        if let Some(d) = p.URL().and_then(|u| u.path()) {
+            self.move_to(&Path::new(&d.to_string()).join(self.path().file_name().unwrap_or_default()));
+        }
+    }
+
+    pub fn move_to(&self, to: &Path) {
+        if to == self.path() {
+            return;
+        }
+        self.look();
+        self.save();
+        // The watcher would take the move for someone else's.
+        self.watch.borrow_mut().take();
+        let r = self.doc.borrow_mut().move_to(to);
+        match r {
+            Ok(()) => self.renamed(),
+            Err(e) => {
+                self.start_watch();
+                let why = if e.kind() == std::io::ErrorKind::AlreadyExists { "A file with that name is already there".into() } else { reason(&e) };
+                crate::app::alert("The file can’t be moved there.", &format!("{why}."));
+            }
+        }
+    }
+
+    /// The text on paper: always light, without the window's margins.
+    fn paper(&self, info: &NSPrintInfo) -> (Retained<TextView>, Retained<TextDelegate>) {
+        let mtm = self.view.mtm();
+        let none: Weak<Page> = Weak::new();
+        let size = info.imageablePageBounds().size;
+        let p = info.paperSize();
+        let width = (p.width - info.leftMargin() - info.rightMargin()).min(size.width).max(100.0);
+        let (v, d) = TextView::new(mtm, 11.0, none);
+        v.core().paper.set(true);
+        v.setDrawsBackground(false);
+        // SAFETY: the name is a constant exported by AppKit.
+        v.setAppearance(NSAppearance::appearanceNamed(unsafe { NSAppearanceNameAqua }).as_deref());
+        v.setTextContainerInset(NSSize::ZERO);
+        v.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(width, 100.0)));
+        v.load(&self.view.text());
+        v.fit();
+        (v, d)
+    }
+
+    fn print_info() -> Retained<NSPrintInfo> {
+        let shared = NSPrintInfo::sharedPrintInfo();
+        // SAFETY: copying a print info gives a print info.
+        let info: Retained<NSPrintInfo> = unsafe { msg_send![&*shared, copy] };
+        info.setHorizontalPagination(NSPrintingPaginationMode::Fit);
+        info.setVerticalPagination(NSPrintingPaginationMode::Automatic);
+        info.setHorizontallyCentered(false);
+        info.setVerticallyCentered(false);
+        for (set, v) in [(sel!(setLeftMargin:), 64.0), (sel!(setRightMargin:), 64.0), (sel!(setTopMargin:), 60.0), (sel!(setBottomMargin:), 60.0f64)] {
+            // SAFETY: each takes one CGFloat.
+            let _: () = unsafe { objc2::runtime::MessageReceiver::send_message(&*info, set, (v,)) };
+        }
+        info
+    }
+
+    pub fn print(&self) {
+        self.view.finish_composing();
+        let info = Self::print_info();
+        let (v, _d) = self.paper(&info);
+        let op = NSPrintOperation::printOperationWithView_printInfo(&v, &info);
+        op.setJobTitle(Some(&self.window.title()));
+        op.runOperation();
+    }
+
+    /// The same pages, in a file.
+    pub fn pdf(&self, to: &Path) -> bool {
+        self.view.finish_composing();
+        let info = Self::print_info();
+        let (v, _d) = self.paper(&info);
+        let url = NSURL::fileURLWithPath(&NSString::from_str(&to.to_string_lossy()));
+        // SAFETY: the keys and values are what NSPrintInfo documents.
+        unsafe {
+            info.setJobDisposition(NSPrintSaveJob);
+            info.dictionary().setObject_forKey(&url, ProtocolObject::from_ref(NSPrintJobSavingURL));
+        }
+        let op = NSPrintOperation::printOperationWithView_printInfo(&v, &info);
+        op.setShowsPrintPanel(false);
+        op.setShowsProgressPanel(false);
+        op.runOperation()
     }
 
     fn start_watch(&self) {
@@ -653,6 +870,9 @@ impl Page {
     /// The window is going away, asked or not.
     fn last_save(&self) {
         self.view.finish_composing();
+        if self.dropped.get() || (self.is_draft() && self.view.text().trim().is_empty()) {
+            return;
+        }
         if !self.save() || self.stuck.get() == Some(Stuck::Missing) {
             let _ = self.keep_copy();
         }
@@ -698,8 +918,18 @@ impl Page {
     }
 
     /// Saves before closing. Asks only when that is not possible.
-    pub fn may_close(&self) -> bool {
+    pub fn may_close(&self, quitting: bool) -> bool {
         self.view.finish_composing();
+        if self.is_draft() && self.stuck.get().is_none() {
+            if self.view.text().trim().is_empty() {
+                let _ = std::fs::remove_file(self.path());
+                return true;
+            }
+            // At quit it stays as it is and comes back at the next start.
+            if !quitting {
+                return self.close_draft();
+            }
+        }
         for _ in 0..100 {
             if !self.doc.borrow().settling() {
                 break;
@@ -725,6 +955,33 @@ impl Page {
                 false
             }
         }
+    }
+
+    fn close_draft(&self) -> bool {
+        self.save();
+        let a = NSAlert::new(self.view.mtm());
+        a.setMessageText(ns_string!("Keep this new file?"));
+        a.setInformativeText(ns_string!("If you don’t, its text goes to File > Kept Versions."));
+        a.addButtonWithTitle(ns_string!("Save…"));
+        a.addButtonWithTitle(ns_string!("Cancel"));
+        a.addButtonWithTitle(ns_string!("Don’t Keep"));
+        match a.runModal() {
+            r if r == NSAlertFirstButtonReturn => self.save_as(),
+            r if r == NSAlertThirdButtonReturn => self.drop_draft(),
+            _ => false,
+        }
+    }
+
+    pub fn drop_draft(&self) -> bool {
+        // The copy comes first; without it nothing is removed.
+        if self.doc.borrow().keep_text(&self.view.text()).is_err() {
+            self.note("No copy could be made, so the file stays.");
+            return false;
+        }
+        self.watch.borrow_mut().take();
+        self.dropped.set(true);
+        let _ = std::fs::remove_file(self.path());
+        true
     }
 
     // The foot of the page.
