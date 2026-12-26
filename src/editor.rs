@@ -2531,6 +2531,11 @@ impl TextView {
                     at = stop;
                     continue;
                 }
+                if let Kind::Heading(n) = l.kind
+                    && at == p.starts[i] + l.prefix
+                {
+                    out.extend(format!("heading {n}, ").encode_utf16());
+                }
                 let cells = l.cells.iter().filter_map(|c| c.task.map(|t| (c.inner.start + 1, t)));
                 let own = if let Some(Marker::Task { at, done }) = l.marker { Some((at, done)) } else { None };
                 for (a, done) in own.into_iter().chain(cells) {
@@ -2626,6 +2631,10 @@ impl TextView {
         core.active.set(self.wanted_active(self.sel()));
         let (st, p) = (self.storage(), core.parsed());
         st.beginEditing();
+        // On clean text every style goes at the end of the list of styles. Put
+        // between the old ones, a long file would take minutes.
+        // SAFETY: no attributes, over the whole text.
+        unsafe { st.setAttributes_range(None, NSRange::new(0, st.length())) };
         for i in 0..p.lines.len() {
             core.style_line(&st, &p, i, core.is_active(i));
         }

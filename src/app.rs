@@ -408,6 +408,27 @@ pub fn restore() {
     }
 }
 
+/// A new file that was never given a name comes back even when the app starts
+/// with some other file, or did not end well.
+pub fn open_drafts() {
+    let front = front();
+    let mut left: Vec<PathBuf> = std::fs::read_dir(drafts()).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "md")).collect();
+    left.sort();
+    for p in left {
+        let empty = std::fs::metadata(&p).is_ok_and(|m| m.is_file() && m.len() == 0);
+        if pages().iter().any(|q| q.path() == p) {
+            continue;
+        } else if empty {
+            let _ = std::fs::remove_file(&p);
+        } else {
+            open_at(&p, Place::Window);
+        }
+    }
+    if let Some(p) = front {
+        p.window.makeKeyAndOrderFront(None);
+    }
+}
+
 fn choose() {
     let p = NSOpenPanel::openPanel(mtm());
     p.setAllowsMultipleSelection(true);
@@ -441,6 +462,7 @@ define_class!(
             if pages().is_empty() {
                 restore();
             }
+            open_drafts();
             if pages().is_empty() {
                 choose();
             }

@@ -345,6 +345,7 @@ fn step(cmd: &str, rest: &str) -> f64 {
                 store.setObject_forKey(was.1.as_deref(), &NSString::from_str("Tabs"));
             }
             app::restore();
+            app::open_drafts();
         }
         "opentab" => app::open_at(Path::new(rest), app::Place::Tab),
         "saveto" => println!("saved {}", p.save_to(Path::new(rest))),
