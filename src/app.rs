@@ -183,6 +183,30 @@ pub fn new_file(place: Place) {
     }
 }
 
+/// A picture was read, or could not be.
+pub fn picture_ready(place: &crate::pictures::Place, sized: bool) {
+    for p in pages() {
+        p.view.picture_ready(place, sized);
+    }
+}
+
+/// Files whose pictures may come from the web.
+pub fn web_allowed(path: &Path) -> bool {
+    let s = NSString::from_str(&path.to_string_lossy());
+    settings().stringArrayForKey(ns_string!("WebPictures")).is_some_and(|a| a.containsObject(&s))
+}
+
+pub fn allow_web(path: &Path, yes: bool) {
+    let s = path.to_string_lossy();
+    let mut all: Vec<_> = settings().stringArrayForKey(ns_string!("WebPictures")).map(|a| a.to_vec()).unwrap_or_default();
+    all.retain(|p| p.to_string() != s);
+    if yes {
+        all.push(NSString::from_str(&s));
+    }
+    // SAFETY: an array of strings is a property list.
+    unsafe { settings().setObject_forKey(Some(&NSArray::from_retained_slice(&all)), ns_string!("WebPictures")) };
+}
+
 pub fn settings_changed() {
     for p in pages() {
         p.view.restyle();
@@ -414,6 +438,13 @@ define_class!(
             }
         }
 
+        #[unsafe(method(webPictures:))]
+        fn web_pictures(&self, _s: Option<&AnyObject>) {
+            if let Some(p) = front() {
+                p.set_web(!p.view.core().web.get());
+            }
+        }
+
         #[unsafe(method(showSettings:))]
         fn show_settings(&self, _s: Option<&AnyObject>) {
             crate::settings::show(self.mtm());
@@ -528,6 +559,11 @@ define_class!(
                 Some(a) if a == sel!(showMarks:) => {
                     let p = front();
                     on(p.as_ref().is_some_and(|p| p.view.core().source.get()));
+                    p.is_some()
+                }
+                Some(a) if a == sel!(webPictures:) => {
+                    let p = front();
+                    on(p.as_ref().is_some_and(|p| p.view.core().web.get()));
                     p.is_some()
                 }
                 Some(a) if a == sel!(reopenClosed:) => CLOSED.with_borrow(|c| !c.is_empty()),
@@ -662,6 +698,7 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
     add(&m, "Outline", sel!(outline:), "O");
     add(&m, "Word Count", sel!(countWords:), "C");
     add(&m, "Show Markdown", sel!(showMarks:), "/");
+    add(&m, "Pictures from the Web", sel!(webPictures:), "");
     line(&m);
     add(&m, "Larger Text", sel!(bigger:), "+");
     let same = add(&m, "Larger Text", sel!(bigger:), "=");

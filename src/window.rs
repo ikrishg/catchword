@@ -1,9 +1,10 @@
 //! One window, one file: saving, outside changes and the strip at the foot.
 
 use crate::editor::{Host, TextDelegate, TextView, is_markdown};
+use crate::pictures::{is_picture, percent_encode, relative};
 use crate::theme::{TEXT, colors, font};
 use catchword::doc::{Change, Doc, Locked, Saved};
-use catchword::markdown::words;
+use catchword::markdown::{front_matter, words};
 use catchword::watch::{Seen, Watch, watch};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
@@ -46,6 +47,8 @@ pub struct Page {
     look_timer: RefCell<Option<Retained<NSTimer>>>,
     next: Cell<Option<usize>>,
     kept: Cell<Option<u64>>,
+    /// The picture whose menu is open: its file, line and number there.
+    chosen: RefCell<Option<(Option<PathBuf>, usize, usize)>>,
     /// A new file the person did not want.
     dropped: Cell<bool>,
     /// Never used again for another window.
@@ -93,6 +96,9 @@ define_class!(
         fn became_key(&self, _n: &NSNotification) {
             if let Some(p) = self.page() {
                 p.look();
+                if crate::pictures::look_again() {
+                    crate::app::settings_changed();
+                }
             }
         }
 
@@ -139,6 +145,27 @@ define_class!(
                 && let Some(h) = p.next.get()
             {
                 p.go_to(h);
+            }
+        }
+
+        #[unsafe(method(revealPicture:))]
+        fn reveal_picture(&self, _s: Option<&AnyObject>) {
+            if let Some(p) = self.page() {
+                p.picked(0);
+            }
+        }
+
+        #[unsafe(method(copyPicture:))]
+        fn copy_picture(&self, _s: Option<&AnyObject>) {
+            if let Some(p) = self.page() {
+                p.picked(1);
+            }
+        }
+
+        #[unsafe(method(sizePicture:))]
+        fn size_picture(&self, s: &NSMenuItem) {
+            if let Some(p) = self.page() {
+                p.picked(s.tag());
             }
         }
 
@@ -242,12 +269,69 @@ impl Host for Page {
         self.go_to(h);
     }
 
-    fn drop_files(&self, urls: Vec<Retained<NSURL>>) {
-        for u in urls {
-            if let Some(p) = u.path() {
-                crate::app::open(Path::new(&p.to_string()));
-            }
+    fn drop_files(&self, urls: Vec<Retained<NSURL>>, at: usize) {
+        let all: Vec<PathBuf> = urls.iter().filter_map(|u| u.path()).map(|p| PathBuf::from(p.to_string())).collect();
+        let (pictures, others): (Vec<_>, Vec<_>) = all.into_iter().partition(|p| is_picture(p));
+        if !pictures.is_empty() {
+            self.add_pictures(&pictures, at);
         }
+        for p in others {
+            crate::app::open(&p);
+        }
+    }
+
+    fn paste_picture(&self, png: Vec<u8>) {
+        if !self.named_first() {
+            return;
+        }
+        let day = NSDateFormatter::new();
+        day.setDateFormat(Some(ns_string!("yyyy-MM-dd 'at' HH.mm.ss")));
+        let name = format!("Picture {}.png", day.stringFromDate(&NSDate::now()));
+        let made = self.picture_folder(true).and_then(|d| put(&d, &name, &png));
+        match made {
+            Ok(p) => self.insert_pictures(&[p], self.view.selected().location),
+            Err(e) => self.note(&format!("The picture can’t be saved. {}.", reason(&e))),
+        }
+    }
+
+    fn allow_web(&self) {
+        let a = NSAlert::new(self.view.mtm());
+        a.setMessageText(ns_string!("Show pictures from the web in this file?"));
+        a.setInformativeText(ns_string!("The sites they are on can see that someone opened it."));
+        a.addButtonWithTitle(ns_string!("Show Pictures"));
+        a.addButtonWithTitle(ns_string!("Cancel"));
+        if a.runModal() == NSAlertFirstButtonReturn {
+            self.set_web(true);
+        }
+    }
+
+    fn picture_menu(&self, file: Option<PathBuf>, line: usize, object: usize) -> Retained<NSMenu> {
+        let mtm = self.view.mtm();
+        self.chosen.replace(Some((file.clone(), line, object)));
+        let m = NSMenu::new(mtm);
+        let add = |m: &NSMenu, title: &str, action, tag: isize| {
+            // SAFETY: the delegate implements these actions and lives as long as the window.
+            unsafe {
+                let i = m.addItemWithTitle_action_keyEquivalent(&NSString::from_str(title), Some(action), ns_string!(""));
+                i.setTarget(self.delegate.borrow().as_deref().map(|d| d as &AnyObject));
+                i.setTag(tag);
+            }
+        };
+        if file.is_some() {
+            add(&m, "Show in Finder", sel!(revealPicture:), 0);
+            add(&m, "Copy Picture", sel!(copyPicture:), 0);
+        }
+        if self.view.isEditable() {
+            let sizes = NSMenu::new(mtm);
+            for z in [25, 33, 50, 67, 80, 100, 150, 200] {
+                add(&sizes, &format!("{z}%"), sel!(sizePicture:), z);
+            }
+            let i = NSMenuItem::new(mtm);
+            i.setTitle(ns_string!("Size"));
+            i.setSubmenu(Some(&sizes));
+            m.addItem(&i);
+        }
+        m
     }
 }
 
@@ -265,7 +349,133 @@ pub fn later(seconds: f64, f: impl Fn() + 'static) -> Retained<NSTimer> {
     }
 }
 
+/// Writes a new file with a name like this one that is still free.
+fn put(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(dir)?;
+    let n = Path::new(name);
+    let (stem, ext) = (n.file_stem().unwrap_or_default().to_string_lossy(), n.extension().unwrap_or_default().to_string_lossy());
+    for i in 1..1000 {
+        let p = dir.join(if i == 1 { name.to_owned() } else { format!("{stem} {i}.{ext}") });
+        if std::fs::read(&p).is_ok_and(|b| b == bytes) {
+            return Ok(p);
+        }
+        match catchword::doc::write_new(&p, bytes, false) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            r => return r.map(|()| p),
+        }
+    }
+    Err(std::io::ErrorKind::AlreadyExists.into())
+}
+
 impl Page {
+    /// Pictures are named from the file's folder, so the file needs one.
+    fn named_first(&self) -> bool {
+        if !self.is_draft() {
+            return true;
+        }
+        let a = NSAlert::new(self.view.mtm());
+        a.setMessageText(ns_string!("Save the file first"));
+        a.setInformativeText(ns_string!("Its pictures are kept near it."));
+        a.addButtonWithTitle(ns_string!("Save…"));
+        a.addButtonWithTitle(ns_string!("Cancel"));
+        a.runModal() == NSAlertFirstButtonReturn && self.save_as()
+    }
+
+    /// Where pictures added to this file go; an error means they stay.
+    fn picture_folder(&self, must: bool) -> std::io::Result<PathBuf> {
+        let path = self.path();
+        let dir = path.parent().unwrap_or(Path::new("/")).to_owned();
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        if let Some(to) = front_matter(&self.view.text(), "typora-copy-images-to") {
+            return Ok(dir.join(to.replace("${filename}", &stem)));
+        }
+        match crate::settings::picture_folder() {
+            1 => Ok(dir.join(format!("{stem}.assets"))),
+            2 => Ok(dir),
+            3 if !must => Err(std::io::ErrorKind::Unsupported.into()),
+            _ => Ok(dir.join("assets")),
+        }
+    }
+
+    pub fn add_pictures(&self, files: &[PathBuf], at: usize) {
+        if !self.view.isEditable() || !self.named_first() {
+            return;
+        }
+        let dir = self.path().parent().map(Path::to_owned).unwrap_or_default();
+        let mut out = Vec::new();
+        for f in files {
+            let real = std::fs::canonicalize(f).unwrap_or_else(|_| f.clone());
+            // One that is already near the file is only linked to.
+            let near = real.starts_with(&dir);
+            match self.picture_folder(false) {
+                Ok(d) if !near => {
+                    let name = f.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    match std::fs::read(&real).and_then(|b| put(&d, &name, &b)) {
+                        Ok(p) => out.push(p),
+                        Err(e) => self.note(&format!("“{name}” can’t be copied. {}.", reason(&e))),
+                    }
+                }
+                _ => out.push(real),
+            }
+        }
+        self.insert_pictures(&out, at);
+    }
+
+    fn insert_pictures(&self, files: &[PathBuf], at: usize) {
+        if files.is_empty() {
+            return;
+        }
+        let dir = self.path().parent().map(Path::to_owned).unwrap_or_default();
+        let mut s = files
+            .iter()
+            .map(|p| {
+                let alt = p.file_stem().unwrap_or_default().to_string_lossy().replace(['[', ']'], "");
+                format!("![{alt}]({})", percent_encode(&relative(&dir, p)))
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        let sel = self.view.selected();
+        let r = if sel.location == at { sel } else { NSRange::new(at, 0) };
+        if self.view.in_code(at) {
+            s = files.iter().map(|p| relative(&dir, p)).collect::<Vec<_>>().join(" ");
+        }
+        self.view.edit(r, &s, Some("Add Picture"));
+    }
+
+    pub fn set_web(&self, yes: bool) {
+        crate::app::allow_web(&self.path(), yes);
+        self.view.core().web.set(yes);
+        self.view.restyle();
+    }
+
+    /// Tells the view where the file is.
+    fn settle_folder(&self) {
+        let p = self.path();
+        let c = self.view.core();
+        c.folder.replace(p.parent().map(Path::to_owned).unwrap_or_default());
+        c.web.set(crate::app::web_allowed(&p));
+    }
+
+    fn picked(&self, a: isize) {
+        let Some((file, line, n)) = self.chosen.take() else { return };
+        match (a, file) {
+            (0, Some(f)) => {
+                let u = NSURL::fileURLWithPath(&NSString::from_str(&f.to_string_lossy()));
+                NSWorkspace::sharedWorkspace().activateFileViewerSelectingURLs(&NSArray::from_retained_slice(&[u]));
+            }
+            (1, Some(f)) => {
+                let b = NSPasteboard::generalPasteboard();
+                b.clearContents();
+                let place = crate::pictures::Place::File(f.clone());
+                if let Some(i) = crate::pictures::image(&place, true) {
+                    b.writeObjects(&NSArray::from_retained_slice(&[ProtocolObject::from_retained(i)]));
+                }
+            }
+            (z, _) if z > 1 => self.view.size_picture(line, n, z as u32),
+            _ => {}
+        }
+    }
+
     pub fn new(mtm: MainThreadMarker, path: &Path, kept: &Path, size: f64) -> std::io::Result<Rc<Page>> {
         let (doc, text) = Doc::open(path, kept)?;
         let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(860.0, 820.0));
@@ -341,6 +551,7 @@ impl Page {
                 next: Cell::new(None),
                 kept: Cell::new(None),
                 dropped: Cell::new(false),
+                chosen: RefCell::default(),
                 me: me.clone(),
             }
         });
@@ -394,6 +605,7 @@ impl Page {
         page.window.addTitlebarAccessoryViewController(&side);
 
         page.name();
+        page.settle_folder();
         page.view.load(&text);
         page.outline.setHidden(page.view.core().parsed.borrow().headings.is_empty());
         page.show_lock();
@@ -428,6 +640,8 @@ impl Page {
     fn renamed(&self) {
         self.free();
         self.name();
+        self.settle_folder();
+        self.view.restyle();
         self.start_watch();
         self.show_lock();
         self.since.set(None);
@@ -572,6 +786,8 @@ impl Page {
         let width = (p.width - info.leftMargin() - info.rightMargin()).min(size.width).max(100.0);
         let (v, d) = TextView::new(mtm, 11.0, none);
         v.core().paper.set(true);
+        v.core().folder.replace(self.view.core().folder.borrow().clone());
+        v.core().web.set(self.view.core().web.get());
         v.setDrawsBackground(false);
         // SAFETY: the name is a constant exported by AppKit.
         v.setAppearance(NSAppearance::appearanceNamed(unsafe { NSAppearanceNameAqua }).as_deref());

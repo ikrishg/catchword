@@ -2,6 +2,7 @@
 //! marks are hidden by giving them no glyph, never by taking them out, and
 //! table cells are the row's own characters set side by side.
 
+use crate::pictures::{self, Place, State};
 use crate::theme::{self, Face, MONO, TEXT, colors, font};
 use catchword::markdown::*;
 use objc2::rc::Retained;
@@ -21,7 +22,10 @@ pub trait Host {
     fn changed(&self);
     fn follow(&self, link: &str);
     fn go_heading(&self, h: usize);
-    fn drop_files(&self, urls: Vec<Retained<NSURL>>);
+    fn drop_files(&self, urls: Vec<Retained<NSURL>>, at: usize);
+    fn paste_picture(&self, png: Vec<u8>);
+    fn allow_web(&self);
+    fn picture_menu(&self, file: Option<std::path::PathBuf>, line: usize, object: usize) -> Retained<NSMenu>;
 }
 
 /// Values of the attribute that says how a hidden character is laid out.
@@ -29,6 +33,8 @@ const NOTHING: isize = 1;
 const SLIVER: isize = 2;
 /// A closing pipe: too wide to fit, so the next cell starts a line of its own.
 const PIPE: isize = 3;
+/// The first character of something drawn: as wide as the drawing.
+const OBJECT: isize = 4;
 
 /// Height of a line in the table of contents, in text sizes.
 const TOC_ROW: f64 = 1.5;
@@ -75,6 +81,8 @@ pub struct Core {
     pub source: Cell<bool>,
     /// Laid out for print, without the window's margins.
     pub paper: Cell<bool>,
+    /// Width of the column when last asked.
+    measure: Cell<f64>,
     /// The cursor counts once the person has clicked or typed.
     engaged: Cell<bool>,
     tracking: Cell<bool>,
@@ -86,6 +94,23 @@ pub struct Core {
     styles: RefCell<HashMap<u32, Retained<NSParagraphStyle>>>,
     widths: RefCell<HashMap<(bool, bool, u16), f64>>,
     host: RefCell<Option<Weak<dyn Host>>>,
+    /// The folder pictures are looked for in, and whether the web may be asked.
+    pub folder: RefCell<std::path::PathBuf>,
+    pub web: Cell<bool>,
+}
+
+/// Something drawn in the text, at its size on the page.
+struct Drawn {
+    size: NSSize,
+    /// How far it reaches under the line the letters stand on.
+    drop: f64,
+    what: Show,
+}
+
+enum Show {
+    Picture(Place),
+    /// Words in place of a picture that is not there (yet).
+    Words(String),
 }
 
 struct Look {
@@ -107,6 +132,12 @@ impl Core {
 
     /// Left edge and width of the text column.
     pub fn column(&self, width: f64) -> (f64, f64) {
+        let c = self.margins(width);
+        self.measure.set(c.1);
+        c
+    }
+
+    fn margins(&self, width: f64) -> (f64, f64) {
         if self.paper.get() {
             return (0.0, width);
         }
@@ -120,6 +151,73 @@ impl Core {
         let s = self.size.get();
         let code = if matches!(l.kind, Kind::Code { .. } | Kind::Fence { .. }) { 0.9 } else { 0.0 };
         s * (f64::from(l.depth.min(12)) * 1.65 + f64::from(l.quote.min(12)) * 1.2 + code)
+    }
+
+    /// Width a line's drawings may take.
+    fn room(&self, line: usize, l: &Line, rel: usize) -> f64 {
+        if let Some((t, g)) = self.geo(line) {
+            let c = l.cells.partition_point(|c| c.outer.end < rel);
+            return t[g].w.get(c).copied().unwrap_or(40.0) - 4.0;
+        }
+        self.measure.get() - self.indent(l)
+    }
+
+    fn drawn(&self, o: &Object, room: f64) -> Drawn {
+        let s = self.size.get();
+        let What::Picture(p) = &o.what;
+        let root = front_matter(&self.text.borrow(), "typora-root-url");
+        let at = pictures::place(&p.src, &self.folder.borrow(), root.as_deref());
+        let words = |t: String| {
+            let w = theme::text_width(&NSString::from_str(&t), &font(s * 0.82, TEXT)) + s * 1.4;
+            Drawn { size: NSSize::new(w.min(room).ceil(), (s * 1.45).round()), drop: (s * 0.42).round(), what: Show::Words(t) }
+        };
+        let named = |els: &str| if p.alt.trim().is_empty() { els.to_owned() } else { p.alt.trim().to_owned() };
+        let Some(at) = at else { return words(named("Picture")) };
+        if let Place::Web(a) = &at {
+            if !self.web.get() {
+                return words(format!("{} ↓", named(pictures::site(a))));
+            }
+            pictures::fetch(&at);
+        }
+        let (state, own) = pictures::size(&at);
+        if state != State::Ready {
+            let file = p.src.rsplit('/').next().unwrap_or(&p.src);
+            return words(match (&at, state) {
+                (Place::Web(a), _) => named(pictures::site(a)),
+                (_, State::Missing) => format!("{} (not found)", pictures::percent_decode(file)),
+                _ => named("Picture"),
+            });
+        }
+        let want = |m: Option<Measure>| m.map(|m| match m {
+            Measure::Points(n) => f64::from(n),
+            Measure::Percent(n) => room * f64::from(n) / 100.0,
+        });
+        let z = f64::from(p.zoom.unwrap_or(100)) / 100.0;
+        let ratio = own.height / own.width;
+        // A height in per cent means nothing on a page without an end.
+        let tall = want(p.height.filter(|h| matches!(h, Measure::Points(_))));
+        let (w, h) = match (want(p.width), tall) {
+            (Some(w), Some(h)) => (w, h),
+            (Some(w), None) => (w, w * ratio),
+            (None, Some(h)) => (h / ratio, h),
+            (None, None) => (own.width * z, own.height * z),
+        };
+        let fit = (room / w).min(1.0);
+        Drawn { size: NSSize::new((w * fit).max(1.0), (h * fit).max(1.0)), drop: 0.0, what: Show::Picture(at) }
+    }
+
+    /// A line that is one drawing and nothing else. It stays when the cursor
+    /// comes, with its source under it.
+    fn alone(&self, l: &Line) -> bool {
+        l.cells.is_empty() && l.objects.len() == 1 && l.objects[0].range == (l.prefix..l.len) && l.marker.is_none()
+    }
+
+    /// Room for the drawing above the source of the active line.
+    fn above(&self, i: usize, l: &Line) -> f64 {
+        if self.source.get() || self.active.get() != Some(i) || !self.alone(l) {
+            return 0.0;
+        }
+        (self.drawn(&l.objects[0], self.room(i, l, 0)).size.height + self.size.get() * 0.5).round()
     }
 
     fn look(&self, l: &Line, active: bool) -> Look {
@@ -269,6 +367,12 @@ impl Core {
             return;
         }
         hide(0..l.prefix, NOTHING);
+        if !active {
+            for o in &l.objects {
+                hide(o.range.start..o.range.start + 1, OBJECT);
+                hide(o.range.start + 1..o.range.end, NOTHING);
+            }
+        }
         match l.kind {
             // One thin character stays, so the line has a place to draw in
             // even when nothing follows it.
@@ -299,7 +403,7 @@ impl Core {
     }
 
     /// Advance of a run of characters, from a cache of single characters.
-    fn measure(&self, units: &[u16], bold: bool, mono: bool, size: f64) -> f64 {
+    fn advance(&self, units: &[u16], bold: bool, mono: bool, size: f64) -> f64 {
         if units.iter().all(|u| *u < 0x250) {
             let mut m = self.widths.borrow_mut();
             return units
@@ -352,7 +456,16 @@ impl Core {
                         }
                         let (mut total, mut word) = (0.0, 0.0);
                         let mut at = cell.inner.start;
+                        let active = self.active.get() == Some(i);
                         while at < cell.inner.end {
+                            if let Some(o) = l.objects.iter().find(|o| !active && o.range.contains(&at)) {
+                                let w = self.drawn(o, column).size.width;
+                                total += w;
+                                word += w.min(s * 5.0);
+                                at = o.range.end;
+                                continue;
+                            }
+                            let stop = l.objects.iter().map(|o| o.range.start).find(|a| !active && *a > at).unwrap_or(usize::MAX);
                             while run < l.runs.len() && l.runs[run].range.end <= at {
                                 run += 1;
                             }
@@ -361,7 +474,7 @@ impl Core {
                                 Some(r) => (0, r.range.start),
                                 None => (0, cell.inner.end),
                             };
-                            let end = end.min(cell.inner.end);
+                            let end = end.min(cell.inner.end).min(stop);
                             if flags & MARK != 0 {
                                 if flags & CODE != 0 {
                                     total += s * 0.2;
@@ -373,7 +486,7 @@ impl Core {
                             let mono = flags & (CODE | HTML) != 0;
                             let scale = if mono { scale * 0.86 } else { scale };
                             for part in line[at..end].split_inclusive(|u| matches!(*u, 32 | 45 | 47)) {
-                                let w = self.measure(part, head || flags & BOLD != 0, mono, s * 0.92) * scale;
+                                let w = self.advance(part, head || flags & BOLD != 0, mono, s * 0.92) * scale;
                                 total += w;
                                 word += w;
                                 if matches!(part.last(), Some(32 | 45 | 47)) {
@@ -460,6 +573,9 @@ impl Core {
             let above = &parsed.lines[i - 1];
             y += self.look(l, false).before + self.look(above, false).after;
         }
+        if rel <= l.prefix {
+            y += self.above(i, l);
+        }
         let mut x = left + self.indent(l);
         let mut w = measure - self.indent(l);
         if let Kind::Heading(_) = l.kind
@@ -484,7 +600,7 @@ impl Core {
             return at;
         }
         for r in &l.runs {
-            if r.range.start == at && r.flags & MARK != 0 && r.flags & CODE == 0 {
+            if r.range.start == at && r.flags & MARK != 0 && r.flags & CODE == 0 && !l.objects.iter().any(|o| o.range.start == at) {
                 at = r.range.end;
             }
         }
@@ -522,7 +638,7 @@ impl Core {
         // Hidden characters at the start all stand for the first one that shows.
         let mut shows = c.inner.start;
         for m in l.runs.iter().filter(|m| m.flags & MARK != 0 && m.flags & CODE == 0) {
-            if m.range.start == shows && self.active.get() != Some(line) {
+            if m.range.start == shows && self.active.get() != Some(line) && !l.objects.iter().any(|o| o.range.start == shows) {
                 shows = m.range.end;
             }
         }
@@ -554,7 +670,7 @@ impl Core {
 
     /// Moves a finished line of a centred or right-aligned cell, and centres
     /// the letters in the height of the line.
-    fn settle(&self, rect: &mut NSRect, used: &mut NSRect, base: &mut f64, ci: usize) {
+    fn settle(&self, rect: &mut NSRect, used: &mut NSRect, base: &mut f64, ci: usize, end: usize) {
         let parsed = self.parsed();
         let i = parsed.line_at(ci);
         let Some(l) = parsed.lines.get(i) else { return };
@@ -563,6 +679,33 @@ impl Core {
         let extra = k.height - (f.ascender() - f.descender());
         if extra > 0.0 && rect.size.height >= k.height {
             *base -= (extra / 2.0).round();
+        }
+        if !l.objects.is_empty() && self.active.get() != Some(i) && !self.source.get() {
+            let at = parsed.starts[i];
+            let (mut tall, mut low) = (0.0f64, 0.0f64);
+            for o in l.objects.iter().filter(|o| (ci..end).contains(&(at + o.range.start))) {
+                let d = self.drawn(o, self.room(i, l, o.range.start));
+                let drop = if self.alone(l) { 0.0 } else { d.drop };
+                (tall, low) = (tall.max(d.size.height - drop), low.max(drop));
+            }
+            // Alone it has the line to itself; among words it stands on them.
+            let need = if self.alone(l) { tall + (k.size * 0.3).round() } else { tall + (k.size * 0.2).round() };
+            let up = (need - *base).max(0.0).ceil();
+            let more = up + (low + 2.0 - (rect.size.height - *base)).max(0.0).ceil();
+            if tall > 0.0 && more > 0.0 {
+                *base += up;
+                rect.size.height += more;
+                used.size.height += more;
+                let mut r = self.row.borrow_mut();
+                if r.line == i && !l.cells.is_empty() {
+                    r.h = rect.size.height;
+                    let low = r.y + r.h;
+                    r.bottom = r.bottom.max(low);
+                    if let Some(a) = &mut r.after {
+                        a.1 = a.1.max(low + self.pad());
+                    }
+                }
+            }
         }
         if let Kind::Row(RowKind::Header | RowKind::Body) = l.kind
             && let Some((t, g)) = self.geo(i)
@@ -740,6 +883,69 @@ impl Layout {
         out
     }
 
+    /// Where a line's drawings are.
+    fn places(&self, p: &Parsed, i: usize) -> Vec<(usize, NSRect)> {
+        let core = self.ivars();
+        let (l, at) = (&p.lines[i], p.starts[i]);
+        if core.source.get() || l.objects.is_empty() {
+            return Vec::new();
+        }
+        if core.active.get() == Some(i) {
+            let up = core.above(i, l);
+            if up == 0.0 {
+                return Vec::new();
+            }
+            let f = self.frag(at + l.prefix);
+            let d = core.drawn(&l.objects[0], core.room(i, l, 0));
+            return vec![(0, NSRect::new(NSPoint::new(f.origin.x, f.origin.y - up), d.size))];
+        }
+        let place = |(n, o): (usize, &Object)| {
+            let g = self.glyph(at + o.range.start)?;
+            // SAFETY: a null range pointer is allowed.
+            let f = unsafe { self.lineFragmentRectForGlyphAtIndex_effectiveRange(g, std::ptr::null_mut()) };
+            let q = self.locationForGlyphAtIndex(g);
+            let d = core.drawn(o, core.room(i, l, o.range.start));
+            let y = if core.alone(l) { f.origin.y } else { f.origin.y + q.y - d.size.height + d.drop };
+            Some((n, NSRect::new(NSPoint::new(f.origin.x + q.x, y), d.size)))
+        };
+        l.objects.iter().enumerate().filter_map(place).collect()
+    }
+
+    fn draw_object(&self, d: &Drawn, r: NSRect) {
+        let core = self.ivars();
+        let (s, c) = (core.size.get(), colors());
+        match &d.what {
+            Show::Picture(at) => {
+                if let Some(i) = pictures::image(at, core.paper.get()) {
+                    // SAFETY: no hints are passed.
+                    unsafe { i.drawInRect_fromRect_operation_fraction_respectFlipped_hints(r, NSRect::ZERO, NSCompositingOperation::SourceOver, 1.0, true, None) };
+                } else {
+                    c.wash.setFill();
+                    fill(r);
+                }
+            }
+            Show::Words(t) => {
+                let h = r.size.height;
+                let r = NSRect::new(r.origin, NSSize::new(r.size.width - s * 0.2, h));
+                c.wash.setFill();
+                round(r, 4.0, true, true);
+                let f = font(s * 0.82, TEXT);
+                let style = NSMutableParagraphStyle::new();
+                style.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+                // SAFETY: each key is given the class AppKit documents for it.
+                unsafe {
+                    let a = NSDictionary::<NSAttributedStringKey, AnyObject>::from_slices(
+                        &[NSFontAttributeName, NSForegroundColorAttributeName, NSParagraphStyleAttributeName],
+                        &[&***f, &***c.soft, &***style],
+                    );
+                    let line = f.ascender() - f.descender();
+                    let y = r.origin.y + ((h - line) / 2.0).round();
+                    NSString::from_str(t).drawInRect_withAttributes(NSRect::new(NSPoint::new(r.origin.x + s * 0.55, y), NSSize::new(r.size.width - s * 1.0, line + 2.0)), Some(&a));
+                }
+            }
+        }
+    }
+
     /// Everything drawn that is not a letter.
     fn furniture(&self, glyphs: NSRange, o: NSPoint) {
         let core = self.ivars();
@@ -755,6 +961,8 @@ impl Layout {
         let (first, last) = (p.line_at(chars.location), p.line_at((chars.location + chars.length).saturating_sub(1)));
         let (left, measure) = core.column(tc.size().width);
         let rect = |x: f64, y: f64, w: f64, h: f64| NSRect::new(NSPoint::new(x + o.x, y + o.y), NSSize::new(w, h));
+        // The drawing above an active line belongs to the line after it.
+        let last = if core.active.get() == Some(last + 1) { last + 1 } else { last };
         for i in first..=last.min(p.lines.len().saturating_sub(1)) {
             let (l, at) = (&p.lines[i], p.starts[i]);
             if l.full == 0 && l.marker.is_none() {
@@ -844,6 +1052,10 @@ impl Layout {
                     }
                 }
                 _ => {}
+            }
+            for (n, r) in self.places(&p, i) {
+                let o2 = NSRect::new(NSPoint::new(r.origin.x + o.x, r.origin.y + o.y), r.size);
+                self.draw_object(&core.drawn(&l.objects[n], core.room(i, l, l.objects[n].range.start)), o2);
             }
             for (ch, done, r) in self.boxes(&p, i) {
                 self.checkbox(ch, done, NSRect::new(NSPoint::new(r.origin.x + o.x, r.origin.y + o.y), r.size));
@@ -1041,15 +1253,26 @@ define_class!(
         fn control(&self, lm: &NSLayoutManager, _g: usize, _c: &NSTextContainer, _l: NSRect, p: NSPoint, ci: usize) -> NSRect {
             // SAFETY: as above.
             let how = unsafe { lm.textStorage() }.map_or(0, |st| hidden(&st, ci, &mut NSRange::new(0, 0)));
-            let w = if how == PIPE { 1e5 } else { self.ivars().size.get() * 0.2 };
+            let core = self.ivars();
+            let w = match how {
+                PIPE => 1e5,
+                OBJECT => {
+                    let q = core.parsed();
+                    let i = q.line_at(ci);
+                    let rel = ci - q.starts[i];
+                    q.lines[i].objects.iter().find(|o| o.range.start == rel).map_or(1.0, |o| core.drawn(o, core.room(i, &q.lines[i], rel)).size.width)
+                }
+                _ => core.size.get() * 0.2,
+            };
             NSRect::new(p, NSSize::new(w, 1.0))
         }
 
         #[unsafe(method(layoutManager:shouldSetLineFragmentRect:lineFragmentUsedRect:baselineOffset:inTextContainer:forGlyphRange:))]
         fn settle(&self, lm: &NSLayoutManager, r: NonNull<NSRect>, u: NonNull<NSRect>, b: NonNull<f64>, _c: &NSTextContainer, g: NSRange) -> bool {
             let ci = lm.characterIndexForGlyphAtIndex(g.location);
+            let end = lm.characterIndexForGlyphAtIndex((g.location + g.length).saturating_sub(1)) + 1;
             // SAFETY: AppKit passes three valid, separate values to change in place.
-            unsafe { self.ivars().settle(&mut *r.as_ptr(), &mut *u.as_ptr(), &mut *b.as_ptr(), ci) };
+            unsafe { self.ivars().settle(&mut *r.as_ptr(), &mut *u.as_ptr(), &mut *b.as_ptr(), ci, end) };
             true
         }
     }
@@ -1222,6 +1445,15 @@ define_class!(
                 h.go_heading(n);
                 return;
             }
+            if let Some((_, _, o)) = self.object_at(at)
+                && let What::Picture(p) = &o.what
+                && !core.web.get()
+                && matches!(pictures::place(&p.src, &core.folder.borrow(), None), Some(Place::Web(_)))
+                && let Some(h) = core.host()
+            {
+                h.allow_web();
+                return;
+            }
             // Marks appear when the button comes up, so nothing moves under the pointer.
             core.tracking.set(true);
             // SAFETY: the same call, passed on.
@@ -1229,6 +1461,13 @@ define_class!(
             core.tracking.set(false);
             core.engaged.set(true);
             self.update_active();
+        }
+
+        #[unsafe(method_id(menuForEvent:))]
+        fn menu(&self, e: &NSEvent) -> Option<Retained<NSMenu>> {
+            let own = self.own_menu(e);
+            // SAFETY: the same call, passed on.
+            own.or_else(|| unsafe { msg_send![super(self), menuForEvent: e] })
         }
 
         #[unsafe(method(mouseMoved:))]
@@ -1313,7 +1552,25 @@ define_class!(
         #[unsafe(method(paste:))]
         fn paste(&self, _s: Option<&AnyObject>) {
             // SAFETY: the type name is a constant exported by AppKit.
-            let s = NSPasteboard::generalPasteboard().stringForType(unsafe { NSPasteboardTypeString });
+            let board = NSPasteboard::generalPasteboard();
+            let s = board.stringForType(unsafe { NSPasteboardTypeString });
+            if self.isEditable()
+                && let Some(h) = self.ivars().host()
+            {
+                let f = files(&board);
+                if !f.is_empty() && f.iter().all(|u| u.path().is_some_and(|p| pictures::is_picture(std::path::Path::new(&p.to_string())))) {
+                    h.drop_files(f, self.sel().location);
+                    return;
+                }
+                if s.is_none() {
+                    // SAFETY: the type names are constants exported by AppKit.
+                    let (png, tiff) = unsafe { (board.dataForType(NSPasteboardTypePNG), board.dataForType(NSPasteboardTypeTIFF)) };
+                    if let Some(d) = png.map(|d| d.to_vec()).or_else(|| pictures::png(&*tiff?)) {
+                        h.paste_picture(d);
+                        return;
+                    }
+                }
+            }
             let Some(s) = s.filter(|_| self.isEditable()) else { return };
             let mut s = plain(&s);
             let nl = self.line_ending();
@@ -1354,7 +1611,7 @@ define_class!(
 
         #[unsafe(method(draggingEntered:))]
         fn dragging_entered(&self, s: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
-            if !files(s).is_empty() {
+            if !files(&s.draggingPasteboard()).is_empty() {
                 return NSDragOperation::Copy;
             }
             // SAFETY: the same call, passed on.
@@ -1363,7 +1620,7 @@ define_class!(
 
         #[unsafe(method(draggingUpdated:))]
         fn dragging_updated(&self, s: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
-            if !files(s).is_empty() {
+            if !files(&s.draggingPasteboard()).is_empty() {
                 return NSDragOperation::Copy;
             }
             // SAFETY: the same call, passed on.
@@ -1373,26 +1630,27 @@ define_class!(
         #[unsafe(method(prepareForDragOperation:))]
         fn prepare_drag(&self, s: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
             // SAFETY: the same call, passed on.
-            !files(s).is_empty() || unsafe { msg_send![super(self), prepareForDragOperation: s] }
+            !files(&s.draggingPasteboard()).is_empty() || unsafe { msg_send![super(self), prepareForDragOperation: s] }
         }
 
         #[unsafe(method(performDragOperation:))]
         fn perform_drag(&self, s: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
-            let f = files(s);
+            let f = files(&s.draggingPasteboard());
             if f.is_empty() {
                 // SAFETY: the same call, passed on.
                 return unsafe { msg_send![super(self), performDragOperation: s] };
             }
             if let Some(h) = self.ivars().host() {
-                h.drop_files(f);
+                let at = self.characterIndexForInsertionAtPoint(self.convertPoint_fromView(s.draggingLocation(), None));
+                h.drop_files(f, at);
             }
             true
         }
     }
 );
 
-fn files(s: &ProtocolObject<dyn NSDraggingInfo>) -> Vec<Retained<NSURL>> {
-    let Some(items) = s.draggingPasteboard().pasteboardItems() else { return Vec::new() };
+fn files(s: &NSPasteboard) -> Vec<Retained<NSURL>> {
+    let Some(items) = s.pasteboardItems() else { return Vec::new() };
     items
         .iter()
         // SAFETY: the type name is a constant exported by AppKit.
@@ -1472,6 +1730,23 @@ impl TextView {
     }
 
     /// An input method is part way through a character.
+    pub fn selected(&self) -> NSRange {
+        self.sel()
+    }
+
+    pub fn in_code(&self, at: usize) -> bool {
+        let p = self.ivars().parsed();
+        p.lines.get(p.line_at(at)).is_some_and(|l| matches!(l.kind, Kind::Code { .. }))
+    }
+
+    pub fn size_picture(&self, line: usize, n: usize, zoom: u32) {
+        let p = self.ivars().parsed();
+        let Some(o) = p.lines.get(line).and_then(|l| l.objects.get(n)) else { return };
+        let What::Picture(q) = &o.what;
+        let r = NSRange::new(p.starts[line] + o.range.start, o.range.len());
+        self.edit(r, &resized(q, zoom), Some("Picture Size"));
+    }
+
     pub fn composing(&self) -> bool {
         NSTextInputClient::hasMarkedText(&**self)
     }
@@ -1612,6 +1887,13 @@ impl TextView {
             let stop = (run.location + run.length).clamp(at + 1, end);
             if how == 0 {
                 out.extend((at..stop).map(|i| s.characterAtIndex(i)));
+            } else if how == OBJECT {
+                let i = p.line_at(at);
+                let rel = at - p.starts[i];
+                if let Some(o) = p.lines[i].objects.iter().find(|o| o.range.start == rel) {
+                    let What::Picture(q) = &o.what;
+                    out.extend(format!("picture: {}", if q.alt.is_empty() { q.src.rsplit('/').next().unwrap_or_default() } else { &q.alt }).encode_utf16());
+                }
             } else if how == PIPE {
                 out.extend(", ".encode_utf16());
             } else if how == NOTHING && !core.source.get() {
@@ -1792,6 +2074,62 @@ impl TextView {
             let hit = q.x > r.origin.x - by && q.x < r.origin.x + r.size.width + by && q.y > r.origin.y - by && q.y < r.origin.y + r.size.height + by;
             hit.then(|| (ch, NSRect::new(NSPoint::new(r.origin.x + o.x, r.origin.y + o.y), r.size)))
         })
+    }
+
+    fn own_menu(&self, e: &NSEvent) -> Option<Retained<NSMenu>> {
+        let core = self.ivars();
+        let (i, n, o) = self.object_at(self.convertPoint_fromView(e.locationInWindow(), None))?;
+        let What::Picture(p) = &o.what;
+        let root = front_matter(&core.text.borrow(), "typora-root-url");
+        let file = match pictures::place(&p.src, &core.folder.borrow(), root.as_deref()) {
+            Some(Place::File(f)) if f.is_file() => Some(f),
+            _ => None,
+        };
+        Some(core.host()?.picture_menu(file, i, n))
+    }
+
+    /// The drawing at a point: its line, its number there, and itself.
+    fn object_at(&self, at: NSPoint) -> Option<(usize, usize, Object)> {
+        let (lm, o, p) = (self.layout(), self.textContainerOrigin(), self.ivars().parsed());
+        if lm.length() == 0 {
+            return None;
+        }
+        let q = NSPoint::new(at.x - o.x, at.y - o.y);
+        let i = self.line_near(q)?;
+        // The drawing above an active line is nearest to the line before it.
+        [Some(i), Some(i + 1).filter(|j| *j < p.lines.len())].into_iter().flatten().find_map(|i| {
+            let (n, _) = lm.places(&p, i).into_iter().find(|(_, r)| {
+                q.x >= r.origin.x && q.x < r.origin.x + r.size.width && q.y >= r.origin.y && q.y < r.origin.y + r.size.height
+            })?;
+            Some((i, n, p.lines[i].objects[n].clone()))
+        })
+    }
+
+    /// A picture was read. Lays the text out again if its size was not known.
+    pub fn picture_ready(&self, place: &Place, sized: bool) {
+        let core = self.ivars();
+        let p = core.parsed();
+        let root = front_matter(&core.text.borrow(), "typora-root-url");
+        let dir = core.folder.borrow().clone();
+        let mine = |o: &Object| {
+            let What::Picture(p) = &o.what;
+            pictures::place(&p.src, &dir, root.as_deref()).as_ref() == Some(place)
+        };
+        let lines: Vec<usize> = (0..p.lines.len()).filter(|i| p.lines[*i].objects.iter().any(mine)).collect();
+        if lines.is_empty() {
+            return;
+        }
+        if sized {
+            let (top, offset) = self.top();
+            for r in core.measure_tables(self.frame().size.width) {
+                self.relayout(&p, r);
+            }
+            for i in lines {
+                self.relayout(&p, i..i + 1);
+            }
+            self.show_at(top, offset);
+        }
+        self.setNeedsDisplay(true);
     }
 
     /// The heading named in the table of contents at a point.

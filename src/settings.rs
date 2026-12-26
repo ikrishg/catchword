@@ -17,6 +17,14 @@ const fn switch(key: &'static str, title: &'static str, on: bool) -> Switch {
     Switch { key, title, on }
 }
 
+/// A choice of one, kept as its number.
+pub const PICTURES: &str = "PictureFolder";
+const PLACES: [&str; 4] = ["Copy to a folder named “assets”", "Copy to a folder named after the file", "Copy next to the file", "Link to them where they are"];
+
+pub fn picture_folder() -> isize {
+    store().integerForKey(&NSString::from_str(PICTURES))
+}
+
 /// Each group, and its switches with what they are until changed.
 const GROUPS: &[(&str, &[Switch])] = &[
     ("Files", &[switch("OpenInTabs", "Open files in tabs", false)]),
@@ -48,6 +56,11 @@ define_class!(
     unsafe impl NSObjectProtocol for Target {}
 
     impl Target {
+        #[unsafe(method(pick:))]
+        fn pick(&self, b: &NSPopUpButton) {
+            store().setInteger_forKey(b.indexOfSelectedItem(), &NSString::from_str(PICTURES));
+        }
+
         #[unsafe(method(flip:))]
         fn flip(&self, b: &NSButton) {
             if let Some(s) = all().nth(b.tag().max(0) as usize) {
@@ -95,6 +108,14 @@ fn make(mtm: MainThreadMarker) -> (Retained<NSWindow>, Retained<Target>) {
             }
         }
     }
+    let label = NSTextField::labelWithString(ns_string!("Pictures you add"), mtm);
+    label.setTextColor(Some(&NSColor::secondaryLabelColor()));
+    // SAFETY: the target implements the action and is kept with the window.
+    let b = unsafe { NSPopUpButton::popUpButtonWithMenu_target_action(&NSMenu::new(mtm), Some(&target), Some(sel!(pick:))) };
+    PLACES.iter().for_each(|p| b.addItemWithTitle(&NSString::from_str(p)));
+    b.selectItemAtIndex(picture_folder().clamp(0, PLACES.len() as isize - 1));
+    let views: [Retained<NSView>; 2] = [Retained::into_super(Retained::into_super(label)), Retained::into_super(Retained::into_super(Retained::into_super(b)))];
+    grid.addRowWithViews(&NSArray::from_retained_slice(&views)).setTopPadding(12.0);
     grid.columnAtIndex(0).setXPlacement(NSGridCellPlacement::Trailing);
     grid.setRowAlignment(NSGridRowAlignment::FirstBaseline);
     let size = grid.fittingSize();

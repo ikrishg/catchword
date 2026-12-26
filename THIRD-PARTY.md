@@ -18,6 +18,7 @@ Catchword is built with these crates. Each is used under a licence that works wi
 - [objc2-core-video](https://github.com/madsmtm/objc2) 0.3.2: Zlib OR Apache-2.0 OR MIT
 - [objc2-encode](https://github.com/madsmtm/objc2) 4.1.0: MIT
 - [objc2-foundation](https://github.com/madsmtm/objc2) 0.3.2: MIT
+- [objc2-image-io](https://github.com/madsmtm/objc2) 0.3.2: Zlib OR Apache-2.0 OR MIT
 - [objc2-metal](https://github.com/madsmtm/objc2) 0.3.2: Zlib OR Apache-2.0 OR MIT
 - [objc2-quartz-core](https://github.com/madsmtm/objc2) 0.3.2: Zlib OR Apache-2.0 OR MIT
 - [pulldown-cmark](https://github.com/raphlinus/pulldown-cmark) 0.13.6: MIT

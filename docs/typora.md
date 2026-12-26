@@ -50,10 +50,12 @@ Checked against [Typora's own documentation](https://support.typora.io) on 26 De
 | | Find and replace | has it | The Mac's own find bar |
 | | Find with regular expressions | not yet | |
 | **Pictures** | | | |
-| | Local pictures | not yet | |
-| | Pictures from the web | not yet | |
-| | `<img>` with a size | not yet | |
-| | Drop or paste a picture, choose where it goes | not yet | |
+| | Local pictures | has it | GIFs show their first frame |
+| | Pictures from the web | differs | Only after you allow it for that file |
+| | `<img>` with a size | has it | Width, height and `zoom`; also from the picture's menu |
+| | `typora-root-url`, `typora-copy-images-to` | has it | |
+| | Drop or paste a picture, choose where it goes | has it | |
+| | Rename, move or delete a picture's file | not yet | |
 | | Upload pictures | not yet | Not planned: Catchword uses no services |
 | **Maths and diagrams** | | | |
 | | LaTeX maths, inline and in blocks | not yet | |

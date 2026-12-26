@@ -66,8 +66,38 @@ pub struct CellSpan {
     pub task: Option<bool>,
 }
 
+/// A stretch of source that is shown as a drawing in the text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Object {
+    pub range: Range<usize>,
+    pub what: What,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum What {
+    Picture(Rc<Picture>),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Picture {
+    pub src: String,
+    pub alt: String,
+    /// In points, or in hundredths of the column.
+    pub width: Option<Measure>,
+    pub height: Option<Measure>,
+    /// Per cent of its own size.
+    pub zoom: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Measure {
+    Points(u32),
+    Percent(u32),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Line {
+    pub objects: Vec<Object>,
     /// Length with and without the line ending.
     pub full: usize,
     pub len: usize,
@@ -137,6 +167,7 @@ struct Raw {
     prefix: usize,
     marker: Option<(Marker, usize)>,
     spans: Vec<(Range<usize>, u16, Option<Rc<str>>)>,
+    objects: Vec<(Range<usize>, What)>,
     cells: Vec<(Range<usize>, Range<usize>, Option<bool>)>,
 }
 
@@ -157,6 +188,7 @@ fn split(text: &str) -> Vec<Raw> {
             prefix: 0,
             marker: None,
             spans: Vec::new(),
+            objects: Vec::new(),
             cells: Vec::new(),
         });
     };
@@ -262,6 +294,72 @@ fn bare_urls(s: &str, from: usize) -> Vec<Range<usize>> {
     out
 }
 
+/// The attributes of a tag such as `<img src="a.png" width=200>`.
+pub fn attributes(tag: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut rest = tag.trim_start_matches('<').trim_end_matches('>').trim_end_matches('/');
+    rest = rest.trim_start_matches(|c: char| c.is_ascii_alphanumeric());
+    loop {
+        rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '/');
+        let n = rest.find(|c: char| c.is_whitespace() || c == '=').unwrap_or(rest.len());
+        if n == 0 {
+            if rest.is_empty() {
+                return out;
+            }
+            rest = &rest[1..];
+            continue;
+        }
+        let name = rest[..n].to_ascii_lowercase();
+        rest = rest[n..].trim_start();
+        let mut value = "";
+        if let Some(r) = rest.strip_prefix('=') {
+            let r = r.trim_start();
+            let (v, after) = match r.chars().next() {
+                Some(q @ ('"' | '\'')) => r[1..].split_once(q).unwrap_or((&r[1..], "")),
+                _ => r.split_at(r.find(char::is_whitespace).unwrap_or(r.len())),
+            };
+            (value, rest) = (v, after);
+        }
+        out.push((name, unescape(value)));
+    }
+}
+
+fn unescape(s: &str) -> String {
+    s.replace("&quot;", "\"").replace("&#39;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+}
+
+fn picture_tag(tag: &str) -> Option<Picture> {
+    if !tag.get(..4)?.eq_ignore_ascii_case("<img") || !tag[4..].starts_with(|c: char| c.is_whitespace()) {
+        return None;
+    }
+    let size = |v: &str| {
+        let v = v.trim();
+        let n = v.trim_end_matches(|c: char| !c.is_ascii_digit()).parse::<f64>().ok().filter(|n| *n >= 1.0 && *n < 20_000.0)? as u32;
+        Some(if v.ends_with('%') { Measure::Percent(n) } else { Measure::Points(n) })
+    };
+    let mut p = Picture::default();
+    for (k, v) in attributes(tag) {
+        match k.as_str() {
+            "src" => p.src = v,
+            "alt" => p.alt = v,
+            "width" => p.width = size(&v),
+            "height" => p.height = size(&v),
+            "style" => {
+                for (k, v) in v.split(';').filter_map(|d| d.split_once(':')) {
+                    match k.trim() {
+                        "width" => p.width = size(v),
+                        "height" => p.height = size(v),
+                        "zoom" => p.zoom = size(v).and_then(|z| if let Measure::Percent(n) = z { Some(n) } else { None }),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    (!p.src.is_empty()).then_some(p)
+}
+
 struct Item {
     /// Column where the item's own text starts, for code inside lists.
     column: usize,
@@ -329,6 +427,18 @@ pub fn parse(text: &str) -> Parsed {
                 raw[i].spans.push((s..e, flags, link.clone()));
             }
             i += 1;
+        }
+    }
+
+    // Only what lies in one line can be drawn in it.
+    fn object(raw: &mut [Raw], r: Range<usize>, what: What) {
+        let i = raw.partition_point(|l| l.start <= r.start).saturating_sub(1);
+        if let Some(l) = raw.get_mut(i)
+            && r.end <= l.end
+            && r.start < r.end
+            && l.objects.last().is_none_or(|o| o.0.end <= r.start)
+        {
+            l.objects.push((r, what));
         }
     }
 
@@ -459,7 +569,18 @@ pub fn parse(text: &str) -> Parsed {
                         }
                     }
                     Tag::HtmlBlock => {
-                        block(&mut raw, Kind::Html);
+                        for i in block(&mut raw, Kind::Html) {
+                            // A picture on a line of its own.
+                            let l = &raw[i];
+                            let s = text[l.start..l.end].trim();
+                            if s.ends_with('>')
+                                && s.matches('<').count() == 1
+                                && let Some(p) = picture_tag(s)
+                            {
+                                let a = l.end - text[l.start..l.end].trim_start().len();
+                                object(&mut raw, a..a + s.len(), What::Picture(Rc::new(p)));
+                            }
+                        }
                     }
                     Tag::MetadataBlock(_) => {
                         block(&mut raw, Kind::Meta);
@@ -531,7 +652,11 @@ pub fn parse(text: &str) -> Parsed {
                 }
                 TagEnd::Link | TagEnd::Image => {
                     if let Some(Open::Link { range, inner, flags, url, auto }) = open.pop() {
-                        span(&mut raw, range.clone(), flags, Some(url));
+                        span(&mut raw, range.clone(), flags, Some(url.clone()));
+                        if flags == IMAGE {
+                            let alt = inner.clone().map(|i| text[i].to_owned()).unwrap_or_default();
+                            object(&mut raw, range.clone(), What::Picture(Rc::new(Picture { src: url.to_string(), alt, ..Picture::default() })));
+                        }
                         if auto {
                             span(&mut raw, range.start..range.start + 1, MARK, None);
                             span(&mut raw, range.end - 1..range.end, MARK, None);
@@ -567,7 +692,12 @@ pub fn parse(text: &str) -> Parsed {
                     span(&mut raw, r.end - n..r.end, MARK, None);
                 }
             }
-            Event::InlineHtml(_) => span(&mut raw, r.clone(), HTML, None),
+            Event::InlineHtml(t) => {
+                span(&mut raw, r.clone(), HTML, None);
+                if let Some(p) = picture_tag(&t) {
+                    object(&mut raw, r.clone(), What::Picture(Rc::new(p)));
+                }
+            }
             Event::SoftBreak | Event::HardBreak => {
                 if let Some(h) = heading {
                     headings[h].text.push(' ');
@@ -682,6 +812,7 @@ fn finish(text: &str, raw: Vec<Raw>, tables: Vec<Table>, headings: Vec<Heading>)
         });
         let tight = lines.last().is_some_and(|p: &Line| matches!(p.kind, Kind::Heading(_) | Kind::Underline));
         lines.push(Line {
+            objects: l.objects.into_iter().map(|(r, what)| Object { range: rel(&r), what }).collect(),
             tight,
             full: len + (l.next - l.end),
             len,
@@ -701,6 +832,27 @@ fn finish(text: &str, raw: Vec<Raw>, tables: Vec<Table>, headings: Vec<Heading>)
         at += len + (l.next - l.end);
     }
     Parsed { lines, starts, tables, headings }
+}
+
+/// The source of a picture at another size, in per cent of its own.
+pub fn resized(p: &Picture, zoom: u32) -> String {
+    if zoom == 100 && !p.src.contains([' ', '(', ')', '<', '>']) && !p.alt.contains([']', '[']) {
+        return format!("![{}]({})", p.alt, p.src);
+    }
+    let safe = |s: &str| s.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;");
+    let size = if zoom == 100 { String::new() } else { format!(" style=\"zoom:{zoom}%\"") };
+    format!("<img src=\"{}\" alt=\"{}\"{size}>", safe(&p.src), safe(&p.alt))
+}
+
+/// A value from the front matter, such as `typora-root-url`.
+pub fn front_matter(text: &str, key: &str) -> Option<String> {
+    let body = text.strip_prefix("---")?.split_once('\n')?.1;
+    for l in body.lines().take_while(|l| !matches!(l.trim_end(), "---" | "...")) {
+        if let Some(v) = l.strip_prefix(key).and_then(|v| v.strip_prefix(':')) {
+            return Some(v.trim().trim_matches(['"', '\'']).to_owned()).filter(|v| !v.is_empty());
+        }
+    }
+    None
 }
 
 /// Words a reader sees: no marks, no link addresses.
@@ -750,6 +902,21 @@ mod tests {
             })
             .map(|v| String::from_utf16_lossy(&v))
             .collect()
+    }
+
+    #[test]
+    fn finds_pictures() {
+        let p = parse("a ![b *c*](d%20e.png) é <img src='f.png' width=\"200\" alt=\"x &amp; y\"/>\n\n<p align=center>\n  <img src=g.svg style=\"zoom:50%;height:20px\">\n</p>\n");
+        let pics: Vec<_> = p.lines.iter().flat_map(|l| &l.objects).map(|o| (o.range.clone(), match &o.what { What::Picture(p) => (**p).clone() })).collect();
+        assert_eq!(pics.len(), 3);
+        assert_eq!((pics[0].0.clone(), pics[0].1.src.as_str(), pics[0].1.alt.as_str()), (2..21, "d%20e.png", "b *c*"));
+        assert_eq!(pics[1].1, Picture { src: "f.png".into(), alt: "x & y".into(), width: Some(Measure::Points(200)), ..Picture::default() });
+        assert_eq!(pics[1].0.start, 24);
+        assert_eq!((pics[2].1.zoom, pics[2].1.height), (Some(50), Some(Measure::Points(20))));
+        let small = resized(&pics[1].1, 50);
+        assert_eq!(small, r#"<img src="f.png" alt="x &amp; y" style="zoom:50%">"#);
+        assert!(matches!(&parse(&small).lines[0].objects[0].what, What::Picture(p) if p.zoom == Some(50) && p.alt == "x & y"));
+        assert_eq!(front_matter("---\ntypora-root-url: ../x\n---\n", "typora-root-url").as_deref(), Some("../x"));
     }
 
     #[test]

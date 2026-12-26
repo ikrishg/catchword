@@ -244,6 +244,15 @@ fn step(cmd: &str, rest: &str) -> f64 {
         "opentab" => app::open_at(Path::new(rest), app::Place::Tab),
         "saveto" => println!("saved {}", p.save_to(Path::new(rest))),
         "moveto" => p.move_to(Path::new(rest)),
+        "addpic" => {
+            let f: Vec<_> = rest.split('|').map(std::path::PathBuf::from).collect();
+            p.add_pictures(&f, v.selected().location);
+        }
+        "web" => p.set_web(rest == "on"),
+        "zoom" => {
+            let n = n();
+            v.size_picture(n[0] as usize, n[1] as usize, n[2] as u32);
+        }
         "drop" => println!("dropped {}", p.drop_draft()),
         "pdf" => println!("pdf {}", p.pdf(Path::new(rest))),
         "tabs" => {
