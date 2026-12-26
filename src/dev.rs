@@ -167,6 +167,64 @@ fn step(cmd: &str, rest: &str) -> f64 {
             let a: Option<Retained<NSString>> = unsafe { objc2::msg_send![&**v, accessibilityStringForRange: r] };
             println!("{:?}", a.unwrap().to_string());
         }
+        "outline" => {
+            let cmd = rest.to_owned();
+            crate::window::later(0.8, move || {
+                std::process::Command::new("sh").args(["-c", &cmd]).status().unwrap();
+                let app = NSApplication::sharedApplication(objc2::MainThreadMarker::new().unwrap());
+                let esc = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+                    NSEventType::KeyDown, NSPoint::ZERO, NSEventModifierFlags::empty(), 0.0, 0, None, ns_string!("\u{1b}"), ns_string!("\u{1b}"), false, 53);
+                app.postEvent_atStart(&esc.unwrap(), true);
+            });
+            p.show_outline();
+        }
+        "fuzz" => {
+            let (mut seed, times) = (n()[0] as u64 * 7919 + 1, n()[1] as usize);
+            let mut rnd = |k: usize| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                (seed % k.max(1) as u64) as usize
+            };
+            let start = v.text();
+            let parts = ["a", "|", "**", "`", "```", "- [ ] ", "# ", "\n", "> ", "| a | b |", "[x](y)", "नि", "👩🏽‍💻", " ", "| - | - |", "---", "\t", "~~", "1. "];
+            let keys = [c"insertNewline:", c"insertTab:", c"insertBacktab:", c"deleteBackward:", c"deleteForward:", c"moveUp:", c"moveDown:", c"moveLeft:", c"moveRight:", c"tickLine:", c"deleteWordBackward:", c"moveToEndOfDocument:"];
+            let rep = v.bitmapImageRepForCachingDisplayInRect(v.visibleRect()).unwrap();
+            for _ in 0..times {
+                let len = v.text().encode_utf16().count();
+                match rnd(10) {
+                    0..=2 => {
+                        // SAFETY: a string is a valid thing to insert.
+                        unsafe { v.insertText_replacementRange(&NSString::from_str(parts[rnd(parts.len())]), NSRange::new(NSNotFound as usize, 0)) }
+                    }
+                    3 | 4 => v.setSelectedRange(NSRange::new(rnd(len + 1), 0)),
+                    5 => {
+                        let a = rnd(len + 1);
+                        v.setSelectedRange(NSRange::new(a, rnd((len - a).min(40) + 1)));
+                    }
+                    6 => {
+                        let b = v.box_points();
+                        if !b.is_empty() {
+                            v.toggle(b[rnd(b.len())].0, true);
+                        }
+                    }
+                    7 => v.undoManager().unwrap().undo(),
+                    _ => send(objc2::runtime::Sel::register(keys[rnd(keys.len())])),
+                }
+                if rnd(4) == 0 {
+                    let h = (v.frame().size.height - v.visibleRect().size.height).max(0.0);
+                    v.scrollPoint(NSPoint::new(0.0, h * rnd(100) as f64 / 100.0));
+                    v.cacheDisplayInRect_toBitmapImageRep(v.visibleRect(), &rep);
+                }
+                v.point_of(rnd(len + 1));
+                v.spoken(NSRange::new(0, len));
+            }
+            let u = v.undoManager().unwrap();
+            while u.canUndo() {
+                u.undo();
+            }
+            println!("fuzz {rest}: back to the start = {}", v.text() == start);
+        }
         "find" => {
             let i = NSMenuItem::new(mtm);
             i.setTag(n()[0] as isize);
