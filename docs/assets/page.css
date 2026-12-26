@@ -24,7 +24,7 @@ html { background: var(--desk); -webkit-text-size-adjust: 100%; }
 body { color: var(--ink); font: 1.0625rem/1.65 Caslon, "Iowan Old Style", Georgia, serif; }
 main { max-width: 1480px; margin: 0 auto; padding: 0 var(--gap); }
 
-.spread { display: grid; grid-template-columns: 1fr 1fr; gap: var(--gap); }
+.spread { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--gap); }
 .spread + .spread { margin-top: calc(-1 * var(--lap)); }
 .leaf { grid-column: 1; grid-row: 1; display: flex; flex-direction: column; min-height: min(38rem, 80vh); padding: var(--pad); background: var(--paper); border-radius: 0 0 10px 10px; }
 .spread + .spread .leaf { border-radius: 10px; }
