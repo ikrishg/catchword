@@ -650,10 +650,10 @@ impl Layout {
     /// The glyph for a character. A hidden character has a place only in the
     /// line before it, so the next one that shows stands in for it.
     fn glyph(&self, ch: usize) -> Option<usize> {
-        let n = self.numberOfGlyphs();
+        // Not `numberOfGlyphs`: that lays out the whole file.
         let from = self.glyphIndexForCharacterAtIndex(ch);
         let shows = |g: &usize| !self.propertyForGlyphAtIndex(*g).contains(NSGlyphProperty::Null);
-        (from..n).find(shows).or_else(|| (0..from.min(n)).rev().find(shows))
+        (from..).take_while(|g| self.isValidGlyphIndex(*g)).find(shows).or_else(|| (0..from).rev().find(shows))
     }
 
     fn frag(&self, ch: usize) -> NSRect {
@@ -1453,7 +1453,7 @@ impl TextView {
         let (lm, r) = (self.layout(), self.visibleRect());
         let inset = self.textContainerOrigin().y;
         let Some(tc) = lm.container() else { return (0, 0.0) };
-        if lm.numberOfGlyphs() == 0 {
+        if lm.length() == 0 {
             return (0, 0.0);
         }
         let g = lm.glyphIndexForPoint_inTextContainer(NSPoint::new(r.size.width / 2.0, (r.origin.y - inset).max(0.0)), &tc);
@@ -1465,7 +1465,7 @@ impl TextView {
 
     fn show_at(&self, ch: usize, offset: f64) {
         let lm = self.layout();
-        if lm.numberOfGlyphs() == 0 {
+        if lm.length() == 0 {
             return;
         }
         let y = lm.frag(ch.min(self.storage().length().saturating_sub(1))).origin.y + self.textContainerOrigin().y - offset;
@@ -1607,7 +1607,7 @@ impl TextView {
         let o = self.textContainerOrigin();
         let p = core.parsed();
         let q = NSPoint::new(at.x - o.x, at.y - o.y);
-        if core.source.get() || lm.numberOfGlyphs() == 0 {
+        if core.source.get() || lm.length() == 0 {
             return None;
         }
         let i = self.line_near(q)?;
@@ -1865,7 +1865,7 @@ impl TextView {
         let at = self.sel().location;
         let f = lm.frag(at);
         let g = lm.glyphIndexForCharacterAtIndex(at);
-        let x = f.origin.x + if g < lm.numberOfGlyphs() { lm.locationForGlyphAtIndex(g).x } else { 0.0 };
+        let x = f.origin.x + if lm.isValidGlyphIndex(g) { lm.locationForGlyphAtIndex(g).x } else { 0.0 };
         let l = &p.lines[i];
         let c = l.cells.partition_point(|c| c.outer.end < at - p.starts[i]).min(l.cells.len() - 1);
         // Another line of the same cell.
@@ -1916,7 +1916,7 @@ impl TextView {
                 continue;
             }
             let g = lm.glyphIndexForCharacterAtIndex(ch);
-            if g >= lm.numberOfGlyphs() {
+            if !lm.isValidGlyphIndex(g) {
                 continue;
             }
             let d = (f.origin.x + lm.locationForGlyphAtIndex(g).x - x).abs();
@@ -1938,7 +1938,7 @@ impl TextView {
     pub fn around(&self) -> (Option<usize>, Option<usize>) {
         let (lm, p) = (self.layout(), self.ivars().parsed());
         let Some(tc) = lm.container() else { return (None, None) };
-        if p.headings.is_empty() || lm.numberOfGlyphs() == 0 {
+        if p.headings.is_empty() || lm.length() == 0 {
             return (None, None);
         }
         let mut r = self.visibleRect();
@@ -1973,7 +1973,7 @@ impl TextView {
         let (lm, o) = (self.layout(), self.textContainerOrigin());
         let f = lm.frag(ch);
         let g = lm.glyphIndexForCharacterAtIndex(ch);
-        let x = if g < lm.numberOfGlyphs() { lm.locationForGlyphAtIndex(g).x } else { 0.0 };
+        let x = if lm.isValidGlyphIndex(g) { lm.locationForGlyphAtIndex(g).x } else { 0.0 };
         NSPoint::new(f.origin.x + x + o.x + 0.5, f.origin.y + f.size.height / 2.0 + o.y)
     }
 }

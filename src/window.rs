@@ -206,7 +206,7 @@ fn slugify(s: &str) -> String {
     s.to_lowercase().chars().filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_')).map(|c| if c == ' ' { '-' } else { c }).collect()
 }
 
-fn later(seconds: f64, f: impl Fn() + 'static) -> Retained<NSTimer> {
+pub fn later(seconds: f64, f: impl Fn() + 'static) -> Retained<NSTimer> {
     let b = block2::RcBlock::new(move |_: NonNull<NSTimer>| f());
     // SAFETY: the timer runs on the main run loop, the only thread that uses the block.
     unsafe {

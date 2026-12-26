@@ -80,7 +80,19 @@ pub fn open(path: &Path) {
             }
             PAGES.with_borrow_mut(|v| v.push(p.clone()));
             p.arrange();
-            w.makeKeyAndOrderFront(None);
+            if cfg!(feature = "dev") {
+                // Test windows stay out of the way.
+                w.orderBack(None);
+            } else {
+                w.makeKeyAndOrderFront(None);
+            }
+            // Once more when the text has been laid out at its final width.
+            let q = Rc::downgrade(&p);
+            crate::window::later(0.0, move || {
+                if let Some(p) = q.upgrade() {
+                    p.arrange();
+                }
+            });
             let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
             NSDocumentController::sharedDocumentController(mtm).noteNewRecentDocumentURL(&url);
             remember();

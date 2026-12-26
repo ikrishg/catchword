@@ -464,6 +464,11 @@ pub fn parse(text: &str) -> Parsed {
                                 _ => RowKind::Body,
                             });
                             l.cells = cells(&text[l.start..l.end], l.prefix);
+                            // The backslash that keeps a pipe from ending the cell.
+                            for (i, _) in text[l.start..l.end].match_indices("\\|") {
+                                let i = l.start + i;
+                                l.spans.push((i..i + 1, MARK, None));
+                            }
                         }
                         let aligns = aligns
                             .iter()
@@ -758,6 +763,7 @@ mod tests {
         assert_eq!(p.lines[2].cells[0].task, Some(false));
         assert_eq!(p.lines[2].cells[1].inner, 8..9);
         assert_eq!(p.lines[3].cells[0].task, Some(true));
+        assert!(p.lines[0].runs.iter().any(|r| r.range == (11..12) && r.flags & MARK != 0));
         assert!(parse("| a | b |\n| - |\n").tables.is_empty());
     }
 

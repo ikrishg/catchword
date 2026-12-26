@@ -17,6 +17,7 @@ thread_local! {
 pub fn start() -> bool {
     let Ok(f) = std::env::var("CATCHWORD_SCRIPT") else { return false };
     let s = std::fs::read_to_string(f).expect("script");
+    NSApplication::sharedApplication(objc2::MainThreadMarker::new().unwrap()).setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     STEPS.set(s.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(str::to_owned).collect());
     next(0.05);
     true
@@ -64,6 +65,10 @@ fn step(cmd: &str, rest: &str) -> f64 {
             }
             println!("opened in {:.0?}", t.elapsed());
             return 0.1;
+        }
+        "each" => {
+            each(Path::new(rest));
+            return 0.02;
         }
         "wait" => return n()[0] / 1000.0,
         "say" => println!("{rest}"),
@@ -129,10 +134,13 @@ fn step(cmd: &str, rest: &str) -> f64 {
             // Every frame of a scroll through the whole file.
             let (mut worst, mut slow, mut frames) = (0.0f64, 0, 0);
             let mut y = 0.0;
+            let rep = v.bitmapImageRepForCachingDisplayInRect(v.visibleRect()).unwrap();
+            println!("height {}", v.frame().size.height);
             while y < v.frame().size.height && frames < 3000 {
                 let t = Instant::now();
                 v.scrollPoint(NSPoint::new(0.0, y));
-                w.displayIfNeeded();
+                let r = v.visibleRect();
+                v.cacheDisplayInRect_toBitmapImageRep(r, &rep);
                 let ms = t.elapsed().as_secs_f64() * 1000.0;
                 worst = worst.max(ms);
                 slow += usize::from(ms > 16.6);
@@ -178,4 +186,71 @@ fn step(cmd: &str, rest: &str) -> f64 {
         _ => {}
     }
     0.03
+}
+
+/// Opens every file of a folder in a real window. Reading it must write
+/// nothing; an edit that is undone must give back the same bytes.
+fn each(dir: &Path) {
+    let (mut files, mut bad, mut boxes, mut slowest) = (0, 0, 0, (0.0f64, String::new()));
+    let mut list: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
+    list.sort();
+    for f in list {
+        let before = std::fs::read(&f).unwrap();
+        let ino = std::fs::metadata(&f).map(|m| std::os::unix::fs::MetadataExt::ino(&m)).unwrap();
+        let t = Instant::now();
+        app::open(&f);
+        let Some(p) = pages().last().cloned() else {
+            println!("NOT OPENED {f:?}");
+            bad += 1;
+            continue;
+        };
+        p.window.displayIfNeeded();
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        if ms > slowest.0 {
+            slowest = (ms, f.display().to_string());
+        }
+        files += 1;
+        let v = &p.view;
+        let mut fail = |why: &str| {
+            println!("BAD {why} {f:?}");
+            bad += 1;
+        };
+        p.save();
+        if std::fs::metadata(&f).map(|m| std::os::unix::fs::MetadataExt::ino(&m)).unwrap() != ino {
+            fail("written without a change");
+        }
+        if v.isEditable() {
+            let b = v.box_points();
+            boxes += b.len();
+            for (ch, _) in b.iter().take(3) {
+                v.toggle(*ch, false);
+                p.save();
+                let now = std::fs::read(&f).unwrap();
+                let differ = now.iter().zip(&before).filter(|(a, b)| a != b).count();
+                if now.len() != before.len() || differ != 1 {
+                    fail("a tick changed more than one byte");
+                }
+                v.undoManager().unwrap().undo();
+                p.save();
+            }
+            let n = v.text().encode_utf16().count();
+            for at in [0, n / 2, n] {
+                v.setSelectedRange(NSRange::new(at, 0));
+                // SAFETY: a string is a valid thing to insert.
+                unsafe { v.insertText_replacementRange(&NSString::from_str("é*"), NSRange::new(NSNotFound as usize, 0)) };
+                p.window.displayIfNeeded();
+                p.save();
+                if std::fs::read(&f).unwrap().len() != before.len() + 3 {
+                    fail("an edit changed more than was typed");
+                }
+                v.undoManager().unwrap().undo();
+                p.save();
+            }
+        }
+        if std::fs::read(&f).unwrap() != before {
+            fail("round trip");
+        }
+        p.window.close();
+    }
+    println!("{files} files, {boxes} checkboxes, {bad} bad, slowest open {:.0} ms {}", slowest.0, slowest.1);
 }
