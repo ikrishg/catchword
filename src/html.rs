@@ -1,0 +1,291 @@
+//! Markdown as HTML: for the pasteboard and for export.
+
+use crate::code;
+use crate::markdown::*;
+use pulldown_cmark::{BlockQuoteKind, CodeBlockKind, CowStr, Event, Options, Parser, Tag, TagEnd};
+use std::collections::HashMap;
+use std::fmt::Write;
+
+/// How things that are not text become part of a page. Each may decline.
+pub struct Hooks<'a> {
+    /// The address to use for a picture.
+    pub picture: &'a dyn Fn(&str) -> Option<String>,
+    /// TeX, and whether it stands on its own.
+    pub math: &'a dyn Fn(&str, bool) -> Option<String>,
+    /// The language after the backticks, and the source.
+    pub diagram: &'a dyn Fn(&str, &str) -> Option<String>,
+}
+
+pub const PLAIN: Hooks<'static> = Hooks { picture: &|_| None, math: &|_, _| None, diagram: &|_, _| None };
+
+pub fn escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// GitHub's name for a heading.
+pub fn slug(s: &str) -> String {
+    s.chars()
+        .flat_map(char::to_lowercase)
+        .filter_map(|c| match c {
+            ' ' | '-' => Some('-'),
+            c if c.is_alphanumeric() || c == '_' || ('\u{900}'..'\u{E00}').contains(&c) => Some(c),
+            _ => None,
+        })
+        .collect()
+}
+
+/// One for every heading; a name used before gets `-1`, `-2` and so on.
+pub fn slugs(headings: &[Heading]) -> Vec<String> {
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    headings
+        .iter()
+        .map(|h| {
+            let s = slug(&h.text);
+            let n = seen.entry(s.clone()).or_default();
+            *n += 1;
+            if *n == 1 { s } else { format!("{s}-{}", *n - 1) }
+        })
+        .collect()
+}
+
+/// What goes beyond the common reader is written as HTML first.
+fn prepared(text: &str, p: &Parsed) -> String {
+    let u: Vec<u16> = text.encode_utf16().collect();
+    let mut out: Vec<u16> = Vec::with_capacity(u.len());
+    let mut at = 0;
+    for (l, s) in p.lines.iter().zip(&p.starts) {
+        let mut put: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+        for o in &l.objects {
+            if let What::Emoji(e) = o.what {
+                put.push((o.range.clone(), e.to_owned()));
+            }
+        }
+        if !matches!(l.kind, Kind::Code { .. } | Kind::Fence { .. }) {
+            let src = |r: &std::ops::Range<usize>| String::from_utf16_lossy(&u[s + r.start..s + r.end]);
+            for r in l.runs.iter().filter(|r| r.flags & MARK != 0) {
+                let (t, open) = (src(&r.range), l.runs.iter().any(|n| n.range.start == r.range.end && n.flags & MARK == 0));
+                let tag = match &*t {
+                    "==" if r.flags & HILITE != 0 => "mark",
+                    "^" if r.flags & SUP != 0 => "sup",
+                    "~" if r.flags & SUB != 0 => "sub",
+                    _ => continue,
+                };
+                put.push((r.range.clone(), format!("<{}{tag}>", if open { "" } else { "/" })));
+            }
+            for r in l.runs.iter().filter(|r| r.flags & LINK != 0 && r.flags & (MARK | CODE | IMAGE) == 0) {
+                let (t, to) = (src(&r.range), r.link.as_deref().unwrap_or(""));
+                let bare = t == to || format!("http://{t}") == *to || format!("mailto:{t}") == *to;
+                let before = r.range.start.checked_sub(1).map(|i| u[s + i]);
+                if bare && !l.runs.iter().any(|m| m.flags & (LINK | MARK) == (LINK | MARK) && (m.range.end == r.range.start || m.range.start == r.range.end)) && before != Some(60) {
+                    put.push((r.range.clone(), format!("<a href=\"{}\">{}</a>", escape(to), escape(&t))));
+                }
+            }
+        }
+        put.sort_by_key(|x| x.0.start);
+        for (r, t) in put {
+            if s + r.start < at {
+                continue;
+            }
+            out.extend_from_slice(&u[at..s + r.start]);
+            out.extend(t.encode_utf16());
+            at = s + r.end;
+        }
+    }
+    out.extend_from_slice(&u[at..]);
+    String::from_utf16_lossy(&out)
+}
+
+fn coloured(info: &str, body: &str) -> String {
+    let Some(l) = code::lang(info) else { return escape(body) };
+    let mut state = code::State::default();
+    let mut out = String::new();
+    for line in body.split_inclusive('\n') {
+        let mut at = 0;
+        for (r, f) in code::colour(l, line, &mut state) {
+            out.push_str(&escape(&line[at..r.start]));
+            let class = match f {
+                code::COMMENT => "c",
+                code::STRING => "s",
+                _ => "k",
+            };
+            let _ = write!(out, "<span class=\"{class}\">{}</span>", escape(&line[r.clone()]));
+            at = r.end;
+        }
+        out.push_str(&escape(&line[at..]));
+    }
+    out
+}
+
+fn contents(p: &Parsed, names: &[String]) -> String {
+    let mut out = String::from("<nav class=\"toc\">\n");
+    let list = p.contents();
+    let least = p.headings[list.clone()].iter().map(|h| h.level).min().unwrap_or(1);
+    for i in list {
+        let h = &p.headings[i];
+        let _ = writeln!(out, "<a href=\"#{}\" style=\"margin-left:{}em\">{}</a>", names[i], f64::from(h.level - least) * 1.3, escape(&h.text));
+    }
+    out + "</nav>\n"
+}
+
+pub fn body(text: &str, extras: Extras, hooks: &Hooks) -> String {
+    let p = parse_with(text, extras);
+    let names = slugs(&p.headings);
+    let text = prepared(text, &p);
+    let mut o = Options::ENABLE_TABLES
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_FOOTNOTES
+        | Options::ENABLE_GFM
+        | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
+        | Options::ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS;
+    if extras.math {
+        o |= Options::ENABLE_MATH;
+    }
+    let raw = |s: String| Event::Html(CowStr::from(s));
+    let mut out: Vec<Event> = Vec::new();
+    let mut heading = 0;
+    let mut code: Option<(String, String)> = None;
+    let mut meta = false;
+    // The end of a callout needs another tag than the end of a quote.
+    let mut quotes: Vec<bool> = Vec::new();
+    for e in Parser::new_ext(&text, o) {
+        if let Some((info, src)) = &mut code {
+            match e {
+                Event::Text(t) => src.push_str(&t),
+                Event::End(TagEnd::CodeBlock) => {
+                    let name = info.split_whitespace().next().unwrap_or_default().to_owned();
+                    let made = if name == "math" { (hooks.math)(src, true) } else { (hooks.diagram)(&name, src) };
+                    let class = if name.is_empty() { String::new() } else { format!(" class=\"language-{}\"", escape(&name)) };
+                    out.push(raw(match made {
+                        Some(m) => format!("<figure>{m}</figure>\n"),
+                        None => format!("<pre><code{class}>{}</code></pre>\n", coloured(info, src)),
+                    }));
+                    code = None;
+                }
+                _ => {}
+            }
+            continue;
+        }
+        match e {
+            Event::Start(Tag::MetadataBlock(_)) => meta = true,
+            Event::End(TagEnd::MetadataBlock(_)) => meta = false,
+            _ if meta => {}
+            Event::Start(Tag::CodeBlock(k)) => {
+                let info = if let CodeBlockKind::Fenced(i) = k { i.to_string() } else { String::new() };
+                code = Some((info, String::new()));
+            }
+            Event::Start(Tag::Heading { level, .. }) => {
+                let id = names.get(heading).cloned().unwrap_or_default();
+                heading += 1;
+                out.push(raw(format!("<h{} id=\"{}\">", level as u8, escape(&id))));
+            }
+            Event::Start(Tag::BlockQuote(Some(k))) => {
+                quotes.push(true);
+                let (class, name) = match k {
+                    BlockQuoteKind::Note => ("note", 0),
+                    BlockQuoteKind::Tip => ("tip", 1),
+                    BlockQuoteKind::Important => ("important", 2),
+                    BlockQuoteKind::Warning => ("warning", 3),
+                    BlockQuoteKind::Caution => ("caution", 4),
+                };
+                out.push(raw(format!("<blockquote class=\"alert {class}\">\n<p class=\"alert-title\">{}</p>\n", ALERTS[name])));
+            }
+            Event::Start(Tag::BlockQuote(None)) => {
+                quotes.push(false);
+                out.push(e);
+            }
+            Event::End(TagEnd::BlockQuote(_)) if quotes.pop() == Some(true) => out.push(raw("</blockquote>\n".into())),
+            Event::Start(Tag::Image { link_type, dest_url, title, id }) => {
+                let dest_url = (hooks.picture)(&dest_url).map_or(dest_url, CowStr::from);
+                out.push(Event::Start(Tag::Image { link_type, dest_url, title, id }));
+            }
+            Event::InlineHtml(t) | Event::Html(t) if t.contains("<img") => {
+                let mut s = t.to_string();
+                for (k, v) in attributes(&t[t.find("<img").unwrap_or(0)..]) {
+                    if k == "src"
+                        && let Some(n) = (hooks.picture)(&v)
+                    {
+                        let old = if s.contains(&v) { v } else { escape(&v) };
+                        s = s.replacen(&old, &n, 1);
+                    }
+                }
+                out.push(raw(s));
+            }
+            Event::InlineMath(t) => out.push(match (hooks.math)(&t, false) {
+                Some(m) => Event::InlineHtml(m.into()),
+                None => Event::Code(format!("${t}$").into()),
+            }),
+            Event::DisplayMath(t) => out.push(match (hooks.math)(&t, true) {
+                Some(m) => Event::InlineHtml(m.into()),
+                None => Event::Code(format!("$${t}$$").into()),
+            }),
+            e => out.push(e),
+        }
+    }
+    // A paragraph that is only `[toc]`.
+    if p.lines.iter().any(|l| l.kind == Kind::Toc) {
+        let mut i = 0;
+        while i < out.len() {
+            if matches!(out[i], Event::Start(Tag::Paragraph))
+                && let Some(n) = out[i..].iter().position(|e| matches!(e, Event::End(TagEnd::Paragraph)))
+            {
+                let t: String = out[i..i + n].iter().filter_map(|e| if let Event::Text(t) = e { Some(&**t) } else { None }).collect();
+                if t.eq_ignore_ascii_case("[toc]") {
+                    out.splice(i..=i + n, [raw(contents(&p, &names))]);
+                }
+            }
+            i += 1;
+        }
+    }
+    let mut html = String::new();
+    pulldown_cmark::html::push_html(&mut html, out.into_iter());
+    html
+}
+
+/// The words of a file as a title: its first heading, or its name.
+pub fn title(p: &Parsed, name: &str) -> String {
+    p.headings.first().map_or_else(|| name.to_owned(), |h| h.text.clone())
+}
+
+pub const CSS: &str = include_str!("export.css");
+
+/// A page that stands on its own.
+pub fn page(title: &str, body: &str, styled: bool) -> String {
+    let style = if styled { format!("<style>\n{CSS}</style>\n") } else { String::new() };
+    format!(
+        "<!doctype html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{}</title>\n{style}</head>\n<body>\n<main>\n{body}</main>\n</body>\n</html>\n",
+        escape(title)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn h(s: &str) -> String {
+        body(s, Extras { scripts: true, ..Extras::default() }, &PLAIN)
+    }
+
+    #[test]
+    fn writes_html() {
+        assert_eq!(h("==a== x^2^ :tada: `==b==`"), "<p><mark>a</mark> x<sup>2</sup> 🎉 <code>==b==</code></p>\n");
+        assert_eq!(h("www.a.b and <https://c.d> [e](https://f.g) https://h.i"), "<p><a href=\"http://www.a.b\">www.a.b</a> and <a href=\"https://c.d\">https://c.d</a> <a href=\"https://f.g\">e</a> <a href=\"https://h.i\">https://h.i</a></p>\n");
+        assert_eq!(h("# A & B\n# A & B"), "<h1 id=\"a--b\">A &amp; B</h1>\n<h1 id=\"a--b-1\">A &amp; B</h1>\n");
+        assert_eq!(h("```rust\nlet a = \"<\";\n```"), "<pre><code class=\"language-rust\"><span class=\"k\">let</span> a = <span class=\"s\">&quot;&lt;&quot;</span>;\n</code></pre>\n");
+        assert_eq!(h("> [!TIP]\n> x"), "<blockquote class=\"alert tip\">\n<p class=\"alert-title\">Tip</p>\n<p>x</p>\n</blockquote>\n");
+        assert_eq!(h("---\na: b\n---\n\nx"), "<p>x</p>\n");
+        assert_eq!(h("# T\n\n[toc]\n\n## U"), "<h1 id=\"t\">T</h1>\n<nav class=\"toc\">\n<a href=\"#u\" style=\"margin-left:0em\">U</a>\n</nav>\n<h2 id=\"u\">U</h2>\n");
+        let hooks = Hooks { picture: &|s| Some(format!("new/{s}")), ..PLAIN };
+        assert_eq!(body("![a](b.png) <img src=\"c.png\">", Extras::default(), &hooks), "<p><img src=\"new/b.png\" alt=\"a\" /> <img src=\"new/c.png\"></p>\n");
+    }
+}

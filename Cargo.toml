@@ -7,7 +7,7 @@ publish = false
 description = "A small Markdown reader and editor for the Mac"
 
 [dependencies]
-pulldown-cmark = { version = "0.13", default-features = false }
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 similar = "2"
 libc = "0.2"
 objc2 = "0.6"

@@ -1,0 +1,796 @@
+//! What the Format and Edit menus do, as plain changes to the text. Offsets
+//! are UTF-16 units, as in `Parsed`.
+
+use crate::markdown::*;
+use std::ops::Range;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Change {
+    pub range: Range<usize>,
+    pub new: String,
+    /// What is selected afterwards.
+    pub select: Range<usize>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum List {
+    Bullet,
+    Number,
+    Task,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cmd {
+    /// Puts a mark on both sides, or takes it away.
+    Wrap(&'static str, &'static str),
+    Clear,
+    /// 0 is a paragraph.
+    Heading(u8),
+    Raise,
+    Lower,
+    Quote,
+    List(List),
+    /// A block between two lines such as "```".
+    Fence(&'static str),
+    Insert(&'static str),
+    Alert(u8),
+    Footnote,
+    MoveLines(bool),
+    CopyLines,
+    DeleteLines,
+    DeleteWord,
+    DeleteStyled,
+    Indent(bool),
+    NewTable(usize, usize),
+    Row { below: bool },
+    Column { right: bool },
+    DeleteRow,
+    DeleteColumn,
+    DeleteTable,
+    MoveRow(bool),
+    MoveColumn(bool),
+    Align(Option<Align>),
+}
+
+struct Text<'a> {
+    u: Vec<u16>,
+    p: &'a Parsed,
+    nl: &'static str,
+}
+
+fn len(s: &str) -> usize {
+    s.encode_utf16().count()
+}
+
+impl Text<'_> {
+    fn get(&self, r: Range<usize>) -> String {
+        self.u.get(r).map(String::from_utf16_lossy).unwrap_or_default()
+    }
+
+    /// Lines a selection touches. One that ends at the start of a line does
+    /// not touch it.
+    fn lines(&self, sel: &Range<usize>) -> Range<usize> {
+        let a = self.p.line_at(sel.start);
+        let mut z = self.p.line_at(sel.end);
+        if z > a && sel.end == self.p.starts[z] {
+            z -= 1;
+        }
+        a..z + 1
+    }
+
+    fn span(&self, l: &Range<usize>) -> Range<usize> {
+        self.p.starts[l.start]..self.p.starts[l.end - 1] + self.p.lines[l.end - 1].len
+    }
+
+    fn line(&self, i: usize) -> String {
+        self.get(self.p.starts[i]..self.p.starts[i] + self.p.lines[i].len)
+    }
+
+    /// Rewrites whole lines, keeping the selection on what it was on.
+    fn each(&self, sel: &Range<usize>, lines: Range<usize>, mut f: impl FnMut(usize, String) -> String) -> Change {
+        let range = self.span(&lines);
+        let mut new = String::new();
+        let mut map = (sel.start, sel.end);
+        let mut grown = 0isize;
+        for i in lines.clone() {
+            let old = self.line(i);
+            let made = f(i, old.clone());
+            let (at, end) = (self.p.starts[i], self.p.starts[i] + self.p.lines[i].len);
+            // What is the same at the end of both lines says where the cursor goes.
+            let (o, m): (Vec<u16>, Vec<u16>) = (old.encode_utf16().collect(), made.encode_utf16().collect());
+            let tail = o.iter().rev().zip(m.iter().rev()).take_while(|(a, b)| a == b).count();
+            let by = m.len() as isize - o.len() as isize;
+            for (s, d) in [(sel.start, &mut map.0), (sel.end, &mut map.1)] {
+                if (at..=end).contains(&s) {
+                    let start = (at as isize + grown) as usize;
+                    *d = if end - s <= tail { start + m.len() - (end - s) } else { start + (s - at).min(m.len() - tail) };
+                }
+            }
+            grown += by;
+            if i > lines.start {
+                new.push_str(&self.get(self.p.starts[i - 1] + self.p.lines[i - 1].len..at));
+            }
+            new.push_str(&made);
+        }
+        let stop = range.start + len(&new);
+        Change { range, new, select: map.0.min(stop)..map.1.min(stop).max(map.0.min(stop)) }
+    }
+
+    fn word(&self, at: usize) -> Range<usize> {
+        let ok = |i: usize| {
+            self.u.get(i).is_some_and(|u| char::from_u32(u32::from(*u)).is_none_or(|c| c.is_alphanumeric() || matches!(c, '_' | '\'' | '’') || ('\u{900}'..'\u{E00}').contains(&c) || ('\u{300}'..'\u{370}').contains(&c)))
+        };
+        let (mut a, mut z) = (at, at);
+        while a > 0 && ok(a - 1) {
+            a -= 1;
+        }
+        while ok(z) {
+            z += 1;
+        }
+        a..z
+    }
+}
+
+/// The word at a place, or an empty range.
+pub fn word_at(text: &str, p: &Parsed, at: usize) -> Range<usize> {
+    Text { u: text.encode_utf16().collect(), p, nl: "\n" }.word(at)
+}
+
+/// The styled stretch around a place with its marks, or the whole line.
+pub fn styled_at(p: &Parsed, at: usize) -> Range<usize> {
+    let i = p.line_at(at);
+    let (l, s) = (&p.lines[i], p.starts[i]);
+    let rel = at - s;
+    match styled(l, rel) {
+        Some(r) => s + r.start..s + r.end,
+        None => match l.cells.iter().find(|c| c.outer.end >= rel) {
+            Some(c) => s + c.inner.start..s + c.inner.end,
+            None => s + l.prefix..s + l.len.max(l.prefix),
+        },
+    }
+}
+
+/// Runs that touch each other, around a place, if any of them is styled.
+fn styled(l: &Line, rel: usize) -> Option<Range<usize>> {
+    let k = l.runs.iter().position(|r| r.range.start <= rel && rel <= r.range.end && r.flags != MARK)?;
+    let (mut a, mut z) = (k, k);
+    while a > 0 && l.runs[a - 1].range.end == l.runs[a].range.start {
+        a -= 1;
+    }
+    while z + 1 < l.runs.len() && l.runs[z + 1].range.start == l.runs[z].range.end {
+        z += 1;
+    }
+    Some(l.runs[a].range.start..l.runs[z].range.end)
+}
+
+/// The list mark at the start of a line, after `skip` bytes: its length.
+fn mark(s: &str) -> usize {
+    let t = s.trim_start_matches([' ', '\t']);
+    let indent = s.len() - t.len();
+    let digits = t.bytes().take_while(u8::is_ascii_digit).count();
+    let m = if t.starts_with(['-', '*', '+']) {
+        1
+    } else if digits > 0 && t[digits..].starts_with(['.', ')']) {
+        digits + 1
+    } else {
+        return 0;
+    };
+    let rest = &t[m..];
+    let sp = rest.len() - rest.trim_start_matches(' ').len();
+    if sp == 0 && !rest.is_empty() {
+        return 0;
+    }
+    let mut n = indent + m + sp.clamp(0, 4);
+    let after = &s[n..];
+    if ["[ ]", "[x]", "[X]"].iter().any(|b| after.starts_with(b)) && (after.len() == 3 || after[3..].starts_with(' ')) {
+        n += (4).min(after.len());
+    }
+    n
+}
+
+fn bare_heading(s: &str) -> (usize, String) {
+    let t = s.trim_start_matches(' ');
+    let n = t.bytes().take_while(|b| *b == b'#').count();
+    if (1..=6).contains(&n) && (t.len() == n || t[n..].starts_with([' ', '\t'])) {
+        let body = t[n..].trim();
+        let cut = body.trim_end_matches('#');
+        let body = if cut.is_empty() || cut.ends_with(' ') { cut.trim_end() } else { body };
+        return (n, body.to_owned());
+    }
+    (0, s.to_owned())
+}
+
+pub fn run(text: &str, p: &Parsed, sel: Range<usize>, cmd: Cmd) -> Option<Change> {
+    let t = Text { u: text.encode_utf16().collect(), p, nl: if text.contains("\r\n") { "\r\n" } else { "\n" } };
+    if p.lines.is_empty() {
+        return None;
+    }
+    // Never between the two halves of a line ending.
+    let out = |i: usize| if i > 0 && t.u.get(i) == Some(&10) && t.u[i - 1] == 13 { i - 1 } else { i };
+    let sel = out(sel.start)..out(sel.end);
+    match cmd {
+        Cmd::Wrap(a, z) => wrap(&t, sel, a, z),
+        Cmd::Clear => clear(&t, sel),
+        Cmd::Heading(_) | Cmd::Raise | Cmd::Lower => heading(&t, sel, cmd),
+        Cmd::Quote => {
+            let ls = t.lines(&sel);
+            let all = ls.clone().all(|i| t.line(i).trim_start().starts_with('>') || p.lines[i].kind == Kind::Blank);
+            Some(t.each(&sel, ls, |_, s| match (all, s.trim_start().strip_prefix('>')) {
+                (true, Some(r)) => r.strip_prefix(' ').unwrap_or(r).to_owned(),
+                (true, None) => s,
+                (false, _) if s.is_empty() => ">".into(),
+                (false, _) => format!("> {s}"),
+            }))
+        }
+        Cmd::List(kind) => list(&t, sel, kind),
+        Cmd::Fence(f) => {
+            let ls = t.lines(&sel);
+            let r = t.span(&ls);
+            let body = t.get(r.clone());
+            let nl = t.nl;
+            let close = f.trim_end_matches(char::is_alphabetic);
+            let new = format!("{f}{nl}{body}{nl}{close}");
+            let at = r.start + len(f) + nl.len();
+            // An empty block of code asks for its language first.
+            let select = if body.is_empty() && f == "```" { r.start + 3..r.start + 3 } else { at..at + len(&body) };
+            Some(Change { range: r, new, select })
+        }
+        Cmd::Insert(s) => {
+            let i = p.line_at(sel.end);
+            let nl = t.nl;
+            let s = s.replace('\n', nl);
+            let (at, l) = (p.starts[i], &p.lines[i]);
+            if l.kind == Kind::Blank {
+                let n = at + len(&s);
+                return Some(Change { range: at..at + l.len, new: s, select: n..n });
+            }
+            let at = at + l.len;
+            let new = format!("{nl}{nl}{s}{}", if p.lines.get(i + 1).is_none_or(|n| n.kind == Kind::Blank) { "" } else { nl });
+            let n = at + len(new.trim_end_matches(['\r', '\n']));
+            Some(Change { range: at..at, new, select: n..n })
+        }
+        Cmd::Alert(n) => {
+            let ls = t.lines(&sel);
+            let first = ls.start;
+            let head = format!("> [!{}]", ALERTS[n as usize].to_uppercase());
+            if let Kind::Alert(_) = p.lines[first].kind {
+                return Some(t.each(&sel, first..first + 1, |_, _| head.clone()));
+            }
+            let nl = t.nl;
+            let mut c = t.each(&sel, ls, |_, s| format!("> {}", s.trim_start_matches("> ")));
+            let by = len(&head) + nl.len();
+            c.new = format!("{head}{nl}{}", c.new);
+            c.select = c.select.start + by..c.select.end + by;
+            Some(c)
+        }
+        Cmd::Footnote => {
+            let mut n = 1;
+            while text.contains(&format!("[^{n}]")) {
+                n += 1;
+            }
+            let nl = t.nl;
+            let rest = t.get(sel.end..t.u.len());
+            let body = rest.trim_end_matches(['\n', '\r']);
+            let near = p.lines.iter().rev().find(|l| l.kind != Kind::Blank).is_some_and(|l| matches!(l.marker, Some(Marker::Note(_))));
+            let gap = if near { nl.to_owned() } else { format!("{nl}{nl}") };
+            let new = format!("[^{n}]{body}{gap}[^{n}]: {nl}");
+            let at = sel.end + len(&new) - nl.len();
+            Some(Change { range: sel.end..t.u.len(), new, select: at..at })
+        }
+        Cmd::MoveLines(up) => {
+            let ls = t.lines(&sel);
+            if ls.clone().any(|i| !p.lines[i].cells.is_empty()) && ls.len() == 1 {
+                return run(text, p, sel, Cmd::MoveRow(up));
+            }
+            let other = if up { ls.start.checked_sub(1)? } else { Some(ls.end).filter(|e| *e < p.lines.len())? };
+            if other + 1 == p.lines.len() && p.lines[other].full == 0 {
+                return None;
+            }
+            let (a, b) = if up { (other..other + 1, ls) } else { (ls, other..other + 1) };
+            let (ra, rb) = (t.span(&a), t.span(&b));
+            let (x, y, mid) = (t.get(ra.clone()), t.get(rb.clone()), t.get(ra.end..rb.start));
+            let by = if up { -(rb.start as isize - ra.start as isize) } else { (len(&y) + mid.len()) as isize };
+            let go = |s: usize| (s as isize + by).max(0) as usize;
+            Some(Change { range: ra.start..rb.end, new: format!("{y}{mid}{x}"), select: go(sel.start)..go(sel.end) })
+        }
+        Cmd::CopyLines => {
+            let r = t.span(&t.lines(&sel));
+            let s = t.get(r.clone());
+            let by = len(&s) + t.nl.len();
+            Some(Change { range: r.end..r.end, new: format!("{}{s}", t.nl), select: sel.start + by..sel.end + by })
+        }
+        Cmd::DeleteLines => {
+            let ls = t.lines(&sel);
+            if ls.len() == 1 && !p.lines[ls.start].cells.is_empty() {
+                return run(text, p, sel, Cmd::DeleteRow);
+            }
+            let mut r = t.span(&ls);
+            if let Some(n) = p.starts.get(ls.end) {
+                r.end = *n;
+            } else if ls.start > 0 {
+                r.start = p.starts[ls.start - 1] + p.lines[ls.start - 1].len;
+            }
+            Some(Change { select: r.start..r.start, range: r, new: String::new() })
+        }
+        Cmd::DeleteWord => {
+            let r = t.word(sel.start);
+            (!r.is_empty()).then(|| Change { select: r.start..r.start, range: r, new: String::new() })
+        }
+        Cmd::DeleteStyled => {
+            let r = styled_at(p, sel.start);
+            (!r.is_empty()).then(|| Change { select: r.start..r.start, range: r, new: String::new() })
+        }
+        Cmd::Indent(back) => {
+            let ls = t.lines(&sel);
+            let n = match &p.lines[ls.start].marker {
+                Some(Marker::Number(n)) => n.len() + 1,
+                Some(_) => 2,
+                None => 4,
+            };
+            let c = t.each(&sel, ls, |_, s| {
+                if back {
+                    let have = s.bytes().take_while(|b| *b == b' ').count().min(n);
+                    if have == 0 { s.strip_prefix('\t').map(str::to_owned).unwrap_or(s) } else { s[have..].to_owned() }
+                } else if s.is_empty() {
+                    s
+                } else {
+                    format!("{}{s}", " ".repeat(n))
+                }
+            });
+            Some(c)
+        }
+        Cmd::NewTable(rows, columns) => {
+            let row = |s: &str| format!("|{}", format!("{s}|").repeat(columns));
+            let nl = t.nl;
+            let mut s = format!("{}{nl}{}", row("  "), row(" --- "));
+            (1..rows).for_each(|_| s.push_str(&format!("{nl}{}", row("  "))));
+            let i = p.line_at(sel.end);
+            let (at, l) = (p.starts[i], &p.lines[i]);
+            let blank = l.kind == Kind::Blank;
+            let from = if blank { at } else { at + l.len };
+            let lead = if !blank {
+                format!("{nl}{nl}")
+            } else if i > 0 && p.lines[i - 1].kind != Kind::Blank {
+                nl.to_owned()
+            } else {
+                String::new()
+            };
+            let end = if p.lines.get(i + 1).is_none_or(|n| n.kind == Kind::Blank) { "" } else { nl };
+            let at = from + lead.len() + 2;
+            Some(Change { range: from..if blank { from + l.len } else { from }, new: format!("{lead}{s}{end}"), select: at..at })
+        }
+        _ => table(&t, sel, cmd),
+    }
+}
+
+fn wrap(t: &Text, sel: Range<usize>, a: &str, z: &str) -> Option<Change> {
+    let (la, lz) = (len(a), len(z));
+    let mut r = sel.clone();
+    let i = t.p.line_at(sel.start);
+    if r.is_empty() {
+        // Inside marks of this kind already: take them away.
+        let (l, s) = (&t.p.lines[i], t.p.starts[i]);
+        if let Some(out) = styled(l, sel.start - s) {
+            let whole = s + out.start..s + out.end;
+            let text = t.get(whole.clone());
+            if text.starts_with(a) && text.ends_with(z) && text.len() > a.len() + z.len() && sel.start > whole.start && sel.start < whole.end {
+                let inner = &text[a.len()..text.len() - z.len()];
+                let at = sel.start.saturating_sub(la).clamp(whole.start, whole.start + len(inner));
+                return Some(Change { range: whole, new: inner.to_owned(), select: at..at });
+            }
+        }
+        r = t.word(sel.start);
+        if r.is_empty() {
+            // Nothing between the marks yet: the same key leaves again.
+            if sel.start >= la && t.get(sel.start - la..sel.start) == a && t.get(sel.start..sel.start + lz) == z {
+                return Some(Change { range: sel.start - la..sel.start + lz, new: String::new(), select: sel.start - la..sel.start - la });
+            }
+            let at = sel.start + la;
+            return Some(Change { range: sel.clone(), new: format!("{a}{z}"), select: at..at });
+        }
+    }
+    let space = |i: usize| matches!(t.u[i], 32 | 9 | 10 | 13);
+    while r.start < r.end && space(r.start) {
+        r.start += 1;
+    }
+    while r.end > r.start && space(r.end - 1) {
+        r.end -= 1;
+    }
+    if r.is_empty() {
+        return None;
+    }
+    let ls = t.lines(&r);
+    if ls.len() > 1 {
+        // Marks do not reach over lines of a list or a table, so each gets its own.
+        let on = |s: &str| s.len() > a.len() + z.len() && s.starts_with(a) && s.ends_with(z);
+        let parts: Vec<(Range<usize>, String)> = ls
+            .clone()
+            .filter(|i| t.p.lines[*i].len > t.p.lines[*i].prefix && !matches!(t.p.lines[*i].kind, Kind::Row(_)))
+            .map(|i| {
+                let from = (t.p.starts[i] + t.p.lines[i].prefix).max(r.start);
+                let to = (t.p.starts[i] + t.p.lines[i].len).min(r.end);
+                (from..to, t.get(from..to))
+            })
+            .filter(|x| !x.1.trim().is_empty())
+            .collect();
+        let off = !parts.is_empty() && parts.iter().all(|x| on(&x.1));
+        let mut new = String::new();
+        let mut at = r.start;
+        for (p, s) in parts {
+            new.push_str(&t.get(at..p.start));
+            new.push_str(&if off { s[a.len()..s.len() - z.len()].to_owned() } else { format!("{a}{s}{z}") });
+            at = p.end;
+        }
+        new.push_str(&t.get(at..r.end));
+        let end = r.start + len(&new);
+        return Some(Change { select: r.start..end, range: r, new });
+    }
+    let s = t.get(r.clone());
+    // `*` is also half of `**`: count the marks before deciding.
+    let run = |c: u16, mut i: isize, by: isize| {
+        let mut n = 0;
+        while i >= 0 && t.u.get(i as usize) == Some(&c) {
+            n += 1;
+            i += by;
+        }
+        n
+    };
+    let first = a.encode_utf16().next()?;
+    let around = r.start >= la && t.get(r.start - la..r.start) == a && t.get(r.end..r.end + lz) == z && {
+        let (x, y) = (run(first, r.start as isize - 1, -1), run(first, r.end as isize, 1));
+        a != "*" || (x % 2 == 1 && y % 2 == 1)
+    };
+    let within = s.len() > a.len() + z.len() && s.starts_with(a) && s.ends_with(z) && (a != "*" || !s.starts_with("**") || s.starts_with("***"));
+    if around {
+        return Some(Change { range: r.start - la..r.end + lz, new: s, select: r.start - la..r.end - la });
+    }
+    if within {
+        let inner = s[a.len()..s.len() - z.len()].to_owned();
+        return Some(Change { select: r.start..r.start + len(&inner), range: r, new: inner });
+    }
+    // The cursor stays where it was in the word.
+    let select = if sel.is_empty() { sel.start + la..sel.start + la } else { r.start + la..r.end + la };
+    Some(Change { new: format!("{a}{s}{z}"), select, range: r })
+}
+
+fn clear(t: &Text, sel: Range<usize>) -> Option<Change> {
+    let ls = t.lines(&sel);
+    let range = t.span(&ls);
+    let mut new = String::new();
+    let mut at = range.start;
+    let (mut a, mut z) = (sel.start, sel.end);
+    for i in ls {
+        let (l, s) = (&t.p.lines[i], t.p.starts[i]);
+        for r in l.runs.iter().filter(|r| r.flags & MARK != 0 && r.flags != MARK) {
+            let hit = styled(l, r.range.start).is_some_and(|x| s + x.start <= sel.end && s + x.end >= sel.start) || r.flags & !MARK == 0;
+            if !hit {
+                continue;
+            }
+            let m = s + r.range.start..s + r.range.end;
+            new.push_str(&t.get(at..m.start));
+            for d in [(sel.start, &mut a), (sel.end, &mut z)] {
+                *d.1 -= d.0.clamp(m.start, m.end) - m.start;
+            }
+            at = m.end;
+        }
+    }
+    new.push_str(&t.get(at..range.end));
+    Some(Change { range, new, select: a..z }).filter(|c| c.new != t.get(c.range.clone()))
+}
+
+fn heading(t: &Text, sel: Range<usize>, cmd: Cmd) -> Option<Change> {
+    let mut ls = t.lines(&sel);
+    // A heading underlined with `===` becomes one with `#`.
+    if t.p.lines.get(ls.end).is_some_and(|l| l.kind == Kind::Underline) {
+        ls.end += 1;
+    }
+    let under = ls.clone().any(|i| t.p.lines[i].kind == Kind::Underline);
+    let level = |i: usize, n: usize| match t.p.lines[i].kind {
+        Kind::Heading(k) if n == 0 => k as usize,
+        _ => n,
+    };
+    let same = |k: u8| ls.clone().all(|i| matches!(t.p.lines[i].kind, Kind::Heading(n) if n == k) || matches!(t.p.lines[i].kind, Kind::Blank | Kind::Underline));
+    let plain = matches!(cmd, Cmd::Heading(k) if same(k));
+    let mut c = t.each(&sel, ls.clone(), |i, s| {
+        if matches!(t.p.lines[i].kind, Kind::Code { .. } | Kind::Fence { .. } | Kind::Row(_) | Kind::Meta) || (s.trim().is_empty() && ls.len() > 1) {
+            return s;
+        }
+        if t.p.lines[i].kind == Kind::Underline {
+            return "\0".into();
+        }
+        let quote = s.len() - s.trim_start_matches(['>', ' ']).len();
+        let quote = if t.p.lines[i].quote > 0 { quote } else { 0 };
+        let (q, rest) = s.split_at(quote);
+        let (n, mut body) = bare_heading(rest);
+        let now = level(i, n);
+        let want = match cmd {
+            Cmd::Heading(k) => if plain { 0 } else { k as usize },
+            Cmd::Raise => if now == 0 { 6 } else { (now - 1).max(1) },
+            _ => if now == 0 { 0 } else if now == 6 { 0 } else { now + 1 },
+        };
+        if want > 0 && n == 0 {
+            let m = mark(&body);
+            body = body[m..].to_owned();
+        }
+        if want == 0 { format!("{q}{body}") } else { format!("{q}{} {body}", "#".repeat(want)) }
+    });
+    if under {
+        c.new = c.new.replace("\r\n\0", "").replace("\n\0", "").replace('\0', "");
+        let end = c.range.start + len(&c.new);
+        c.select = c.select.start.min(end)..c.select.end.min(end);
+    }
+    Some(c)
+}
+
+fn list(t: &Text, sel: Range<usize>, kind: List) -> Option<Change> {
+    let ls = t.lines(&sel);
+    let is = |i: usize| match (&t.p.lines[i].marker, kind) {
+        (Some(Marker::Bullet), List::Bullet) | (Some(Marker::Number(_)), List::Number) | (Some(Marker::Task { .. }), List::Task) => true,
+        _ => t.p.lines[i].kind == Kind::Blank && ls.len() > 1,
+    };
+    let off = ls.clone().all(is);
+    let mut n = 0;
+    Some(t.each(&sel, ls.clone(), |i, s| {
+        let l = &t.p.lines[i];
+        if (s.trim().is_empty() && ls.len() > 1) || matches!(l.kind, Kind::Code { .. } | Kind::Fence { .. } | Kind::Row(_)) {
+            return s;
+        }
+        let quote = if l.quote > 0 { s.len() - s.trim_start_matches(['>', ' ']).len() } else { 0 };
+        let (q, rest) = s.split_at(quote);
+        let indent = rest.len() - rest.trim_start_matches([' ', '\t']).len();
+        let m = mark(rest).max(indent);
+        let body = bare_heading(&rest[m..]).1;
+        if off {
+            return format!("{q}{}{body}", &rest[..indent]);
+        }
+        n += 1;
+        let mark = match kind {
+            List::Bullet => "- ".to_owned(),
+            List::Number => format!("{n}. "),
+            List::Task => "- [ ] ".to_owned(),
+        };
+        format!("{q}{}{mark}{body}", &rest[..indent])
+    }))
+}
+
+fn table(t: &Text, sel: Range<usize>, cmd: Cmd) -> Option<Change> {
+    let i = t.p.line_at(sel.start);
+    let tb = t.p.tables.iter().find(|b| b.lines.contains(&i))?;
+    let l = &t.p.lines[i];
+    let rel = sel.start - t.p.starts[i];
+    let nl = t.nl;
+    let mut col = l.cells.partition_point(|c| c.outer.end < rel).min(tb.aligns.len().saturating_sub(1));
+    let mut row = i - tb.lines.start;
+    let lead = t.get(t.p.starts[i]..t.p.starts[i] + l.prefix.min(l.len));
+    let lead = lead.trim_end_matches('|').to_owned();
+    // Every row, with as many cells as there are columns.
+    let mut rows: Vec<Vec<String>> = tb
+        .lines
+        .clone()
+        .map(|i| {
+            let (l, s) = (&t.p.lines[i], t.p.starts[i]);
+            let mut r: Vec<String> = l.cells.iter().map(|c| t.get(s + c.inner.start..s + c.inner.end)).collect();
+            r.resize(tb.aligns.len(), String::new());
+            r
+        })
+        .collect();
+    let range = t.span(&tb.lines);
+    match cmd {
+        Cmd::DeleteTable => {
+            let end = t.p.starts.get(tb.lines.end).copied().unwrap_or(range.end);
+            return Some(Change { select: range.start..range.start, range: range.start..end, new: String::new() });
+        }
+        Cmd::Row { below } => {
+            // Above the first row there is only its heading.
+            let at = if row < 2 { 2 } else { row + usize::from(below) };
+            rows.insert(at.min(rows.len()), vec![String::new(); tb.aligns.len()]);
+            (row, col) = (at, 0);
+        }
+        Cmd::DeleteRow => {
+            if row < 2 {
+                return None;
+            }
+            rows.remove(row);
+            row = if row < rows.len() { row } else { row - 1 };
+            if row == 1 {
+                row = 0;
+            }
+        }
+        Cmd::MoveRow(up) => {
+            // The heading row trades places with the first one below it.
+            let to = match (row, up) {
+                (0, true) => return None,
+                (0, false) => 2,
+                (2, true) => 0,
+                (r, true) => r - 1,
+                (r, false) => r + 1,
+            };
+            if to >= rows.len() {
+                return None;
+            }
+            rows.swap(row, to);
+            row = to;
+        }
+        Cmd::Column { right } => {
+            let at = col + usize::from(right);
+            for (n, r) in rows.iter_mut().enumerate() {
+                r.insert(at, if n == 1 { "---".into() } else { String::new() });
+            }
+            col = at;
+        }
+        Cmd::DeleteColumn => {
+            if tb.aligns.len() < 2 {
+                return run_delete(t, tb);
+            }
+            rows.iter_mut().for_each(|r| {
+                r.remove(col);
+            });
+            col = col.min(tb.aligns.len() - 2);
+        }
+        Cmd::MoveColumn(left) => {
+            let to = if left { col.checked_sub(1)? } else { Some(col + 1).filter(|c| *c < tb.aligns.len())? };
+            rows.iter_mut().for_each(|r| r.swap(col, to));
+            col = to;
+        }
+        Cmd::Align(a) => {
+            rows[1][col] = match a {
+                None => "---",
+                Some(Align::Left) => ":---",
+                Some(Align::Center) => ":---:",
+                Some(Align::Right) => "---:",
+            }
+            .into();
+        }
+        _ => return None,
+    }
+    let mut new = String::new();
+    let mut at = range.start;
+    for (n, r) in rows.iter().enumerate() {
+        if n > 0 {
+            new.push_str(nl);
+        }
+        new.push_str(&lead);
+        new.push('|');
+        for (k, c) in r.iter().enumerate() {
+            if (n, k) == (row, col) {
+                at = range.start + len(&new) + 1;
+            }
+            new.push_str(&if c.is_empty() { "  |".into() } else { format!(" {c} |") });
+        }
+    }
+    Some(Change { range, new, select: at..at })
+}
+
+fn run_delete(t: &Text, tb: &Table) -> Option<Change> {
+    let r = t.span(&tb.lines);
+    Some(Change { select: r.start..r.start, range: r, new: String::new() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `|` is the cursor, or `<` and `>` the ends of the selection.
+    fn go(src: &str, cmd: Cmd) -> String {
+        let (a, z, text) = match src.split_once('^') {
+            Some((x, y)) if !y.contains('^') => (len(x), len(x), format!("{x}{y}")),
+            _ => {
+                let p: Vec<&str> = src.split('^').collect();
+                (len(p[0]), len(p[0]) + len(p[1]), p.concat())
+            }
+        };
+        let p = parse(&text);
+        let Some(c) = run(&text, &p, a..z, cmd) else { return "none".into() };
+        let mut u: Vec<u16> = text.encode_utf16().collect();
+        u.splice(c.range, c.new.encode_utf16());
+        let cut = |r: Range<usize>| String::from_utf16(&u[r]).unwrap();
+        if c.select.is_empty() {
+            format!("{}^{}", cut(0..c.select.start), cut(c.select.start..u.len()))
+        } else {
+            format!("{}^{}^{}", cut(0..c.select.start), cut(c.select.clone()), cut(c.select.end..u.len()))
+        }
+    }
+
+    const BOLD: Cmd = Cmd::Wrap("**", "**");
+    const ITALIC: Cmd = Cmd::Wrap("*", "*");
+
+    #[test]
+    fn marks_go_on_and_off() {
+        assert_eq!(go("a wo^rd b", BOLD), "a **wo^rd** b");
+        assert_eq!(go("a **wo^rd** b", BOLD), "a wo^rd b");
+        assert_eq!(go("a **^word^** b", BOLD), "a ^word^ b");
+        assert_eq!(go("a ^**word**^ b", BOLD), "a ^word^ b");
+        assert_eq!(go("a **^word^** b", ITALIC), "a ***^word^*** b");
+        assert_eq!(go("a ***^word^*** b", ITALIC), "a **^word^** b");
+        assert_eq!(go("a ^ b", BOLD), "a **^** b");
+        assert_eq!(go("a **^** b", BOLD), "a ^ b");
+        assert_eq!(go("a^ word ^b", BOLD), "a **^word^** b");
+        assert_eq!(go("- ^one\n- two^", BOLD), "- ^**one**\n- **two**^");
+        assert_eq!(go("- ^**one**\n- **two**^", BOLD), "- ^one\n- two^");
+        assert_eq!(go("नम^स्ते", BOLD), "**नम^स्ते**");
+        assert_eq!(go("a **b** `c^` d", Cmd::Clear), "a **b** c^ d");
+        assert_eq!(go("^a **b** [c](d)^ e", Cmd::Clear), "^a b c^ e");
+        assert_eq!(go("wo^rd", Cmd::Wrap("<u>", "</u>")), "<u>wo^rd</u>");
+        assert_eq!(go("<u>wo^rd</u>", Cmd::Wrap("<u>", "</u>")), "wo^rd");
+    }
+
+    #[test]
+    fn headings_and_lists() {
+        assert_eq!(go("o^ne", Cmd::Heading(2)), "## o^ne");
+        assert_eq!(go("## o^ne", Cmd::Heading(2)), "o^ne");
+        assert_eq!(go("## o^ne ##", Cmd::Heading(3)), "### ^one");
+        assert_eq!(go("- o^ne", Cmd::Heading(1)), "# o^ne");
+        assert_eq!(go("o^ne\n===\nx", Cmd::Heading(2)), "## o^ne\nx");
+        assert_eq!(go("## o^ne", Cmd::Raise), "# o^ne");
+        assert_eq!(go("###### o^ne", Cmd::Lower), "o^ne");
+        assert_eq!(go("> o^ne", Cmd::Heading(1)), "> # o^ne");
+        assert_eq!(go("^one\n\ntwo^", Cmd::List(List::Number)), "1. ^one\n\n2. two^");
+        assert_eq!(go("- o^ne", Cmd::List(List::Task)), "- [ ] o^ne");
+        assert_eq!(go("- [x] o^ne", Cmd::List(List::Task)), "o^ne");
+        assert_eq!(go("  1. o^ne", Cmd::List(List::Bullet)), "  - o^ne");
+        assert_eq!(go("^", Cmd::List(List::Bullet)), "- ^");
+        assert_eq!(go("^a\nb^", Cmd::Quote), "> ^a\n> b^");
+        assert_eq!(go("> ^a\n> b^", Cmd::Quote), "^a\nb^");
+        assert_eq!(go("a^", Cmd::Alert(0)), "> [!NOTE]\n> a^");
+        assert_eq!(go("> [!NOTE^]\n> a", Cmd::Alert(3)), "> [!WARNING^]\n> a");
+        assert_eq!(go("^", Cmd::Fence("```")), "```^\n\n```");
+        assert_eq!(go("^a\nb^", Cmd::Fence("```")), "```\n^a\nb^\n```");
+        assert_eq!(go("a^b\n", Cmd::Footnote), "a[^1]b\n\n[^1]: ^\n".replacen("[^1]b", "[@1]b", 1).replace("[^1]:", "[@1]:").replace("[@", "[^"));
+    }
+
+    #[test]
+    fn lines_move() {
+        assert_eq!(go("a\nb^b\nc", Cmd::MoveLines(true)), "b^b\na\nc");
+        assert_eq!(go("a\r\nb^b\r\nc", Cmd::MoveLines(false)), "a\r\nc\r\nb^b");
+        assert_eq!(go("a^\n", Cmd::MoveLines(false)), "none");
+        assert_eq!(go("a^a\nb", Cmd::CopyLines), "aa\na^a\nb");
+        assert_eq!(go("a\nb^b\nc", Cmd::DeleteLines), "a\n^c");
+        assert_eq!(go("a\nb^b", Cmd::DeleteLines), "a^");
+        assert_eq!(go("1. ^a\n2. b^", Cmd::Indent(false)), "   1. ^a\n   2. b^");
+        assert_eq!(go("   1. ^a\n   2. b^", Cmd::Indent(true)), "1. ^a\n2. b^");
+    }
+
+    const T: &str = "x\n\n| a | b |\n| --- | :-: |\n| 1 | 2^ |\n| 3 | `4\\|` |\n";
+
+    #[test]
+    fn tables_change_shape() {
+        assert_eq!(go(T, Cmd::Row { below: true }), "x\n\n| a | b |\n| --- | :-: |\n| 1 | 2 |\n| ^ |  |\n| 3 | `4\\|` |\n");
+        assert_eq!(go(T, Cmd::Column { right: false }), "x\n\n| a |  | b |\n| --- | --- | :-: |\n| 1 | ^ | 2 |\n| 3 |  | `4\\|` |\n");
+        assert_eq!(go(T, Cmd::DeleteColumn), "x\n\n| a |\n| --- |\n| ^1 |\n| 3 |\n");
+        assert_eq!(go(T, Cmd::DeleteRow), "x\n\n| a | b |\n| --- | :-: |\n| 3 | ^`4\\|` |\n");
+        assert_eq!(go(T, Cmd::MoveRow(true)), "x\n\n| 1 | ^2 |\n| --- | :-: |\n| a | b |\n| 3 | `4\\|` |\n");
+        assert_eq!(go(T, Cmd::MoveLines(false)), "x\n\n| a | b |\n| --- | :-: |\n| 3 | `4\\|` |\n| 1 | ^2 |\n");
+        assert_eq!(go(T, Cmd::MoveColumn(true)), "x\n\n| b | a |\n| :-: | --- |\n| ^2 | 1 |\n| `4\\|` | 3 |\n");
+        assert_eq!(go(T, Cmd::Align(Some(Align::Right))), "x\n\n| a | b |\n| --- | ---: |\n| 1 | ^2 |\n| 3 | `4\\|` |\n");
+        assert_eq!(go(T, Cmd::DeleteTable), "x\n\n^");
+        assert_eq!(go("> | a |\n> | - |\n> | ^b |", Cmd::Column { right: true }), "> | a |  |\n> | - | --- |\n> | b | ^ |");
+        assert_eq!(go("a^", Cmd::NewTable(2, 2)), "a\n\n| ^ |  |\n| --- | --- |\n|  |  |");
+        assert_eq!(go("a | b\n-|-\n1^", Cmd::Row { below: true }), "| a | b |\n| - | - |\n| 1 |  |\n| ^ |  |");
+    }
+
+    /// Every command on every place of a hard text gives a valid change.
+    #[test]
+    fn commands_hold_anywhere() {
+        let text = "# é **a** ==b==\n\n> [!TIP]\n> - [ ] 👩🏽‍💻 `c`\n\n1. x[^1]\n   - नमस्ते\n\n| a | b |\n|---|---|\n| [ ] | *c* <br> |\n\nT\n===\n```rust\nfn a()\n```\n[^1]: n\n\n---\n";
+        for text in [text.to_owned(), text.replace('\n', "\r\n")] {
+            let p = parse(&text);
+            let u: Vec<u16> = text.encode_utf16().collect();
+            let cmds = [
+                BOLD, ITALIC, Cmd::Clear, Cmd::Heading(0), Cmd::Heading(3), Cmd::Raise, Cmd::Lower, Cmd::Quote, Cmd::List(List::Bullet), Cmd::List(List::Number), Cmd::List(List::Task),
+                Cmd::Fence("```"), Cmd::Insert("---"), Cmd::Alert(1), Cmd::Footnote, Cmd::MoveLines(true), Cmd::MoveLines(false), Cmd::CopyLines, Cmd::DeleteLines, Cmd::DeleteWord, Cmd::DeleteStyled,
+                Cmd::Indent(true), Cmd::Indent(false), Cmd::NewTable(3, 3), Cmd::Row { below: false }, Cmd::Column { right: true }, Cmd::DeleteRow, Cmd::DeleteColumn, Cmd::MoveRow(false), Cmd::MoveColumn(false), Cmd::Align(None),
+            ];
+            for a in 0..=u.len() {
+                for z in [a, (a + 7).min(u.len()), u.len()] {
+                    for c in cmds {
+                        let Some(d) = run(&text, &p, a..z, c) else { continue };
+                        assert!(d.range.start <= d.range.end && d.range.end <= u.len(), "{c:?} {a}");
+                        let total = u.len() - d.range.len() + len(&d.new);
+                        assert!(d.select.start <= d.select.end && d.select.end <= total, "{c:?} {a} {z} {d:?} {total}");
+                        assert!(!d.new.contains('\0') && (!text.contains('\r') || !d.new.replace("\r\n", "").contains(['\r', '\n'])), "{c:?}");
+                    }
+                }
+            }
+        }
+    }
+}

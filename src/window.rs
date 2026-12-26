@@ -4,7 +4,7 @@ use crate::editor::{Host, TextDelegate, TextView, is_markdown};
 use crate::pictures::{is_picture, percent_encode, relative};
 use crate::theme::{TEXT, colors, font};
 use catchword::doc::{Change, Doc, Locked, Saved};
-use catchword::markdown::{front_matter, words};
+use catchword::markdown::{Marker, front_matter, words, words_in};
 use catchword::watch::{Seen, Watch, watch};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
@@ -249,18 +249,24 @@ impl Host for Page {
                 self.note("That link can’t be opened.");
             }
         } else if let Some(slug) = link.strip_prefix('#') {
-            let p = self.view.core().parsed.borrow().clone();
-            match p.headings.iter().position(|h| slugify(&h.text) == slug.to_lowercase()) {
-                Some(h) => self.go_to(h),
-                None => self.note("No heading has that name."),
-            }
+            self.go_name(&crate::pictures::percent_decode(slug));
         } else {
             // Another Markdown file next to this one. Nothing else is opened.
-            let file = link.split('#').next().unwrap_or_default().replace("%20", " ");
-            let path = self.doc.borrow().path().parent().map(|d| d.join(&file));
-            match path.filter(|p| is_markdown(p) && p.is_file()) {
-                Some(p) => crate::app::open(&p),
-                None => self.note("That link can’t be opened."),
+            let (file, name) = link.split_once('#').unwrap_or((link, ""));
+            let mut path = self.path().parent().unwrap_or(Path::new("/")).join(crate::pictures::percent_decode(file));
+            if path.extension().is_none() && !path.exists() {
+                path.set_extension("md");
+            }
+            if !is_markdown(&path) {
+                self.note("That link can’t be opened.");
+            } else if path.is_file() {
+                crate::app::open(&path);
+                let real = std::fs::canonicalize(&path).unwrap_or(path);
+                if let Some(p) = crate::app::pages().iter().find(|p| p.path() == real && !name.is_empty()) {
+                    p.go_name(&crate::pictures::percent_decode(name));
+                }
+            } else {
+                self.offer(&path);
             }
         }
     }
@@ -335,10 +341,6 @@ impl Host for Page {
     }
 }
 
-fn slugify(s: &str) -> String {
-    s.to_lowercase().chars().filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_')).map(|c| if c == ' ' { '-' } else { c }).collect()
-}
-
 pub fn later(seconds: f64, f: impl Fn() + 'static) -> Retained<NSTimer> {
     let b = block2::RcBlock::new(move |_: NonNull<NSTimer>| f());
     // SAFETY: the timer runs on the main run loop, the only thread that uses the block.
@@ -368,6 +370,44 @@ fn put(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
 }
 
 impl Page {
+    /// Goes to a heading by its name in a link, or to a footnote.
+    fn go_name(&self, name: &str) {
+        let p = self.view.parsed();
+        if let Some(n) = name.strip_prefix("fn-") {
+            match p.lines.iter().position(|l| matches!(&l.marker, Some(Marker::Note(m)) if m == n)) {
+                Some(i) => {
+                    self.view.setSelectedRange(NSRange::new(p.starts[i] + p.lines[i].prefix, 0));
+                    self.view.scrollRangeToVisible(NSRange::new(p.starts[i], 0));
+                }
+                None => self.note("That footnote has no text."),
+            }
+            return;
+        }
+        let low = name.to_lowercase();
+        match catchword::html::slugs(&p.headings).iter().position(|s| *s == low) {
+            Some(h) => self.go_to(h),
+            None => self.note("No heading has that name."),
+        }
+    }
+
+    /// A link to a file that is not there yet.
+    fn offer(&self, path: &Path) {
+        let a = NSAlert::new(self.view.mtm());
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        a.setMessageText(&NSString::from_str(&format!("Make “{name}”?")));
+        a.setInformativeText(ns_string!("The link leads to a file that isn’t there."));
+        a.addButtonWithTitle(ns_string!("Make File"));
+        a.addButtonWithTitle(ns_string!("Cancel"));
+        if a.runModal() != NSAlertFirstButtonReturn {
+            return;
+        }
+        let made = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| catchword::doc::write_new(path, b"", false));
+        match made {
+            Ok(()) => crate::app::open(path),
+            Err(e) => self.note(&format!("It can’t be made. {}.", reason(&e))),
+        }
+    }
+
     /// Pictures are named from the file's folder, so the file needs one.
     fn named_first(&self) -> bool {
         if !self.is_draft() {
@@ -464,7 +504,7 @@ impl Page {
                 NSWorkspace::sharedWorkspace().activateFileViewerSelectingURLs(&NSArray::from_retained_slice(&[u]));
             }
             (1, Some(f)) => {
-                let b = NSPasteboard::generalPasteboard();
+                let b = crate::commands::board();
                 b.clearContents();
                 let place = crate::pictures::Place::File(f.clone());
                 if let Some(i) = crate::pictures::image(&place, true) {
@@ -1229,14 +1269,28 @@ impl Page {
 
     pub fn count(&self) {
         let core = self.view.core();
-        let n = words(&core.text.borrow(), &core.parsed.borrow());
-        let mut s = n.to_string();
-        let mut i = s.len();
-        while i > 3 {
-            i -= 3;
-            s.insert(i, ',');
+        let (text, sel) = (core.text.borrow().clone(), self.view.selected());
+        let all = sel.length == 0;
+        let shown = self.view.shown(if all { NSRange::new(0, text.encode_utf16().count()) } else { sel });
+        let n = if all { words(&text, &core.parsed.borrow()) } else { words_in(&shown) };
+        let thousands = |n: usize| {
+            let mut s = n.to_string();
+            let mut i = s.len();
+            while i > 3 {
+                i -= 3;
+                s.insert(i, ',');
+            }
+            s
+        };
+        let some = |n: usize, one: &str| format!("{} {one}{}", thousands(n), if n == 1 { "" } else { "s" });
+        let letters = shown.chars().filter(|c| !matches!(c, '\n' | '\r')).count();
+        let lines = shown.trim_end().lines().count();
+        // As many words a minute as most people read.
+        let mut s = format!("{}, {}, {}", some(n, "word"), some(letters, "character"), some(lines, "line"));
+        if n >= 240 {
+            s.push_str(&format!(", {} to read", some((n + 120) / 240, "minute")));
         }
-        self.note(&format!("{s} word{}", if n == 1 { "" } else { "s" }));
+        self.note(&if all { s } else { format!("Selected: {s}") });
     }
 
     /// The next heading, set at the foot of the page as printers did.

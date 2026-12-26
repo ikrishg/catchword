@@ -261,6 +261,23 @@ fn step(cmd: &str, rest: &str) -> f64 {
                 println!("{:?} title={:?} tabs={t} draft={}", p.path().file_name().unwrap(), p.window.title().to_string(), p.is_draft());
             }
         }
+        // Any command of the Format menu, by its name.
+        "format" => println!("{rest}: {}", v.by_name(rest)),
+        "link" => v.make_link(),
+        "copy" => {
+            v.copy_as(match rest {
+                "md" => crate::commands::Copy::Markdown,
+                "html" => crate::commands::Copy::Html,
+                "words" => crate::commands::Copy::Words,
+                _ => crate::commands::Copy::Usual,
+            });
+        }
+        "complete" => println!("{:?}", v.completions()),
+        "set" => {
+            let (k, x) = rest.split_once(' ').unwrap();
+            crate::settings::store().setBool_forKey(x == "on", &NSString::from_str(k));
+            app::settings_changed();
+        }
         "settings" => crate::settings::show(mtm),
         "save" => println!("saved {}", p.save()),
         "text" => println!("{:?}", v.text()),

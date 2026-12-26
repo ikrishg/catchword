@@ -1,6 +1,7 @@
 //! The application: windows, menus and settings.
 
 use crate::editor::tick_selector;
+use crate::commands;
 use crate::settings::{on, store as settings};
 use crate::theme::{DEFAULT_SIZE, SIZES};
 use crate::window::{Page, explain};
@@ -438,6 +439,21 @@ define_class!(
             }
         }
 
+        #[unsafe(method(addPicture:))]
+        fn add_picture(&self, _s: Option<&AnyObject>) {
+            let Some(p) = front() else { return };
+            let panel = NSOpenPanel::openPanel(self.mtm());
+            panel.setAllowsMultipleSelection(true);
+            if panel.runModal() == NSModalResponseOK {
+                let files: Vec<PathBuf> = panel.URLs().iter().filter_map(|u| u.path()).map(|p| PathBuf::from(p.to_string())).collect();
+                if files.iter().all(|f| crate::pictures::is_picture(f)) {
+                    p.add_pictures(&files, p.view.selected().location);
+                } else {
+                    alert("That isn’t a picture.", "Pictures can be PNG, JPEG, GIF, WebP, HEIC, AVIF, TIFF, BMP or SVG files.");
+                }
+            }
+        }
+
         #[unsafe(method(webPictures:))]
         fn web_pictures(&self, _s: Option<&AnyObject>) {
             if let Some(p) = front() {
@@ -569,7 +585,7 @@ define_class!(
                 Some(a) if a == sel!(reopenClosed:) => CLOSED.with_borrow(|c| !c.is_empty()),
                 Some(a) if [sel!(renameFile:), sel!(moveFile:), sel!(duplicateFile:)].contains(&a) => front().is_some_and(|p| !p.is_draft()),
                 Some(a)
-                    if [sel!(outline:), sel!(countWords:), sel!(saveNow:), sel!(saveAs:), sel!(printFile:), sel!(closeAllTabs:), sel!(showInFinder:)].contains(&a) =>
+                    if [sel!(outline:), sel!(countWords:), sel!(saveNow:), sel!(saveAs:), sel!(addPicture:), sel!(printFile:), sel!(closeAllTabs:), sel!(showInFinder:)].contains(&a) =>
                 {
                     front().is_some()
                 }
@@ -671,9 +687,23 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
     add(&m, "Cut", sel!(cut:), "x");
     add(&m, "Copy", sel!(copy:), "c");
     add(&m, "Paste", sel!(paste:), "v");
-    add(&m, "Select All", sel!(selectAll:), "a");
+    let (ci, cm) = menu("Copy As");
+    add(&cm, "Markdown", sel!(copyMarkdown:), "C");
+    add(&cm, "HTML", sel!(copyHTML:), "");
+    add(&cm, "Plain Text", sel!(copyWords:), "");
+    m.addItem(&ci);
+    add(&m, "Paste as Plain Text", sel!(pastePlain:), "V");
     line(&m);
-    add(&m, "Tick or Untick", tick_selector(), "\r");
+    let (li, lm) = menu("Lines");
+    commands::fill(&lm, commands::LINES);
+    m.addItem(&li);
+    let (ei, em) = menu("Select");
+    add(&em, "All", sel!(selectAll:), "a");
+    add(&em, "Line", sel!(selectParagraph:), "l");
+    add(&em, "Word", sel!(selectWord:), "d");
+    add(&em, "Styled Words", sel!(selectStyled:), "e").setKeyEquivalentModifierMask(M::Command | M::Control);
+    add(&em, "Show Selection", sel!(centerSelectionInVisibleArea:), "j");
+    m.addItem(&ei);
     line(&m);
     let (fi, fm) = menu("Find");
     for (t, tag, k, mask) in [
@@ -694,9 +724,36 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
     m.addItem(&si);
     bar.addItem(&i);
 
+    let (i, m) = menu("Format");
+    commands::fill(&m, commands::STYLES);
+    line(&m);
+    for (title, items) in [("Heading", commands::HEADINGS), ("Lists and Blocks", commands::BLOCKS)] {
+        let (i, sub) = menu(title);
+        commands::fill(&sub, items);
+        m.addItem(&i);
+    }
+    add(&m, "Tick or Untick", tick_selector(), "\r");
+    bar.addItem(&i);
+
+    let (i, m) = menu("Insert");
+    add(&m, "Link", sel!(makeLink:), "k");
+    add(&m, "Picture…", sel!(addPicture:), "i").setKeyEquivalentModifierMask(M::Command | M::Control);
+    add(&m, "Table", sel!(newTable:), "t").setKeyEquivalentModifierMask(M::Command | M::Option);
+    commands::fill(&m, commands::INSERT);
+    let (ai, am) = menu("Callout");
+    commands::fill(&am, commands::ALERT);
+    m.addItem(&ai);
+    add(&m, "Front Matter", sel!(frontMatter:), "");
+    line(&m);
+    let (ti, tm) = menu("Table");
+    commands::fill(&tm, commands::TABLE);
+    ti.setTitle(ns_string!("Change Table"));
+    m.addItem(&ti);
+    bar.addItem(&i);
+
     let (i, m) = menu("View");
     add(&m, "Outline", sel!(outline:), "O");
-    add(&m, "Word Count", sel!(countWords:), "C");
+    add(&m, "Word Count", sel!(countWords:), "I");
     add(&m, "Show Markdown", sel!(showMarks:), "/");
     add(&m, "Pictures from the Web", sel!(webPictures:), "");
     line(&m);
@@ -705,7 +762,7 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
     same.setHidden(true);
     same.setAllowsKeyEquivalentWhenHidden(true);
     add(&m, "Smaller Text", sel!(smaller:), "-");
-    add(&m, "Actual Size", sel!(actualSize:), "0");
+    add(&m, "Actual Size", sel!(actualSize:), "0").setKeyEquivalentModifierMask(M::Command | M::Shift);
     line(&m);
     let (ai, am) = menu("Appearance");
     for (n, t) in ["Like the Mac", "Light", "Dark"].iter().enumerate() {

@@ -17,34 +17,35 @@ Checked against [Typora's own documentation](https://support.typora.io) on 26 De
 | | Bullet and numbered lists, nested | has it | |
 | | Task lists, ticked by a click | has it | Also in table cells |
 | | Code blocks | has it | |
-| | Code blocks: colours by language | not yet | |
+| | Code blocks: colours by language | differs | About 80 language names; comments, strings and the language's own words |
 | | Code blocks: line numbers | not yet | |
 | | Code blocks: copy the contents | not yet | |
 | | Tables, with alignment | has it | |
-| | Table: add, delete and move rows and columns | not yet | Return adds a row |
-| | Table: set the alignment, change the size | not yet | |
-| | Footnotes | not yet | |
+| | Table: add, delete and move rows and columns | has it | Return adds a row |
+| | Table: set the alignment | has it | |
+| | Table: drag to change its size | differs | Rows and columns are added one at a time |
+| | Footnotes | differs | A click goes to the text of the note; no preview |
 | | Horizontal rules | has it | |
-| | YAML front matter | has it | |
+| | YAML front matter | has it | TOML as well |
 | | `[toc]` | differs | Leaves out a title that stands alone at the top |
-| | Callouts (GitHub alerts) | not yet | |
+| | Callouts (GitHub alerts) | has it | |
 | | Links, reference links, bare addresses | has it | |
-| | Links to headings and other Markdown files | has it | |
+| | Links to headings and other Markdown files | has it | A link to a missing file offers to make it |
 | | Emphasis, strong, code, strikethrough | has it | |
-| | Highlight, superscript, subscript | not yet | |
-| | Underline, `<kbd>` and other inline HTML | not yet | |
+| | Highlight, superscript, subscript | has it | Each can be turned off; `x^2^` and `H~2~O` start off |
+| | Underline, `<kbd>` and other inline HTML | has it | `u` `kbd` `mark` `sub` `sup` `b` `i` `s` `a` `br` `img`; others show as source |
 | | HTML blocks, video and embeds | differs | Shown as source, never run |
-| | Emoji names, with completion | not yet | |
+| | Emoji names, with completion | has it | |
 | **Editing** | | | |
 | | Undo and redo | has it | |
-| | Auto pair | not yet | |
-| | Smart punctuation | not yet | |
-| | Shortcuts for headings, lists, quotes, code and styles | not yet | |
-| | Select or delete a word, line or block | not yet | |
-| | Move a line up or down | not yet | |
+| | Auto pair | has it | |
+| | Smart punctuation | has it | Off until turned on; changes what is in the file |
+| | Shortcuts for headings, lists, quotes, code and styles | has it | Mostly the same keys. Text size keeps the Mac's own, so raising a heading is Control-Command-= |
+| | Select or delete a word, line or styled words | has it | |
+| | Move, copy or delete a line | has it | Control-Command with the arrows; also table rows |
 | | Indent and outdent lists | has it | |
-| | Paste rich text as Markdown | not yet | |
-| | Copy as Markdown, HTML and rich text | not yet | |
+| | Paste rich text as Markdown | has it | |
+| | Copy as Markdown, HTML, plain and rich text | has it | |
 | | Text snippets | not yet | |
 | | Spelling | has it | The Mac's own |
 | | Find and replace | has it | The Mac's own find bar |
@@ -80,7 +81,7 @@ Checked against [Typora's own documentation](https://support.typora.io) on 26 De
 | | Zoom | has it | As text size |
 | | Always on top | not yet | |
 | | Word count | has it | On request |
-| | Characters, lines, reading time, selection | not yet | |
+| | Characters, lines, reading time, selection | has it | |
 | | Light and dark | has it | |
 | | Themes in CSS | differs | Not possible without a web view |
 | **Out and in** | | | |

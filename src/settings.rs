@@ -29,6 +29,14 @@ pub fn picture_folder() -> isize {
 const GROUPS: &[(&str, &[Switch])] = &[
     ("Files", &[switch("OpenInTabs", "Open files in tabs", false)]),
     (
+        "Writing",
+        &[
+            switch("Pairs", "Close brackets and quotes", true),
+            switch("Smart", "Curly quotes, dashes and dots", false),
+            switch("RichPaste", "Paste rich text as Markdown", true),
+        ],
+    ),
+    (
         "Markdown",
         &[
             switch("Highlight", "==Highlight==", true),

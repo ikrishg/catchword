@@ -658,13 +658,14 @@ pub fn parse_with(text: &str, extras: Extras) -> Parsed {
                         }
                         let l = &mut raw[lines.start];
                         let s = &b[..l.end];
-                        let mut i = r.start;
+                        let from = r.start + s.get(r.start..).unwrap_or(&[]).iter().take_while(|c| matches!(c, b' ' | b'\t')).count();
+                        let mut i = from;
                         while i < s.len() && s[i].is_ascii_digit() {
                             i += 1;
                         }
-                        let ordered = i > r.start;
+                        let ordered = i > from;
                         i = (i + 1).min(l.end);
-                        let marker = if ordered { Marker::Number(text[r.start..i].to_owned()) } else { Marker::Bullet };
+                        let marker = if ordered { Marker::Number(text[from.min(i)..i].to_owned()) } else { Marker::Bullet };
                         let mut spaces = 0;
                         while i < s.len() && matches!(s[i], b' ' | b'\t') && spaces < 4 {
                             i += 1;
@@ -1133,12 +1134,16 @@ pub fn words(text: &str, parsed: &Parsed) -> usize {
         }
         take(at..l.len);
         let row = !l.cells.is_empty();
-        count += shown
-            .split(|c: char| c.is_whitespace() || (row && c == '|'))
-            .filter(|w| w.chars().any(char::is_alphanumeric))
-            .count();
+        count += words_in(&if row { shown.replace('|', " ") } else { shown });
     }
     count
+}
+
+/// Words in plain text. A Chinese or Japanese character counts as one.
+pub fn words_in(s: &str) -> usize {
+    let wide = |c: char| matches!(c, '\u{3040}'..='\u{30FF}' | '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}' | '\u{20000}'..='\u{3FFFF}');
+    let own = s.chars().filter(|c| wide(*c)).count();
+    own + s.split(|c: char| c.is_whitespace() || wide(c)).filter(|w| w.chars().any(char::is_alphanumeric)).count()
 }
 
 #[cfg(test)]
@@ -1186,6 +1191,20 @@ mod tests {
         assert_eq!(p.lines[7].objects, [Object { range: 0..6, what: What::Emoji("🎉") }, Object { range: 26..30, what: What::Break }]);
         let p = parse_with("x^2^ H~2~ ~~no~~", Extras { scripts: true, ..Extras::default() });
                 assert!(p.lines[0].runs.iter().any(|r| r.flags == SUP) && p.lines[0].runs.iter().any(|r| r.flags == SUB) && p.lines[0].runs.iter().any(|r| r.flags == STRIKE));
+    }
+
+    #[test]
+    fn indented_items_keep_their_numbers() {
+        let p = parse("   1. a\n   2. b\n");
+        let n: Vec<_> = p.lines.iter().map(|l| (l.marker.clone(), l.prefix)).collect();
+        assert_eq!(n[..2], [(Some(Marker::Number("1.".into())), 6), (Some(Marker::Number("2.".into())), 6)]);
+    }
+
+    #[test]
+    fn counts_other_scripts() {
+        assert_eq!(words_in("two words"), 2);
+        assert_eq!(words_in("你好 world, おは"), 5);
+        assert_eq!(words_in("नमस्ते दुनिया"), 2);
     }
 
     #[test]

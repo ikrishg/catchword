@@ -2,6 +2,7 @@
 //! marks are hidden by giving them no glyph, never by taking them out, and
 //! table cells are the row's own characters set side by side.
 
+use crate::commands::{Copy, table_menu};
 use crate::pictures::{self, Place, State};
 use crate::theme::{self, Face, MONO, TEXT, colors, font};
 use catchword::code::{COMMENT, STRING, WORD};
@@ -97,6 +98,7 @@ pub struct Core {
     styles: RefCell<HashMap<u32, Retained<NSParagraphStyle>>>,
     widths: RefCell<HashMap<(bool, bool, u16), f64>>,
     host: RefCell<Option<Weak<dyn Host>>>,
+    direct: Cell<bool>,
     /// Where the line of text being filled starts, and its width.
     filling: Cell<(usize, f64)>,
     /// The folder pictures are looked for in, and whether the web may be asked.
@@ -1435,7 +1437,9 @@ define_class!(
             if new.length > 0 || core.source.get() || NSTextInputClient::hasMarkedText(v) {
                 return new;
             }
-            NSRange::new(core.snap(old.location, new.location), 0)
+            // A place chosen by a command is not a step from the last one.
+            let old = if core.direct.get() { new.location } else { old.location };
+            NSRange::new(core.snap(old, new.location), 0)
         }
 
         #[unsafe(method(textViewDidChangeSelection:))]
@@ -1585,7 +1589,13 @@ define_class!(
         fn menu(&self, e: &NSEvent) -> Option<Retained<NSMenu>> {
             let own = self.own_menu(e);
             // SAFETY: the same call, passed on.
-            own.or_else(|| unsafe { msg_send![super(self), menuForEvent: e] })
+            own.or_else(|| {
+                let m: Option<Retained<NSMenu>> = unsafe { msg_send![super(self), menuForEvent: e] };
+                if let Some(m) = m.as_ref().filter(|_| self.in_table() && self.isEditable()) {
+                    table_menu(m);
+                }
+                m
+            })
         }
 
         #[unsafe(method(mouseMoved:))]
@@ -1621,8 +1631,118 @@ define_class!(
             {
                 return;
             }
+            let own = s.downcast_ref::<NSString>().map(plain).filter(|_| r.location == NSNotFound as usize && !self.composing());
+            if own.as_ref().is_some_and(|t| self.typed(t)) {
+                return;
+            }
             // SAFETY: the same call, passed on.
-            unsafe { msg_send![super(self), insertText: s, replacementRange: r] }
+            let _: () = unsafe { msg_send![super(self), insertText: s, replacementRange: r] };
+            if own.is_some_and(|t| t.ends_with(|c: char| c.is_ascii_alphanumeric()))
+                && self.completing().is_some()
+                && !self.completions().is_empty()
+                && self.window().is_some_and(|w| w.isKeyWindow())
+            {
+                // SAFETY: a plain call on the main thread.
+                unsafe { self.complete(None) };
+            }
+        }
+
+        #[unsafe(method(rangeForUserCompletion))]
+        fn completion_range(&self) -> NSRange {
+            self.completing().map_or(NSRange::new(NSNotFound as usize, 0), |c| c.0)
+        }
+
+        #[unsafe(method_id(completionsForPartialWordRange:indexOfSelectedItem:))]
+        fn completion_list(&self, _r: NSRange, at: *mut isize) -> Option<Retained<NSArray<NSString>>> {
+            if !at.is_null() {
+                // SAFETY: AppKit passes null or a place for the number.
+                unsafe { *at = 0 };
+            }
+            let all: Vec<_> = self.completions().iter().map(|s| NSString::from_str(s)).collect();
+            Some(NSArray::from_retained_slice(&all))
+        }
+
+        /// Nothing goes into the text until one is chosen with Return or Tab.
+        #[unsafe(method(insertCompletion:forPartialWordRange:movement:isFinal:))]
+        fn insert_completion(&self, word: &NSString, _r: NSRange, movement: isize, last: bool) {
+            if last && (movement == 0x10 || movement == 0x11) {
+                self.take_completion(&word.to_string());
+            }
+        }
+
+        #[unsafe(method(format:))]
+        fn format_item(&self, i: &NSMenuItem) {
+            self.format(i.tag());
+        }
+
+        #[unsafe(method(makeLink:))]
+        fn link_item(&self, _s: Option<&AnyObject>) {
+            self.make_link();
+        }
+
+        #[unsafe(method(frontMatter:))]
+        fn front_matter_item(&self, _s: Option<&AnyObject>) {
+            self.front_matter();
+        }
+
+        #[unsafe(method(newTable:))]
+        fn new_table(&self, _s: Option<&AnyObject>) {
+            self.command(catchword::edit::Cmd::NewTable(3, 3), "Table");
+        }
+
+        #[unsafe(method(selectStyled:))]
+        fn select_styled_item(&self, _s: Option<&AnyObject>) {
+            self.select_styled();
+        }
+
+        #[unsafe(method(copy:))]
+        fn copy(&self, _s: Option<&AnyObject>) {
+            self.copy_as(Copy::Usual);
+        }
+
+        #[unsafe(method(cut:))]
+        fn cut(&self, _s: Option<&AnyObject>) {
+            if self.sel().length > 0 && self.isEditable() {
+                self.copy_as(Copy::Usual);
+                self.edit(self.sel(), "", Some("Cut"));
+            }
+        }
+
+        #[unsafe(method(copyMarkdown:))]
+        fn copy_markdown(&self, _s: Option<&AnyObject>) {
+            self.copy_as(Copy::Markdown);
+        }
+
+        #[unsafe(method(copyHTML:))]
+        fn copy_html(&self, _s: Option<&AnyObject>) {
+            self.copy_as(Copy::Html);
+        }
+
+        #[unsafe(method(copyWords:))]
+        fn copy_words(&self, _s: Option<&AnyObject>) {
+            self.copy_as(Copy::Words);
+        }
+
+        #[unsafe(method(pastePlain:))]
+        fn paste_plain(&self, _s: Option<&AnyObject>) {
+            // SAFETY: the type name is a constant exported by AppKit.
+            if let Some(s) = crate::commands::board().stringForType(unsafe { NSPasteboardTypeString }) {
+                self.put_in(plain(&s));
+            }
+        }
+
+        /// The system's own check does not know these commands.
+        #[unsafe(method(validateMenuItem:))]
+        fn validate(&self, i: &NSMenuItem) -> bool {
+            let any = self.sel().length > 0;
+            match i.action() {
+                Some(a) if a == sel!(format:) => self.can(i.tag()),
+                Some(a) if [sel!(copyMarkdown:), sel!(copyHTML:), sel!(copyWords:)].contains(&a) => any,
+                Some(a) if [sel!(makeLink:), sel!(newTable:), sel!(frontMatter:), sel!(pastePlain:)].contains(&a) => self.isEditable(),
+                Some(a) if [sel!(selectStyled:), sel!(tickLine:)].contains(&a) => true,
+                // SAFETY: the same call, passed on.
+                _ => unsafe { msg_send![super(self), validateMenuItem: i] },
+            }
         }
 
         #[unsafe(method(insertNewline:))]
@@ -1645,7 +1765,7 @@ define_class!(
 
         #[unsafe(method(deleteBackward:))]
         fn delete_backward(&self, s: Option<&AnyObject>) {
-            if !self.unmark() {
+            if !self.unmark() && !self.unpair() {
                 // SAFETY: the same call, passed on.
                 unsafe { msg_send![super(self), deleteBackward: s] }
             }
@@ -1670,7 +1790,7 @@ define_class!(
         #[unsafe(method(paste:))]
         fn paste(&self, _s: Option<&AnyObject>) {
             // SAFETY: the type name is a constant exported by AppKit.
-            let board = NSPasteboard::generalPasteboard();
+            let board = crate::commands::board();
             let s = board.stringForType(unsafe { NSPasteboardTypeString });
             if self.isEditable()
                 && let Some(h) = self.ivars().host()
@@ -1690,15 +1810,7 @@ define_class!(
                 }
             }
             let Some(s) = s.filter(|_| self.isEditable()) else { return };
-            let mut s = plain(&s);
-            let nl = self.line_ending();
-            if s.contains(['\n', '\r']) {
-                s = s.replace("\r\n", "\n").replace('\r', "\n");
-                // A line break inside a cell would end the table there.
-                s = if self.in_row() { s.replace('\n', " ") } else { s.replace('\n', nl) };
-            }
-            let r = self.sel();
-            self.edit(r, &s, None);
+            self.put_in(self.rich_paste().unwrap_or_else(|| plain(&s)));
         }
 
         #[unsafe(method(tickLine:))]
@@ -1713,6 +1825,9 @@ define_class!(
             };
             match at {
                 Some(a) => self.toggle(p.starts[i] + a, false),
+                None if !l.cells.is_empty() => {
+                    self.command(catchword::edit::Cmd::Row { below: true }, "Row Below");
+                }
                 None => NSBeep(),
             }
         }
@@ -1848,6 +1963,70 @@ impl TextView {
     }
 
     /// An input method is part way through a character.
+    pub fn parsed(&self) -> Rc<Parsed> {
+        self.ivars().parsed()
+    }
+
+    pub fn is_source(&self) -> bool {
+        self.ivars().source.get()
+    }
+
+    /// Puts pasted text in place of the selection.
+    fn put_in(&self, s: String) {
+        let mut s = s;
+        if s.contains(['\n', '\r']) {
+            s = s.replace("\r\n", "\n").replace('\r', "\n");
+            // A line break inside a cell would end the table there.
+            s = if self.in_row() { s.replace('\n', " ") } else { s.replace('\n', self.line_ending()) };
+        }
+        self.edit(self.sel(), &s, None);
+        self.scrollRangeToVisible(self.sel());
+    }
+
+    /// Puts the cursor where a command wants it.
+    pub fn put_cursor(&self, r: NSRange) {
+        self.ivars().direct.set(true);
+        self.setSelectedRange(r);
+        self.ivars().direct.set(false);
+        self.scrollRangeToVisible(self.sel());
+    }
+
+    /// The person is at work here, so the cursor counts.
+    pub fn engage(&self) {
+        self.ivars().engaged.set(true);
+    }
+
+    /// The characters of a stretch that can be seen.
+    pub fn shown(&self, r: NSRange) -> String {
+        let (st, mut at) = (self.storage(), r.location);
+        let end = (r.location + r.length).min(st.length());
+        let s = st.string();
+        let mut out: Vec<u16> = Vec::new();
+        while at < end {
+            let mut run = NSRange::new(0, 0);
+            let how = hidden(&st, at, &mut run);
+            let stop = (run.location + run.length).clamp(at + 1, end);
+            match how {
+                0 => out.extend((at..stop).map(|i| s.characterAtIndex(i))),
+                PIPE if at + 1 < end => out.push(9),
+                BREAK => out.push(10),
+                OBJECT => {
+                    let p = self.parsed();
+                    let i = p.line_at(at);
+                    let rel = at - p.starts[i];
+                    match p.lines[i].objects.iter().find(|o| o.range.start == rel).map(|o| &o.what) {
+                        Some(What::Picture(q)) => out.extend(q.alt.encode_utf16()),
+                        Some(What::Emoji(e)) => out.extend(e.encode_utf16()),
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+            at = stop;
+        }
+        String::from_utf16_lossy(&out)
+    }
+
     pub fn selected(&self) -> NSRange {
         self.sel()
     }
@@ -1900,7 +2079,7 @@ impl TextView {
         self.ivars().text.borrow().clone()
     }
 
-    fn line_ending(&self) -> &'static str {
+    pub fn line_ending(&self) -> &'static str {
         let t = self.text();
         match t.find('\n') {
             Some(i) if i > 0 && t.as_bytes()[i - 1] == b'\r' => "\r\n",
@@ -2427,6 +2606,13 @@ impl TextView {
             return false;
         }
         let new = t.replace('|', "\\|");
+        if empty {
+            let r = NSRange::new(p.starts[i] + c.outer.start, c.outer.len());
+            if self.edit(r, &format!(" {new} "), None) {
+                self.setSelectedRange(NSRange::new(r.location + 1 + new.encode_utf16().count(), 0));
+            }
+            return true;
+        }
         let lead = if empty && c.outer.is_empty() { " " } else { "" };
         let sel = self.sel();
         if self.edit(sel, &format!("{lead}{new}{}", if empty { " " } else { "" }), None) {

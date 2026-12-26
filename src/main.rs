@@ -1,6 +1,7 @@
 mod app;
 #[cfg(feature = "dev")]
 mod dev;
+mod commands;
 mod editor;
 mod pictures;
 mod settings;
