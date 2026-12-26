@@ -1,0 +1,78 @@
+/* Two leaves meet as they do in the icon: the word at the foot of one stands
+   on the same line as the word that opens the next. */
+@font-face { font-family: Fell; src: url(fell.woff2) format("woff2"); font-display: swap; }
+@font-face { font-family: Caslon; src: url(caslon.woff2) format("woff2"); font-display: swap; }
+
+:root {
+  --desk: #2b2b30;
+  --paper: #fcfcfb;
+  --ink: #232326;
+  --soft: #66666d;
+  --red: #c23a22;
+  --line: #dededb;
+  --gap: 24px;
+  --pad: clamp(1.75rem, 3.6vw, 3.5rem);
+  --head: clamp(2.1rem, 3.5vw, 3.25rem);
+  --lh: 1.12;
+  /* From the top of a leaf to the bottom of the one before it. */
+  --lap: calc(2 * var(--pad) + var(--head) * var(--lh));
+}
+
+* { box-sizing: border-box; margin: 0; }
+html { background: var(--desk); -webkit-text-size-adjust: 100%; }
+@media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
+body { color: var(--ink); font: 1.0625rem/1.65 Caslon, "Iowan Old Style", Georgia, serif; }
+main { max-width: 1480px; margin: 0 auto; padding: 0 var(--gap); }
+
+.spread { display: grid; grid-template-columns: 1fr 1fr; gap: var(--gap); }
+.spread + .spread { margin-top: calc(-1 * var(--lap)); }
+.leaf { grid-column: 1; grid-row: 1; display: flex; flex-direction: column; min-height: min(38rem, 80vh); padding: var(--pad); background: var(--paper); border-radius: 0 0 10px 10px; }
+.spread + .spread .leaf { border-radius: 10px; }
+.spread:nth-child(even) .leaf { grid-column: 2; }
+.spread:nth-child(even) figure { grid-column: 1; }
+figure { grid-column: 2; grid-row: 1; align-self: center; padding: calc(var(--lap) + 1rem) 0; }
+.first figure { padding-top: var(--gap); }
+/* The shadow is part of the picture, so the window itself lines up. */
+figure img { display: block; width: 105%; max-width: none; height: auto; margin-left: -2.5%; }
+
+h1, h2 { font: 400 var(--head)/var(--lh) Fell, "Iowan Old Style", Georgia, serif; text-wrap: balance; }
+h1 b, h2 b, .foot { color: var(--red); font-weight: 400; }
+.leaf p { max-width: 34em; margin-top: 1.25rem; }
+.leaf p + p { margin-top: .9rem; }
+.foot { align-self: flex-end; margin-top: auto; padding-top: 3rem; font: 400 var(--head)/var(--lh) Fell, "Iowan Old Style", Georgia, serif; text-decoration: none; }
+.foot:hover { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: .14em; }
+
+a { color: inherit; text-decoration-color: var(--red); text-decoration-thickness: 1px; text-underline-offset: .2em; }
+a:hover { text-decoration-thickness: 2px; }
+:focus-visible { outline: 2px solid var(--red); outline-offset: 4px; border-radius: 2px; }
+.leaf .do { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1.5rem; margin-top: 2rem; }
+.button { display: inline-block; padding: .7rem 1.35rem .6rem; border-radius: 8px; background: var(--red); color: #fff; text-decoration: none; }
+.button:hover { background: #a92f1a; }
+.button:active { background: #8f2614; }
+
+table { width: 100%; margin-top: 1.5rem; border-collapse: collapse; }
+th, td { padding: .55rem 0 .45rem; border-bottom: 1px solid var(--line); font-weight: 400; text-align: left; }
+td { text-align: right; }
+kbd { font: 1rem/1 -apple-system, system-ui, sans-serif; letter-spacing: .06em; color: var(--soft); }
+pre { margin-top: .6rem; padding: .8rem 1rem; overflow-x: auto; border-radius: 8px; background: #efefed; font: .9375rem/1.5 ui-monospace, "SF Mono", Menlo, monospace; }
+
+.last .leaf { min-height: 0; margin-bottom: var(--gap); }
+footer { max-width: 1480px; margin: 0 auto; padding: 3rem calc(var(--gap) + var(--pad)) 4rem; color: #c9c9cf; }
+footer p { max-width: 34em; }
+footer p + p { margin-top: .8rem; }
+.skip { position: absolute; left: -99em; }
+.skip:focus { left: 1rem; top: 1rem; z-index: 2; padding: .6rem 1rem; border-radius: 8px; background: var(--paper); }
+
+/* One leaf wide: the picture goes on the leaf, so the word at its foot still
+   stands right over the one that takes it up. */
+@media (max-width: 860px) {
+  :root { --gap: 10px; --pad: 1.5rem; }
+  .spread { display: flex; flex-direction: column; gap: 0; padding: var(--pad) var(--pad) 1rem; background: var(--paper); border-radius: 10px; }
+  .first { border-radius: 0 0 10px 10px; }
+  .spread + .spread { margin-top: var(--gap); }
+  .leaf { display: contents; }
+  figure, .first figure { order: 1; align-self: stretch; padding: 1.75rem 0 0; }
+  .foot { order: 2; padding-top: 1.5rem; }
+  pre { font-size: .78rem; }
+  .last { padding-bottom: var(--pad); margin-bottom: var(--gap); }
+}

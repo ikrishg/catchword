@@ -2371,3 +2371,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
+
+## Typefaces of the website
+
+IM FELL Great Primer by Igino Marini and Libre Caslon Text by Pablo Impallari, under the SIL Open Font License 1.1. Its text is in [docs/assets/OFL.txt](docs/assets/OFL.txt). They are not in the app.

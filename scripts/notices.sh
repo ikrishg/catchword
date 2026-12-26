@@ -22,3 +22,9 @@ if bare:
 for t, names in texts.items():
     print("\n## " + ", ".join(sorted(set(names))) + "\n\n```text\n" + t.replace("```", "") + "\n```")
 ' > THIRD-PARTY.md
+cat >>THIRD-PARTY.md <<'EOF'
+
+## Typefaces of the website
+
+IM FELL Great Primer by Igino Marini and Libre Caslon Text by Pablo Impallari, under the SIL Open Font License 1.1. Its text is in [docs/assets/OFL.txt](docs/assets/OFL.txt). They are not in the app.
+EOF

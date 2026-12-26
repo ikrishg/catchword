@@ -1725,6 +1725,7 @@ define_class!(
             let old = self.frame().size.width;
             let narrow = s.width < core.size.get() * 34.0;
             let flip = core.narrow.replace(narrow) != narrow;
+            let start = self.visibleRect().origin.y <= 0.5;
             if (old - s.width).abs() > 0.1 {
                 core.row.take();
                 core.measure_tables(s.width);
@@ -1733,6 +1734,10 @@ define_class!(
             let _: () = unsafe { msg_send![super(self), setFrameSize: s] };
             if flip {
                 self.restyle();
+            }
+            // Lines that move while the page gets its new width take the page along.
+            if start && self.visibleRect().origin.y > 0.5 {
+                self.scrollPoint(NSPoint::ZERO);
             }
         }
 
@@ -3259,7 +3264,14 @@ impl TextView {
         let first = p.line_at(lm.characterIndexForGlyphAtIndex(seen.location));
         let last = p.line_at(lm.characterIndexForGlyphAtIndex(seen.location + seen.length - 1));
         let above = p.headings.partition_point(|h| h.line <= first + 1);
-        let below = p.headings.partition_point(|h| h.line <= last);
+        let mut below = p.headings.partition_point(|h| h.line <= last);
+        // One that is cut by the foot of the page is still to come.
+        if below > 0 && p.headings[below - 1].line > first {
+            let f = lm.frag(p.starts[p.headings[below - 1].line]);
+            if f.origin.y + f.size.height > r.origin.y + r.size.height - 8.0 {
+                below -= 1;
+            }
+        }
         (above.checked_sub(1), (below < p.headings.len()).then_some(below))
     }
 }

@@ -37,7 +37,7 @@ Checked against [Typora's own documentation](https://support.typora.io) on 26 De
 | | HTML blocks, video and embeds | differs | Shown as source, never run |
 | | Emoji names, with completion | has it | |
 | **Editing** | | | |
-| | Undo and redo | has it | |
+| | Undo and redo | has it | Also after another program changed the file |
 | | Auto pair | has it | |
 | | Smart punctuation | has it | Off until turned on; changes what is in the file |
 | | Shortcuts for headings, lists, quotes, code and styles | has it | Mostly the same keys. Text size keeps the Mac's own, so raising a heading is Control-Command-= |
@@ -75,7 +75,7 @@ Checked against [Typora's own documentation](https://support.typora.io) on 26 De
 | | Open quickly | has it | Shift-Command-O |
 | | Several encodings | differs | UTF-8 only; other files open read-only |
 | **Views** | | | |
-| | Outline | has it | As a menu |
+| | Outline | has it | In the sidebar, or as a menu |
 | | Focus mode, typewriter mode | has it | F8, F9 |
 | | Full screen | has it | |
 | | Zoom | has it | As text size |
@@ -83,7 +83,7 @@ Checked against [Typora's own documentation](https://support.typora.io) on 26 De
 | | Word count | has it | On request |
 | | Characters, lines, reading time, selection | has it | |
 | | Light and dark | has it | |
-| | Themes in CSS | differs | Not possible without a web view |
+| | Themes in CSS | differs | [Themes](themes.md) are short text files with fonts, sizes and colours. CSS needs a web view, and there is none |
 | **Out and in** | | | |
 | | Print | has it | |
 | | PDF, with bookmarks | has it | Links work as well |
@@ -92,7 +92,8 @@ Checked against [Typora's own documentation](https://support.typora.io) on 26 De
 | | Word, EPUB, LaTeX and others through Pandoc | has it | If Pandoc is installed. Also OpenDocument, RTF, reStructuredText, MediaWiki, Textile and OPML |
 | | Import through Pandoc | has it | |
 | **The rest** | | | |
-| | VoiceOver | has it | |
+| | VoiceOver | has it | It reads the finished text, says headings and ticks, and leaves the marks out |
 | | Input methods | has it | |
 | | Right-to-left text | has it | A line, a list or a table goes the way of its first letter |
+| | Very large files | differs | 1 MB is quick; in 5 MB and more, typing lags |
 | | Windows and Linux | not yet | Mac only |
