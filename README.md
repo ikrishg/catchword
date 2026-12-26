@@ -39,7 +39,7 @@ scripts/icon.sh      # draws the icon again from examples/icon.rs
 
 **The file is the truth.** The text view holds the file's own characters. Marks are hidden by giving them no glyph, so saving never rebuilds the Markdown and cannot change what you did not touch.
 
-**Saving.** The new version is written next to the old one and the two are swapped in one step. The version that comes out is compared with the one that was expected. If another program got in between, the swap is undone. A version that loses a conflict is kept in File > Kept Versions.
+**Saving.** The new version is written next to the old one and the two are swapped in one step. The version that comes out is compared with the one that was expected. If another program got in between, the swap is undone. A version that loses a conflict is kept in File > Kept Versions. So is yours if a program working from an older copy writes over a change you just saved.
 
 ### Why the Mac's own text system
 
