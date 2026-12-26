@@ -20,6 +20,6 @@ else
 fi
 sed "s/@VERSION@/$version/g" packaging/Info.plist >"$app/Contents/Info.plist"
 plutil -lint -s "$app/Contents/Info.plist"
-cp packaging/Catchword.icns packaging/Credits.html LICENSE THIRD-PARTY.md "$app/Contents/Resources/"
+cp packaging/Catchword.icns LICENSE THIRD-PARTY.md "$app/Contents/Resources/"
 codesign --force --sign - "$app"
 echo "Built $PWD/$app, version $version"

@@ -791,6 +791,41 @@ define_class!(
             }
         }
 
+        #[unsafe(method(about:))]
+        fn about(&self, _s: Option<&AnyObject>) {
+            let text = NSMutableAttributedString::new();
+            let middle = NSMutableParagraphStyle::new();
+            middle.setAlignment(NSTextAlignment::Center);
+            for (words, link) in [
+                ("Free software under the ", ""),
+                ("GNU GPL, version 3", "https://www.gnu.org/licenses/gpl-3.0.html"),
+                ("\n", ""),
+                ("Source code", "https://github.com/ikrishg/catchword"),
+                ("\u{2003}", ""),
+                ("What it is built with", "https://github.com/ikrishg/catchword/blob/main/THIRD-PARTY.md"),
+            ] {
+                // SAFETY: each key gets the kind of value it takes.
+                let part = unsafe {
+                    let part = NSMutableAttributedString::from_nsstring(&NSString::from_str(words));
+                    let all = NSRange::new(0, part.length());
+                    part.addAttribute_value_range(NSFontAttributeName, &NSFont::systemFontOfSize(11.0), all);
+                    part.addAttribute_value_range(NSForegroundColorAttributeName, &NSColor::secondaryLabelColor(), all);
+                    part.addAttribute_value_range(NSParagraphStyleAttributeName, &middle, all);
+                    if !link.is_empty() {
+                        part.addAttribute_value_range(NSLinkAttributeName, &NSString::from_str(link), all);
+                    }
+                    part
+                };
+                text.appendAttributedString(&part);
+            }
+            // The second number of the usual panel only says the same again.
+            // SAFETY: each option has the kind of value it takes.
+            unsafe {
+                let with: Retained<NSDictionary<NSString, AnyObject>> = NSDictionary::from_slices(&[NSAboutPanelOptionCredits, NSAboutPanelOptionVersion], &[&*text as &AnyObject, &*NSString::new() as &AnyObject]);
+                NSApplication::sharedApplication(self.mtm()).orderFrontStandardAboutPanelWithOptions(&with);
+            }
+        }
+
         #[unsafe(method(showInFinder:))]
         fn show_in_finder(&self, _s: Option<&AnyObject>) {
             if let Some(p) = front() {
@@ -957,7 +992,7 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
     let line = |m: &NSMenu| m.addItem(&NSMenuItem::separatorItem(mtm));
 
     let (i, m) = menu("Catchword");
-    add(&m, "About Catchword", sel!(orderFrontStandardAboutPanel:), "");
+    add(&m, "About Catchword", sel!(about:), "");
     line(&m);
     add(&m, "Settings…", sel!(showSettings:), ",");
     line(&m);

@@ -215,6 +215,10 @@ pub fn show(mtm: MainThreadMarker) {
     if !cfg!(feature = "dev") {
         q.makeKeyAndOrderFront(None);
         q.makeFirstResponder(Some(&q.ivars().field));
+    } else {
+        // A test runs in the back.
+        q.setHidesOnDeactivate(false);
+        q.orderBack(None);
     }
     if let Some(root) = app::folder() {
         dispatch2::DispatchQueue::global_queue(dispatch2::GlobalQueueIdentifier::QualityOfService(dispatch2::DispatchQoS::UserInitiated)).exec_async(move || {
