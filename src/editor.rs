@@ -1,0 +1,1979 @@
+//! The text view. The text it holds is the file, character for character:
+//! marks are hidden by giving them no glyph, never by taking them out, and
+//! table cells are the row's own characters set side by side.
+
+use crate::theme::{self, Face, MONO, TEXT, colors, font};
+use catchword::markdown::*;
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::*;
+use objc2_foundation::*;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::ops::Range;
+use std::ptr::NonNull;
+use std::rc::{Rc, Weak};
+use std::time::Instant;
+
+/// What the window needs to hear about.
+pub trait Host {
+    fn changed(&self);
+    fn follow(&self, link: &str);
+    fn drop_files(&self, urls: Vec<Retained<NSURL>>);
+}
+
+/// Values of the attribute that says how a hidden character is laid out.
+const NOTHING: isize = 1;
+const SLIVER: isize = 2;
+/// A closing pipe: too wide to fit, so the next cell starts a line of its own.
+const PIPE: isize = 3;
+
+fn hide_key() -> &'static NSString {
+    ns_string!("CatchwordHide")
+}
+
+#[derive(Clone, Default, PartialEq)]
+struct Geo {
+    lines: Range<usize>,
+    x: Vec<f64>,
+    w: Vec<f64>,
+    aligns: Vec<Align>,
+}
+
+/// Where the table row being laid out has got to.
+#[derive(Clone, Default)]
+struct Row {
+    line: usize,
+    top: f64,
+    cell: usize,
+    /// First character of the current cell's first and latest line.
+    first: usize,
+    latest: usize,
+    y: f64,
+    h: f64,
+    used: f64,
+    bottom: f64,
+    /// The line after a row that does not end in a pipe, and where it may start.
+    after: Option<(usize, f64)>,
+}
+
+#[derive(Default)]
+pub struct Core {
+    pub text: RefCell<Rc<str>>,
+    pub parsed: RefCell<Rc<Parsed>>,
+    styled: RefCell<Option<(Rc<Parsed>, Option<usize>)>>,
+    edited: Cell<Option<(usize, usize)>>,
+    tables: RefCell<Rc<Vec<Geo>>>,
+    active: Cell<Option<usize>>,
+    row: RefCell<Row>,
+    pub size: Cell<f64>,
+    pub source: Cell<bool>,
+    /// The cursor counts once the person has clicked or typed.
+    engaged: Cell<bool>,
+    tracking: Cell<bool>,
+    quiet: Cell<bool>,
+    pressed: Cell<Option<usize>>,
+    tick: Cell<Option<(usize, Instant)>>,
+    styles: RefCell<HashMap<u32, Retained<NSParagraphStyle>>>,
+    widths: RefCell<HashMap<(bool, bool, u16), f64>>,
+    host: RefCell<Option<Weak<dyn Host>>>,
+}
+
+struct Look {
+    size: f64,
+    face: Face,
+    height: f64,
+    before: f64,
+    after: f64,
+}
+
+impl Core {
+    fn host(&self) -> Option<Rc<dyn Host>> {
+        self.host.borrow().as_ref()?.upgrade()
+    }
+
+    fn parsed(&self) -> Rc<Parsed> {
+        self.parsed.borrow().clone()
+    }
+
+    /// Left edge and width of the text column.
+    pub fn column(&self, width: f64) -> (f64, f64) {
+        let s = self.size.get();
+        let margin = if width < s * 34.0 { s * 1.6 } else { s * 3.2 };
+        let measure = (s * 39.0).min(width - 2.0 * margin).max(s * 6.0);
+        (((width - measure) / 2.0).max(margin).round(), measure.round())
+    }
+
+    fn indent(&self, l: &Line) -> f64 {
+        let s = self.size.get();
+        let code = if matches!(l.kind, Kind::Code { .. } | Kind::Fence { .. }) { 0.9 } else { 0.0 };
+        s * (f64::from(l.depth.min(12)) * 1.65 + f64::from(l.quote.min(12)) * 1.2 + code)
+    }
+
+    fn look(&self, l: &Line, active: bool) -> Look {
+        let s = self.size.get();
+        let bold = Face { bold: true, ..TEXT };
+        let look = |size: f64, face, height: f64, before: f64, after: f64| Look {
+            size: size * s,
+            face,
+            height: (height * s).round(),
+            before: (before * s).round(),
+            after: (after * s).round(),
+        };
+        if self.source.get() {
+            return look(0.82, MONO, 1.5, 0.0, 0.0);
+        }
+        let sliver = Look { size: 1.0, face: TEXT, height: 1.0, before: 0.0, after: 0.0 };
+        match l.kind {
+            Kind::Blank if l.tight => look(1.0, TEXT, 0.42, 0.0, 0.0),
+            Kind::Blank => look(1.0, TEXT, 0.95, 0.0, 0.0),
+            Kind::Heading(1) => look(1.72, bold, 2.15, 0.3, 0.0),
+            Kind::Heading(2) => look(1.3, bold, 1.75, 1.4, 0.0),
+            Kind::Heading(3) => look(1.1, bold, 1.6, 0.7, 0.0),
+            Kind::Heading(_) => look(1.0, bold, 1.6, 0.5, 0.0),
+            Kind::Row(RowKind::Header) => look(0.82, bold, 1.4, 0.0, 0.0),
+            Kind::Row(RowKind::Body) => look(0.92, TEXT, 1.4, 0.0, 0.0),
+            Kind::Row(RowKind::Delimiter) => sliver,
+            Kind::Underline if !active => sliver,
+            Kind::Fence { .. } if !active => look(0.4, MONO, 0.6, 0.0, 0.0),
+            Kind::Code { .. } | Kind::Fence { .. } => look(0.82, MONO, 1.4, 0.0, 0.0),
+            Kind::Html | Kind::Meta => look(0.82, MONO, 1.45, 0.0, 0.0),
+            _ if l.depth > 0 => look(1.0, TEXT, 1.53, 0.0, 0.36),
+            _ => look(1.0, TEXT, 1.58, 0.0, 0.0),
+        }
+    }
+
+    fn paragraph(&self, k: &Look) -> Retained<NSParagraphStyle> {
+        let key = k.height as u32;
+        if let Some(p) = self.styles.borrow().get(&key) {
+            return p.clone();
+        }
+        let p = NSMutableParagraphStyle::new();
+        p.setMinimumLineHeight(k.height);
+        if k.height < k.size * 1.1 {
+            p.setMaximumLineHeight(k.height);
+        }
+        let p = Retained::into_super(p);
+        self.styles.borrow_mut().insert(key, p.clone());
+        p
+    }
+
+    fn style_line(&self, st: &NSTextStorage, p: &Parsed, i: usize, active: bool) {
+        let l = &p.lines[i];
+        if l.full == 0 {
+            return;
+        }
+        let at = p.starts[i];
+        let c = colors();
+        let k = self.look(l, active);
+        let done = matches!(l.marker, Some(Marker::Task { done: true, .. }))
+            || l.cells.iter().any(|c| c.task == Some(true));
+        let source = self.source.get();
+        let ink = if !source && (done || matches!(l.kind, Kind::Html | Kind::Meta | Kind::Row(RowKind::Header)) || l.quote > 0) {
+            &c.soft
+        } else {
+            &c.ink
+        };
+        let f = font(k.size, k.face);
+        let para = self.paragraph(&k);
+        // SAFETY: each key is given a value of the class AppKit documents for it.
+        unsafe {
+            let base = NSDictionary::<NSAttributedStringKey, AnyObject>::from_slices(
+                &[NSFontAttributeName, NSForegroundColorAttributeName, NSParagraphStyleAttributeName],
+                &[&***f, &***ink, &***para],
+            );
+            st.setAttributes_range(Some(&base), NSRange::new(at, l.full));
+        }
+        let hide = |r: Range<usize>, how: isize| {
+            if r.start < r.end {
+                // SAFETY: our own key; the range lies in this line.
+                unsafe { st.addAttribute_value_range(hide_key(), &NSNumber::new_isize(how), NSRange::new(at + r.start, r.len())) };
+            }
+        };
+        let set = |key: &NSAttributedStringKey, v: &AnyObject, r: &Range<usize>| {
+            // SAFETY: callers pass the class that belongs to the key; the range lies in this line.
+            unsafe { st.addAttribute_value_range(key, v, NSRange::new(at + r.start, r.len())) };
+        };
+        // SAFETY: these are constant keys exported by AppKit.
+        let (kfont, kcolor, kunder, kundercolor, kstrike, klink) = unsafe {
+            (
+                NSFontAttributeName,
+                NSForegroundColorAttributeName,
+                NSUnderlineStyleAttributeName,
+                NSUnderlineColorAttributeName,
+                NSStrikethroughStyleAttributeName,
+                NSLinkAttributeName,
+            )
+        };
+        let one = NSNumber::new_isize(1);
+        let shown = active || source;
+        for r in &l.runs {
+            let mark = r.flags & MARK != 0;
+            if mark && !shown {
+                let code = r.flags & CODE != 0 && r.flags & (LINK | IMAGE) == 0;
+                hide(r.range.clone(), if code { SLIVER } else { NOTHING });
+                continue;
+            }
+            if source {
+                if mark || r.flags & HTML != 0 {
+                    set(kcolor, &c.soft, &r.range);
+                }
+                continue;
+            }
+            let face = Face {
+                mono: k.face.mono || r.flags & (CODE | HTML) != 0,
+                bold: (k.face.bold || r.flags & BOLD != 0) && !mark,
+                italic: r.flags & ITALIC != 0 && !mark,
+            };
+            let size = if face.mono && !k.face.mono { k.size * 0.86 } else { k.size };
+            if face != k.face || size != k.size {
+                set(kfont, &font(size, face), &r.range);
+            }
+            if mark {
+                let heading = matches!(l.kind, Kind::Heading(_)) && r.flags == MARK;
+                if heading {
+                    set(kfont, &font(self.size.get() * 0.82, MONO), &r.range);
+                }
+                set(kcolor, &c.soft, &r.range);
+                continue;
+            }
+            if r.flags & STRIKE != 0 {
+                set(kstrike, &one, &r.range);
+                set(kcolor, &c.soft, &r.range);
+            }
+            if r.flags & (HTML | IMAGE) != 0 {
+                set(kcolor, &c.soft, &r.range);
+            }
+            if r.flags & LINK != 0 {
+                set(kunder, &one, &r.range);
+                set(kundercolor, &c.red_soft, &r.range);
+                if let (Some(u), false) = (&r.link, active) {
+                    set(klink, &NSString::from_str(u), &r.range);
+                }
+            }
+        }
+        if source {
+            return;
+        }
+        hide(0..l.prefix, NOTHING);
+        match l.kind {
+            Kind::Rule | Kind::Underline | Kind::Fence { .. } if !active => hide(l.prefix..l.len, NOTHING),
+            Kind::Rule | Kind::Underline | Kind::Fence { .. } => set(kcolor, &c.soft, &(0..l.len)),
+            Kind::Row(RowKind::Delimiter) => hide(l.prefix..l.len, NOTHING),
+            Kind::Row(_) => {
+                let mut at = l.prefix;
+                for cell in &l.cells {
+                    hide(at..cell.inner.start, NOTHING);
+                    if cell.task.is_some() {
+                        hide(cell.inner.clone(), NOTHING);
+                    }
+                    hide(cell.inner.end..cell.outer.end, NOTHING);
+                    if cell.outer.end < l.len {
+                        hide(cell.outer.end..cell.outer.end + 1, PIPE);
+                    }
+                    at = (cell.outer.end + 1).min(l.len);
+                }
+                hide(at..l.len, NOTHING);
+            }
+            _ => {}
+        }
+    }
+
+    /// Advance of a run of characters, from a cache of single characters.
+    fn measure(&self, units: &[u16], bold: bool, mono: bool, size: f64) -> f64 {
+        if units.iter().all(|u| *u < 0x250) {
+            let mut m = self.widths.borrow_mut();
+            return units
+                .iter()
+                .map(|u| *m.entry((bold, mono, *u)).or_insert_with(|| {
+                    let f = font(size, Face { mono, bold, italic: false });
+                    theme::text_width(&NSString::from_str(&String::from_utf16_lossy(&[*u; 8])), &f) / 8.0
+                }))
+                .sum();
+        }
+        theme::text_width(&NSString::from_str(&String::from_utf16_lossy(units)), &font(size, Face { mono, bold, italic: false }))
+    }
+
+    /// Column positions for every table. Returns the lines whose layout moved.
+    fn measure_tables(&self, width: f64) -> Vec<Range<usize>> {
+        let p = self.parsed();
+        let s = self.size.get();
+        let text = self.text.borrow().clone();
+        let mut out = Vec::new();
+        if !self.source.get() && !p.tables.is_empty() {
+            let units: Vec<u16> = text.encode_utf16().collect();
+            let (left, column) = self.column(width);
+            for t in &p.tables {
+                let mut natural: Vec<f64> = Vec::new();
+                let mut least: Vec<f64> = Vec::new();
+                let mut indent = 0.0;
+                for i in t.lines.clone() {
+                    let l = &p.lines[i];
+                    let Kind::Row(k) = l.kind else { continue };
+                    if k == RowKind::Delimiter {
+                        continue;
+                    }
+                    indent = self.indent(l);
+                    let head = k == RowKind::Header;
+                    let base = if head { s * 0.82 } else { s * 0.92 };
+                    // Header and body sizes differ; the cache is for body size.
+                    let scale = base / (s * 0.92);
+                    let line = &units[p.starts[i]..p.starts[i] + l.len];
+                    let mut run = 0;
+                    for (n, cell) in l.cells.iter().enumerate() {
+                        if natural.len() <= n {
+                            natural.push(0.0);
+                            least.push(0.0);
+                        }
+                        if cell.task.is_some() {
+                            natural[n] = natural[n].max(s);
+                            least[n] = least[n].max(s);
+                            continue;
+                        }
+                        let (mut total, mut word) = (0.0, 0.0);
+                        let mut at = cell.inner.start;
+                        while at < cell.inner.end {
+                            while run < l.runs.len() && l.runs[run].range.end <= at {
+                                run += 1;
+                            }
+                            let (flags, end) = match l.runs.get(run) {
+                                Some(r) if r.range.start <= at => (r.flags, r.range.end),
+                                Some(r) => (0, r.range.start),
+                                None => (0, cell.inner.end),
+                            };
+                            let end = end.min(cell.inner.end);
+                            if flags & MARK != 0 {
+                                if flags & CODE != 0 {
+                                    total += s * 0.2;
+                                    word += s * 0.2;
+                                }
+                                at = end;
+                                continue;
+                            }
+                            let mono = flags & (CODE | HTML) != 0;
+                            let scale = if mono { scale * 0.86 } else { scale };
+                            for part in line[at..end].split_inclusive(|u| *u == 32) {
+                                let w = self.measure(part, head || flags & BOLD != 0, mono, s * 0.92) * scale;
+                                total += w;
+                                word += w;
+                                if part.last() == Some(&32) {
+                                    least[n] = least[n].max(word);
+                                    word = 0.0;
+                                }
+                            }
+                            at = end;
+                        }
+                        least[n] = least[n].max(word);
+                        natural[n] = natural[n].max(total);
+                    }
+                }
+                for (n, l) in natural.iter_mut().zip(&mut least) {
+                    *n = n.max(s * 1.2).ceil() + 3.0;
+                    *l = l.max(s * 1.2).ceil() + 3.0;
+                }
+                let gap = if width < s * 34.0 { s } else { s * 1.5 };
+                let gaps = gap * (natural.len().max(1) - 1) as f64;
+                let want: f64 = natural.iter().sum::<f64>() + gaps;
+                let mut x0 = left + indent;
+                let mut room = column - indent;
+                if want > room {
+                    // Wide tables may use the right margin, then the left one.
+                    let edge = s * 1.6;
+                    let right = (width - edge - x0).max(room);
+                    let all = (width - 2.0 * edge).max(room);
+                    room = want.min(all);
+                    if room > right {
+                        x0 = (width - edge - room).max(edge.min(x0));
+                    }
+                }
+                let w = share(&natural, &least, room - gaps);
+                let mut x = Vec::new();
+                let mut at = x0;
+                for w in &w {
+                    x.push(at.round());
+                    at += w + gap;
+                }
+                out.push(Geo { lines: t.lines.clone(), x, w, aligns: t.aligns.clone() });
+            }
+        }
+        let old = std::mem::replace(&mut *self.tables.borrow_mut(), Rc::new(out.clone()));
+        out.iter()
+            .enumerate()
+            .filter(|(i, g)| old.get(*i).is_none_or(|o| o.x != g.x || o.w != g.w || o.aligns != g.aligns))
+            .map(|(_, g)| g.lines.clone())
+            .collect()
+    }
+
+    fn geo(&self, line: usize) -> Option<(Rc<Vec<Geo>>, usize)> {
+        let t = self.tables.borrow().clone();
+        let i = t.partition_point(|g| g.lines.end <= line);
+        (t.get(i)?.lines.contains(&line)).then_some((t, i))
+    }
+
+    /// Decides where the line of text starting at a character goes.
+    fn place(&self, p: NSRect, ci: usize, width: f64) -> NSRect {
+        let parsed = self.parsed();
+        let i = parsed.line_at(ci);
+        let Some(l) = parsed.lines.get(i) else { return p };
+        let (left, measure) = self.column(width);
+        let make = |x: f64, y: f64, w: f64| NSRect::new(NSPoint::new(x, y), NSSize::new(w.max(8.0), p.size.height));
+        if self.source.get() {
+            return make(left, p.origin.y, measure);
+        }
+        let rel = ci - parsed.starts[i];
+        if let Kind::Row(RowKind::Header | RowKind::Body) = l.kind
+            && let Some((t, g)) = self.geo(i)
+        {
+            return self.place_cell(p, l, i, rel, &t[g]);
+        }
+        let mut y = p.origin.y;
+        let row = self.row.borrow();
+        if let Some((line, bottom)) = row.after
+            && line == i
+        {
+            y = y.max(bottom);
+        }
+        drop(row);
+        // The space between paragraphs is made here: the text system leaves it
+        // out when a paragraph starts with hidden characters.
+        if i > 0 && rel <= self.lead(l, self.active.get() == Some(i)) {
+            let above = &parsed.lines[i - 1];
+            y += self.look(l, false).before + self.look(above, false).after;
+        }
+        let mut x = left + self.indent(l);
+        let mut w = measure - self.indent(l);
+        if let Kind::Heading(_) = l.kind
+            && rel <= l.prefix
+            && self.active.get() == Some(i)
+            && let Some(m) = l.runs.first().filter(|r| r.flags == MARK && r.range.start == l.prefix)
+        {
+            // The marks of a heading hang in the margin, so the words stay put.
+            let hang = m.range.len() as f64 * self.size.get() * 0.82 * 0.618;
+            if hang <= x - 4.0 {
+                x -= hang;
+                w += hang;
+            }
+        }
+        make(x, y, w)
+    }
+
+    /// Characters at the start of a line that have no glyph.
+    fn lead(&self, l: &Line, active: bool) -> usize {
+        let mut at = l.prefix;
+        if active {
+            return at;
+        }
+        for r in &l.runs {
+            if r.range.start == at && r.flags & MARK != 0 && r.flags & CODE == 0 {
+                at = r.range.end;
+            }
+        }
+        at
+    }
+
+    fn pad(&self) -> f64 {
+        (self.size.get() * 0.4).round()
+    }
+
+    fn place_cell(&self, p: NSRect, l: &Line, line: usize, rel: usize, g: &Geo) -> NSRect {
+        let pad = self.pad();
+        let mut r = self.row.borrow_mut();
+        let cell = l.cells.partition_point(|c| c.outer.end < rel);
+        let end = cell >= l.cells.len();
+        if r.line != line || r.cell > cell || (cell == 0 && rel <= r.first) || r.after.is_some() {
+            let mut top = p.origin.y;
+            if let Some((after, bottom)) = r.after
+                && after == line
+            {
+                top = top.max(bottom);
+            }
+            *r = Row { line, top, cell: usize::MAX, bottom: top + pad, ..Row::default() };
+        }
+        let rect = |x: f64, y: f64, w: f64, h: f64| NSRect::new(NSPoint::new(x, y), NSSize::new(w, h));
+        if end {
+            // Only the line ending is left. It gives the row its height.
+            let x = g.x.last().zip(g.w.last()).map_or(p.origin.x, |(x, w)| x + w);
+            r.cell = cell;
+            let h = p.size.height;
+            return rect(x, r.bottom + pad - h, 8.0, h);
+        }
+        let (x, w) = (g.x.get(cell).copied().unwrap_or(0.0), g.w.get(cell).copied().unwrap_or(40.0));
+        let c = &l.cells[cell];
+        if r.cell != cell {
+            r.cell = cell;
+            r.first = rel;
+            r.latest = rel;
+            r.y = r.top + pad;
+            r.h = 0.0;
+            r.used = 0.0;
+        } else if rel == c.outer.end && rel > r.first {
+            // The pipe sits at the end of the cell's last words.
+            return rect((x + r.used).min(x + w), r.y, 6.0, r.h.max(p.size.height));
+        } else if rel != r.latest {
+            r.latest = rel;
+            r.y += r.h;
+        }
+        r.h = p.size.height;
+        r.bottom = r.bottom.max(r.y + r.h);
+        if c.outer.end >= l.len {
+            r.after = Some((line + 1, r.bottom + pad));
+            let after = r.after;
+            let keep = r.clone();
+            *r = Row { after, ..keep };
+        }
+        rect(x, r.y, w, p.size.height)
+    }
+
+    /// Moves a finished line of a centred or right-aligned cell, and centres
+    /// the letters in the height of the line.
+    fn settle(&self, rect: &mut NSRect, used: &mut NSRect, base: &mut f64, ci: usize) {
+        let parsed = self.parsed();
+        let i = parsed.line_at(ci);
+        let Some(l) = parsed.lines.get(i) else { return };
+        let k = self.look(l, self.active.get() == Some(i));
+        let f = font(k.size, k.face);
+        let extra = k.height - (f.ascender() - f.descender());
+        if extra > 0.0 && rect.size.height >= k.height {
+            *base -= (extra / 2.0).round();
+        }
+        if let Kind::Row(RowKind::Header | RowKind::Body) = l.kind
+            && let Some((t, g)) = self.geo(i)
+        {
+            let rel = ci - parsed.starts[i];
+            let cell = l.cells.partition_point(|c| c.outer.end < rel);
+            let last = l.cells.last().is_some_and(|c| c.outer.end < l.len && rel >= c.outer.end);
+            if last {
+                // The closing pipe takes the row down to under its tallest cell.
+                let bottom = self.row.borrow().bottom + self.pad();
+                rect.size.height = (bottom - rect.origin.y).max(rect.size.height);
+            }
+            if cell >= l.cells.len() || rel == l.cells[cell].outer.end && !l.cells[cell].inner.is_empty() {
+                return;
+            }
+            let w = used.size.width;
+            let room = (t[g].w.get(cell).copied().unwrap_or(0.0) - w).max(0.0);
+            let shift = match t[g].aligns.get(cell) {
+                Some(Align::Right) => room,
+                Some(Align::Center) => (room / 2.0).round(),
+                _ => 0.0,
+            };
+            rect.origin.x += shift;
+            used.origin.x += shift;
+            self.row.borrow_mut().used = shift + w;
+        }
+    }
+}
+
+/// Fits columns into the room there is. Narrow columns keep their width and
+/// the wide ones share the rest, but no column gets narrower than its longest
+/// word unless there is no other way.
+fn share(natural: &[f64], least: &[f64], room: f64) -> Vec<f64> {
+    if natural.iter().sum::<f64>() <= room {
+        return natural.to_vec();
+    }
+    let floor: f64 = least.iter().sum();
+    if floor >= room {
+        return least.iter().map(|l| (l * room / floor).max(12.0).floor()).collect();
+    }
+    let mut w = least.to_vec();
+    let mut left = room - floor;
+    // Give every column that still needs room an equal part, until none is left.
+    loop {
+        let need: Vec<usize> = (0..w.len()).filter(|i| natural[*i] - w[*i] > 0.5).collect();
+        if need.is_empty() || left < 1.0 {
+            break;
+        }
+        let part = left / need.len() as f64;
+        for i in need {
+            let add = part.min(natural[i] - w[i]);
+            w[i] += add;
+            left -= add;
+        }
+    }
+    w.iter().map(|w| w.floor()).collect()
+}
+
+fn hidden(st: &NSTextStorage, at: usize, run: &mut NSRange) -> isize {
+    // SAFETY: `at` is within the storage; `run` is a valid place for the range.
+    unsafe { st.attribute_atIndex_effectiveRange(hide_key(), at, run) }
+        .and_then(|v| v.downcast::<NSNumber>().ok())
+        .map_or(0, |n| n.as_isize())
+}
+
+define_class!(
+    // SAFETY: NSTextContainer may be subclassed; no Drop is implemented.
+    #[unsafe(super(NSTextContainer))]
+    #[name = "CWContainer"]
+    #[ivars = Rc<Core>]
+    pub struct Container;
+
+    impl Container {
+        #[unsafe(method(lineFragmentRectForProposedRect:atIndex:writingDirection:remainingRect:))]
+        fn fragment(&self, p: NSRect, ci: usize, _d: NSWritingDirection, rest: *mut NSRect) -> NSRect {
+            if !rest.is_null() {
+                // SAFETY: AppKit passes null or a rectangle to fill in.
+                unsafe { *rest = NSRect::ZERO };
+            }
+            self.ivars().place(p, ci, self.size().width)
+        }
+
+        #[unsafe(method(isSimpleRectangularTextContainer))]
+        fn simple(&self) -> bool {
+            false
+        }
+    }
+);
+
+define_class!(
+    // SAFETY: NSLayoutManager may be subclassed; no Drop is implemented.
+    #[unsafe(super(NSLayoutManager))]
+    #[name = "CWLayout"]
+    #[ivars = Rc<Core>]
+    pub struct Layout;
+
+    impl Layout {
+        #[unsafe(method(drawBackgroundForGlyphRange:atPoint:))]
+        fn draw_background(&self, glyphs: NSRange, origin: NSPoint) {
+            self.furniture(glyphs, origin);
+            // SAFETY: the same call, passed on.
+            unsafe { msg_send![super(self), drawBackgroundForGlyphRange: glyphs, atPoint: origin] }
+        }
+    }
+);
+
+impl Layout {
+    fn container(&self) -> Option<Retained<NSTextContainer>> {
+        self.textContainers().firstObject()
+    }
+
+    /// The glyph for a character. A hidden character has a place only in the
+    /// line before it, so the next one that shows stands in for it.
+    fn glyph(&self, ch: usize) -> Option<usize> {
+        let n = self.numberOfGlyphs();
+        let from = self.glyphIndexForCharacterAtIndex(ch);
+        let shows = |g: &usize| !self.propertyForGlyphAtIndex(*g).contains(NSGlyphProperty::Null);
+        (from..n).find(shows).or_else(|| (0..from.min(n)).rev().find(shows))
+    }
+
+    fn frag(&self, ch: usize) -> NSRect {
+        if ch >= self.length() {
+            return self.extraLineFragmentRect();
+        }
+        match self.glyph(ch) {
+            // SAFETY: a null range pointer is allowed.
+            Some(g) => unsafe { self.lineFragmentRectForGlyphAtIndex_effectiveRange(g, std::ptr::null_mut()) },
+            None => self.extraLineFragmentRect(),
+        }
+    }
+
+    fn length(&self) -> usize {
+        // SAFETY: the storage outlives its layout manager's layout.
+        unsafe { self.textStorage() }.map_or(0, |s| s.length())
+    }
+
+    /// Baseline of the first line of a paragraph.
+    fn baseline(&self, ch: usize) -> f64 {
+        let f = self.frag(ch);
+        match self.glyph(ch).filter(|_| ch < self.length()) {
+            Some(g) => f.origin.y + self.locationForGlyphAtIndex(g).y,
+            None => f.origin.y + f.size.height * 0.68,
+        }
+    }
+
+    /// The checkboxes of a line: the character to change, its state, its place.
+    fn boxes(&self, p: &Parsed, i: usize) -> Vec<(usize, bool, NSRect)> {
+        let core = self.ivars();
+        if core.source.get() {
+            return Vec::new();
+        }
+        let (l, at) = (&p.lines[i], p.starts[i]);
+        let s = core.size.get();
+        let side = (s * 0.86).round();
+        let square = |x: f64, base: f64| {
+            NSRect::new(NSPoint::new(x.round(), (base - s * 0.34 - side / 2.0).round()), NSSize::new(side, side))
+        };
+        let mut out = Vec::new();
+        if let Some(Marker::Task { at: a, done }) = l.marker {
+            let f = self.frag(at + l.prefix);
+            out.push((at + a, done, square(f.origin.x - s * 0.52 - side, self.baseline(at + l.prefix))));
+        }
+        for c in &l.cells {
+            if let Some(done) = c.task {
+                let f = self.frag(at + c.outer.end.min(l.len));
+                out.push((at + c.inner.start + 1, done, square(f.origin.x, self.baseline(at + c.outer.end.min(l.len)))));
+            }
+        }
+        out
+    }
+
+    /// Everything drawn that is not a letter.
+    fn furniture(&self, glyphs: NSRange, o: NSPoint) {
+        let core = self.ivars();
+        if core.source.get() || glyphs.length == 0 {
+            return;
+        }
+        let Some(tc) = self.container() else { return };
+        let p = core.parsed();
+        let c = colors();
+        let s = core.size.get();
+        // SAFETY: a null range pointer is allowed.
+        let chars = unsafe { self.characterRangeForGlyphRange_actualGlyphRange(glyphs, std::ptr::null_mut()) };
+        let (first, last) = (p.line_at(chars.location), p.line_at((chars.location + chars.length).saturating_sub(1)));
+        let (left, measure) = core.column(tc.size().width);
+        let rect = |x: f64, y: f64, w: f64, h: f64| NSRect::new(NSPoint::new(x + o.x, y + o.y), NSSize::new(w, h));
+        for i in first..=last.min(p.lines.len().saturating_sub(1)) {
+            let (l, at) = (&p.lines[i], p.starts[i]);
+            if l.full == 0 && l.marker.is_none() {
+                continue;
+            }
+            let top = self.frag(at);
+            let bottom = self.frag((at + l.full).saturating_sub(1).max(at));
+            let (y0, y1) = (top.origin.y, bottom.origin.y + bottom.size.height);
+            for q in 0..l.quote {
+                c.line.setFill();
+                // Joins with the next line of the same quote.
+                let next = p.lines.get(i + 1).filter(|n| n.quote > q).map_or(y1, |_| self.frag(at + l.full).origin.y.max(y1));
+                NSRectFill(rect(left + f64::from(q) * s * 1.2 + 1.0, y0, 2.0, next - y0));
+            }
+            match l.kind {
+                Kind::Code { .. } | Kind::Fence { .. } => {
+                    let (open, close) = match l.kind {
+                        Kind::Fence { open } => (open, !open || !matches!(p.lines.get(i + 1), Some(n) if matches!(n.kind, Kind::Code { .. } | Kind::Fence { open: false }))),
+                        Kind::Code { first, last } => (
+                            first && !(i > 0 && matches!(p.lines[i - 1].kind, Kind::Fence { .. })),
+                            last && !matches!(p.lines.get(i + 1), Some(n) if n.kind == Kind::Fence { open: false }),
+                        ),
+                        _ => (false, false),
+                    };
+                    let inset = s * 0.9;
+                    let x = left + core.indent(l) - inset;
+                    c.wash.setFill();
+                    round(rect(x, y0, measure - (x - left), y1 - y0), 6.0, open, close);
+                }
+                Kind::Rule if core.active.get() != Some(i) => {
+                    c.line.setFill();
+                    let x = left + core.indent(l);
+                    NSRectFill(rect(x, ((y0 + y1) / 2.0).round(), measure - (x - left), 1.0));
+                }
+                Kind::Row(k) if k != RowKind::Delimiter => {
+                    if let Some((t, g)) = core.geo(i) {
+                        let b = self.row_bottom(at, l, core.pad());
+                        let x = t[g].x.first().copied().unwrap_or(left);
+                        let w = t[g].x.last().zip(t[g].w.last()).map_or(measure, |(x1, w)| x1 + w - x);
+                        if k == RowKind::Header {
+                            c.soft.setFill();
+                            NSRectFill(rect(x, b, w, 1.0));
+                        } else if i + 1 < t[g].lines.end {
+                            c.line.setFill();
+                            NSRectFill(rect(x, b - 1.0, w, 1.0));
+                        }
+                    }
+                }
+                _ => {}
+            }
+            for r in l.runs.iter().filter(|r| r.flags & CODE != 0) {
+                if r.flags & MARK != 0 && core.active.get() != Some(i) && l.runs.iter().any(|n| n.range.end == r.range.start && n.flags & CODE != 0) {
+                    continue;
+                }
+                // From the opening mark to the closing one, once.
+                if l.runs.iter().any(|n| n.range.end == r.range.start && n.flags & CODE != 0) {
+                    continue;
+                }
+                let mut end = r.range.end;
+                while let Some(n) = l.runs.iter().find(|n| n.range.start == end && n.flags & CODE != 0) {
+                    end = n.range.end;
+                }
+                self.chips(at + r.range.start..at + end, s, o);
+            }
+            match &l.marker {
+                Some(Marker::Bullet) => {
+                    c.soft.setFill();
+                    let d = (s * 0.29).round();
+                    let x = self.frag(at + l.prefix).origin.x - s * 0.78 - d / 2.0;
+                    let y = self.baseline(at + l.prefix) - s * 0.31 - d / 2.0;
+                    NSBezierPath::bezierPathWithOvalInRect(rect(x, y, d, d)).fill();
+                }
+                Some(Marker::Number(n)) => {
+                    let f = font(s * 0.92, TEXT);
+                    let n = NSString::from_str(n);
+                    let w = theme::text_width(&n, &f);
+                    let x = self.frag(at + l.prefix).origin.x - s * 0.45 - w;
+                    let y = self.baseline(at + l.prefix) - f.ascender();
+                    // SAFETY: each key is given the class AppKit documents for it.
+                    unsafe {
+                        let a = NSDictionary::<NSAttributedStringKey, AnyObject>::from_slices(
+                            &[NSFontAttributeName, NSForegroundColorAttributeName],
+                            &[&***f, &***c.soft],
+                        );
+                        n.drawAtPoint_withAttributes(NSPoint::new(x + o.x, y + o.y), Some(&a));
+                    }
+                }
+                _ => {}
+            }
+            for (ch, done, r) in self.boxes(&p, i) {
+                self.checkbox(ch, done, NSRect::new(NSPoint::new(r.origin.x + o.x, r.origin.y + o.y), r.size));
+            }
+        }
+    }
+
+    /// The bottom of a table row, under its tallest cell.
+    fn row_bottom(&self, at: usize, l: &Line, pad: f64) -> f64 {
+        let end = |ch: usize| {
+            let f = self.frag(ch);
+            f.origin.y + f.size.height
+        };
+        if l.cells.last().is_some_and(|c| c.outer.end < l.len) && l.full > l.len {
+            return end(at + l.cells.last().map_or(l.len, |c| c.outer.end));
+        }
+        l.cells.iter().map(|c| end(at + c.inner.end.max(c.outer.start + 1).min(l.len) - 1) + pad).fold(0.0, f64::max)
+    }
+
+    /// A quiet ground behind inline code, one piece for each line it runs over.
+    fn chips(&self, r: Range<usize>, s: f64, o: NSPoint) {
+        // SAFETY: null range pointers are allowed.
+        let all = unsafe { self.glyphRangeForCharacterRange_actualCharacterRange(NSRange::new(r.start, r.len()), std::ptr::null_mut()) };
+        let (mut g, end) = (all.location, all.location + all.length);
+        colors().wash.setFill();
+        while g < end {
+            let mut line = NSRange::new(0, 0);
+            // SAFETY: `line` is a valid place for the range.
+            let (f, used) = unsafe {
+                (self.lineFragmentRectForGlyphAtIndex_effectiveRange(g, &mut line), self.lineFragmentUsedRectForGlyphAtIndex_effectiveRange(g, std::ptr::null_mut()))
+            };
+            let stop = (line.location + line.length).max(g + 1);
+            let x0 = f.origin.x + self.locationForGlyphAtIndex(g).x;
+            let x1 = if end < stop { f.origin.x + self.locationForGlyphAtIndex(end).x } else { used.origin.x + used.size.width };
+            if x1 - x0 > 1.0 {
+                let h = (s * 1.22).min(f.size.height).round();
+                let y = (f.origin.y + (f.size.height - h) / 2.0).round();
+                let r = NSRect::new(NSPoint::new(x0 + o.x, y + o.y), NSSize::new(x1 - x0, h));
+                NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(r, 3.5, 3.5).fill();
+            }
+            g = stop;
+        }
+    }
+
+    fn checkbox(&self, ch: usize, done: bool, r: NSRect) {
+        let core = self.ivars();
+        let c = colors();
+        let pressed = core.pressed.get() == Some(ch);
+        let b = NSRect::new(NSPoint::new(r.origin.x + 0.5, r.origin.y + 0.5), NSSize::new(r.size.width - 1.0, r.size.height - 1.0));
+        let radius = r.size.width * 0.2;
+        let path = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(b, radius, radius);
+        if pressed {
+            c.wash.setFill();
+            path.fill();
+        }
+        path.setLineWidth(1.0);
+        c.soft.colorWithAlphaComponent(if done { 0.45 } else { 0.8 }).setStroke();
+        path.stroke();
+        if !done {
+            return;
+        }
+        // A pen tick that runs a little over the edge of the box, as on paper.
+        let mut t = 1.0;
+        if let Some((at, start)) = core.tick.get()
+            && at == ch
+        {
+            let x = (start.elapsed().as_secs_f64() / 0.18).min(1.0);
+            t = 1.0 - (1.0 - x).powi(3);
+        }
+        let at = |x: f64, y: f64| NSPoint::new(r.origin.x + x * r.size.width, r.origin.y + y * r.size.height);
+        let (p0, p1, p2) = (at(0.2, 0.5), at(0.44, 0.76), at(1.06, -0.1));
+        let mix = |a: NSPoint, b: NSPoint, t: f64| NSPoint::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
+        let tick = NSBezierPath::bezierPath();
+        tick.setLineWidth(r.size.width * 0.13);
+        tick.setLineCapStyle(NSLineCapStyle::Round);
+        tick.setLineJoinStyle(NSLineJoinStyle::Round);
+        tick.moveToPoint(p0);
+        tick.lineToPoint(mix(p0, p1, (t / 0.3).min(1.0)));
+        if t > 0.3 {
+            tick.lineToPoint(mix(p1, p2, (t - 0.3) / 0.7));
+        }
+        c.red.setStroke();
+        tick.stroke();
+    }
+}
+
+/// A rectangle with only its top or bottom corners rounded.
+fn round(r: NSRect, radius: f64, top: bool, bottom: bool) {
+    NSGraphicsContext::saveGraphicsState_class();
+    NSBezierPath::clipRect(r);
+    let up = if top { 0.0 } else { radius * 2.0 };
+    let down = if bottom { 0.0 } else { radius * 2.0 };
+    let big = NSRect::new(NSPoint::new(r.origin.x, r.origin.y - up), NSSize::new(r.size.width, r.size.height + up + down));
+    NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(big, radius, radius).fill();
+    NSGraphicsContext::restoreGraphicsState_class();
+}
+
+define_class!(
+    // SAFETY: NSObject has no rules for subclasses; no Drop is implemented.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "CWTextDelegate"]
+    #[ivars = Rc<Core>]
+    pub struct TextDelegate;
+
+    unsafe impl NSObjectProtocol for TextDelegate {}
+
+    unsafe impl NSLayoutManagerDelegate for TextDelegate {
+        #[unsafe(method(layoutManager:shouldGenerateGlyphs:properties:characterIndexes:font:forGlyphRange:))]
+        fn generate(
+            &self,
+            lm: &NSLayoutManager,
+            glyphs: NonNull<u16>,
+            props: NonNull<NSGlyphProperty>,
+            chars: NonNull<usize>,
+            f: &NSFont,
+            range: NSRange,
+        ) -> usize {
+            let n = range.length;
+            // SAFETY: AppKit passes arrays of `range.length` items, valid for this call.
+            let (old, idx) = unsafe { (std::slice::from_raw_parts(props.as_ptr(), n), std::slice::from_raw_parts(chars.as_ptr(), n)) };
+            // SAFETY: the text storage outlives its layout manager's layout.
+            let Some(st) = (unsafe { lm.textStorage() }) else { return 0 };
+            let len = st.length();
+            let mut new: Option<Vec<NSGlyphProperty>> = None;
+            let (mut run, mut how) = (NSRange::new(0, 0), 0);
+            for k in 0..n {
+                let ch = idx[k];
+                if ch >= len {
+                    break;
+                }
+                if !(run.location..run.location + run.length).contains(&ch) {
+                    how = hidden(&st, ch, &mut run);
+                }
+                if how != 0 {
+                    new.get_or_insert_with(|| old.to_vec())[k] =
+                        if how == NOTHING { NSGlyphProperty::Null } else { NSGlyphProperty::ControlCharacter };
+                }
+            }
+            let Some(mut new) = new else { return 0 };
+            // SAFETY: all three arrays hold `range.length` items.
+            unsafe {
+                lm.setGlyphs_properties_characterIndexes_font_forGlyphRange(glyphs, NonNull::new_unchecked(new.as_mut_ptr()), chars, f, range);
+            }
+            n
+        }
+
+        #[unsafe(method(layoutManager:shouldUseAction:forControlCharacterAtIndex:))]
+        fn action(&self, lm: &NSLayoutManager, a: NSControlCharacterAction, ci: usize) -> NSControlCharacterAction {
+            // SAFETY: as above.
+            let Some(st) = (unsafe { lm.textStorage() }) else { return a };
+            if ci < st.length() && hidden(&st, ci, &mut NSRange::new(0, 0)) > NOTHING {
+                NSControlCharacterAction::Whitespace
+            } else {
+                a
+            }
+        }
+
+        #[unsafe(method(layoutManager:boundingBoxForControlGlyphAtIndex:forTextContainer:proposedLineFragment:glyphPosition:characterIndex:))]
+        fn control(&self, lm: &NSLayoutManager, _g: usize, _c: &NSTextContainer, _l: NSRect, p: NSPoint, ci: usize) -> NSRect {
+            // SAFETY: as above.
+            let how = unsafe { lm.textStorage() }.map_or(0, |st| hidden(&st, ci, &mut NSRange::new(0, 0)));
+            let w = if how == PIPE { 1e5 } else { self.ivars().size.get() * 0.2 };
+            NSRect::new(p, NSSize::new(w, 1.0))
+        }
+
+        #[unsafe(method(layoutManager:shouldSetLineFragmentRect:lineFragmentUsedRect:baselineOffset:inTextContainer:forGlyphRange:))]
+        fn settle(&self, lm: &NSLayoutManager, r: NonNull<NSRect>, u: NonNull<NSRect>, b: NonNull<f64>, _c: &NSTextContainer, g: NSRange) -> bool {
+            let ci = lm.characterIndexForGlyphAtIndex(g.location);
+            // SAFETY: AppKit passes three valid, separate values to change in place.
+            unsafe { self.ivars().settle(&mut *r.as_ptr(), &mut *u.as_ptr(), &mut *b.as_ptr(), ci) };
+            true
+        }
+    }
+
+    unsafe impl NSTextStorageDelegate for TextDelegate {
+        #[unsafe(method(textStorage:didProcessEditing:range:changeInLength:))]
+        fn processed(&self, st: &NSTextStorage, mask: NSTextStorageEditActions, r: NSRange, delta: isize) {
+            if !mask.contains(NSTextStorageEditActions::EditedCharacters) {
+                return;
+            }
+            let core = self.ivars();
+            let text = plain(&st.string());
+            let new = Rc::new(parse(&text));
+            *core.text.borrow_mut() = text.into();
+            let old = std::mem::replace(&mut *core.parsed.borrow_mut(), new);
+            core.styled.borrow_mut().get_or_insert((old, core.active.get()));
+            let (a, z) = (r.location, r.location + r.length);
+            core.edited.set(Some(match core.edited.get() {
+                None => (a, z),
+                Some((x, y)) => (x.min(a), (y as isize + delta.max(0)).max(z as isize) as usize),
+            }));
+            core.row.take();
+        }
+    }
+
+    unsafe impl NSTextDelegate for TextDelegate {
+        #[unsafe(method(textDidChange:))]
+        fn changed(&self, n: &NSNotification) {
+            if let Some(v) = n.object().and_then(|o| o.downcast::<TextView>().ok()) {
+                v.refresh();
+                if let Some(h) = self.ivars().host() {
+                    h.changed();
+                }
+            }
+        }
+    }
+
+    unsafe impl NSTextViewDelegate for TextDelegate {
+        #[unsafe(method(textView:willChangeSelectionFromCharacterRange:toCharacterRange:))]
+        fn will_select(&self, v: &NSTextView, old: NSRange, new: NSRange) -> NSRange {
+            let core = self.ivars();
+            if new.length > 0 || core.source.get() || NSTextInputClient::hasMarkedText(v) {
+                return new;
+            }
+            NSRange::new(core.snap(old.location, new.location), 0)
+        }
+
+        #[unsafe(method(textViewDidChangeSelection:))]
+        fn selected(&self, n: &NSNotification) {
+            if let Some(v) = n.object().and_then(|o| o.downcast::<TextView>().ok()) {
+                v.update_active();
+            }
+        }
+
+        #[unsafe(method(textView:clickedOnLink:atIndex:))]
+        fn link(&self, _v: &NSTextView, link: &AnyObject, _i: usize) -> bool {
+            if let (Some(u), Some(h)) = (link.downcast_ref::<NSString>(), self.ivars().host()) {
+                h.follow(&u.to_string());
+            }
+            true
+        }
+    }
+);
+
+/// Exact UTF-16 contents. `NSString::to_string` gives up on odd input.
+pub fn plain(s: &NSString) -> String {
+    let n = s.length();
+    let mut u = vec![0u16; n];
+    if let Some(p) = NonNull::new(u.as_mut_ptr()) {
+        // SAFETY: the buffer holds exactly the `n` units asked for.
+        unsafe { s.getCharacters_range(p, NSRange::new(0, n)) };
+    }
+    String::from_utf16_lossy(&u)
+}
+
+impl Core {
+    /// Keeps the cursor out of characters that cannot be seen.
+    fn snap(&self, old: usize, new: usize) -> usize {
+        let p = self.parsed();
+        let i = p.line_at(new);
+        let Some(l) = p.lines.get(i) else { return new };
+        let (at, back) = (p.starts[i], new < old);
+        let rel = new - at;
+        if l.kind == Kind::Row(RowKind::Delimiter) {
+            return if back && i > 0 {
+                let h = &p.lines[i - 1];
+                p.starts[i - 1] + h.cells.last().map_or(h.len, |c| c.inner.end)
+            } else if i + 1 < p.lines.len() {
+                self.snap(old, p.starts[i + 1])
+            } else {
+                new
+            };
+        }
+        let step_back = |edge: usize| {
+            // One step left of the visible start goes to the line above.
+            if back && old == at + edge && i > 0 { Some(self.snap(old + 1, at - (p.lines[i - 1].full - p.lines[i - 1].len))) } else { None }
+        };
+        if !l.cells.is_empty() {
+            let c = l.cells.partition_point(|c| c.outer.end < rel).min(l.cells.len() - 1);
+            let inner = &l.cells[c].inner;
+            if rel < inner.start {
+                if back && old == at + inner.start {
+                    return if c > 0 { at + l.cells[c - 1].inner.end } else { step_back(inner.start).unwrap_or(at + inner.start) };
+                }
+                return at + inner.start;
+            }
+            if rel > inner.end {
+                if !back && old == at + inner.end {
+                    return match l.cells.get(c + 1) {
+                        Some(n) => at + n.inner.start,
+                        None if i + 1 < p.lines.len() => self.snap(old, p.starts[i + 1]),
+                        None => at + inner.end,
+                    };
+                }
+                return at + inner.end;
+            }
+            return new;
+        }
+        if rel < l.prefix {
+            return step_back(l.prefix).unwrap_or(at + l.prefix);
+        }
+        new
+    }
+}
+
+define_class!(
+    // SAFETY: NSTextView may be subclassed; no Drop is implemented.
+    #[unsafe(super(NSTextView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "CWTextView"]
+    #[ivars = Rc<Core>]
+    pub struct TextView;
+
+    impl TextView {
+        #[unsafe(method(setFrameSize:))]
+        fn set_frame_size(&self, s: NSSize) {
+            let old = self.frame().size.width;
+            if (old - s.width).abs() > 0.1 {
+                self.ivars().row.take();
+                self.ivars().measure_tables(s.width);
+            }
+            // SAFETY: the same call, passed on.
+            unsafe { msg_send![super(self), setFrameSize: s] }
+        }
+
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, e: &NSEvent) {
+            let core = self.ivars();
+            let at = self.convertPoint_fromView(e.locationInWindow(), None);
+            if let Some((ch, r)) = self.box_at(at) {
+                self.press(ch, r);
+                return;
+            }
+            if e.modifierFlags().contains(NSEventModifierFlags::Command)
+                && let Some(u) = self.link_at(at)
+                && let Some(h) = core.host()
+            {
+                h.follow(&u);
+                return;
+            }
+            // Marks appear when the button comes up, so nothing moves under the pointer.
+            core.tracking.set(true);
+            // SAFETY: the same call, passed on.
+            let _: () = unsafe { msg_send![super(self), mouseDown: e] };
+            core.tracking.set(false);
+            core.engaged.set(true);
+            self.update_active();
+        }
+
+        #[unsafe(method(mouseMoved:))]
+        fn mouse_moved(&self, e: &NSEvent) {
+            if self.box_at(self.convertPoint_fromView(e.locationInWindow(), None)).is_some() {
+                NSCursor::arrowCursor().set();
+                return;
+            }
+            // SAFETY: the same call, passed on.
+            unsafe { msg_send![super(self), mouseMoved: e] }
+        }
+
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, e: &NSEvent) {
+            if !self.ivars().engaged.replace(true) {
+                self.start_here();
+            }
+            // SAFETY: the same call, passed on.
+            unsafe { msg_send![super(self), keyDown: e] }
+        }
+
+        #[unsafe(method(insertNewline:))]
+        fn insert_newline(&self, _s: Option<&AnyObject>) {
+            self.newline();
+        }
+
+        #[unsafe(method(insertTab:))]
+        fn insert_tab(&self, s: Option<&AnyObject>) {
+            if !self.tab(false) {
+                // SAFETY: the same call, passed on.
+                unsafe { msg_send![super(self), insertTab: s] }
+            }
+        }
+
+        #[unsafe(method(insertBacktab:))]
+        fn insert_backtab(&self, _s: Option<&AnyObject>) {
+            self.tab(true);
+        }
+
+        #[unsafe(method(deleteBackward:))]
+        fn delete_backward(&self, s: Option<&AnyObject>) {
+            if !self.unmark() {
+                // SAFETY: the same call, passed on.
+                unsafe { msg_send![super(self), deleteBackward: s] }
+            }
+        }
+
+        #[unsafe(method(moveUp:))]
+        fn move_up(&self, s: Option<&AnyObject>) {
+            if !self.row_step(true) {
+                // SAFETY: the same call, passed on.
+                unsafe { msg_send![super(self), moveUp: s] }
+            }
+        }
+
+        #[unsafe(method(moveDown:))]
+        fn move_down(&self, s: Option<&AnyObject>) {
+            if !self.row_step(false) {
+                // SAFETY: the same call, passed on.
+                unsafe { msg_send![super(self), moveDown: s] }
+            }
+        }
+
+        #[unsafe(method(paste:))]
+        fn paste(&self, _s: Option<&AnyObject>) {
+            // SAFETY: the type name is a constant exported by AppKit.
+            let s = NSPasteboard::generalPasteboard().stringForType(unsafe { NSPasteboardTypeString });
+            let Some(s) = s.filter(|_| self.isEditable()) else { return };
+            let mut s = plain(&s);
+            let nl = self.line_ending();
+            if s.contains(['\n', '\r']) {
+                s = s.replace("\r\n", "\n").replace('\r', "\n");
+                // A line break inside a cell would end the table there.
+                s = if self.in_row() { s.replace('\n', " ") } else { s.replace('\n', nl) };
+            }
+            let r = self.sel();
+            self.edit(r, &s, None);
+        }
+
+        #[unsafe(method(tickLine:))]
+        fn tick_line(&self, _s: Option<&AnyObject>) {
+            let core = self.ivars();
+            let p = core.parsed();
+            let i = p.line_at(self.sel().location);
+            let Some(l) = p.lines.get(i) else { return };
+            let at = match l.marker {
+                Some(Marker::Task { at, .. }) => Some(at),
+                _ => l.cells.iter().find(|c| c.task.is_some()).map(|c| c.inner.start + 1),
+            };
+            match at {
+                Some(a) => self.toggle(p.starts[i] + a, false),
+                None => NSBeep(),
+            }
+        }
+
+        #[unsafe(method(draggingEntered:))]
+        fn dragging_entered(&self, s: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+            if !files(s).is_empty() {
+                return NSDragOperation::Copy;
+            }
+            // SAFETY: the same call, passed on.
+            unsafe { msg_send![super(self), draggingEntered: s] }
+        }
+
+        #[unsafe(method(draggingUpdated:))]
+        fn dragging_updated(&self, s: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+            if !files(s).is_empty() {
+                return NSDragOperation::Copy;
+            }
+            // SAFETY: the same call, passed on.
+            unsafe { msg_send![super(self), draggingUpdated: s] }
+        }
+
+        #[unsafe(method(prepareForDragOperation:))]
+        fn prepare_drag(&self, s: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
+            // SAFETY: the same call, passed on.
+            !files(s).is_empty() || unsafe { msg_send![super(self), prepareForDragOperation: s] }
+        }
+
+        #[unsafe(method(performDragOperation:))]
+        fn perform_drag(&self, s: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
+            let f = files(s);
+            if f.is_empty() {
+                // SAFETY: the same call, passed on.
+                return unsafe { msg_send![super(self), performDragOperation: s] };
+            }
+            if let Some(h) = self.ivars().host() {
+                h.drop_files(f);
+            }
+            true
+        }
+    }
+);
+
+fn files(s: &ProtocolObject<dyn NSDraggingInfo>) -> Vec<Retained<NSURL>> {
+    let Some(items) = s.draggingPasteboard().pasteboardItems() else { return Vec::new() };
+    items
+        .iter()
+        // SAFETY: the type name is a constant exported by AppKit.
+        .filter_map(|i| i.stringForType(unsafe { NSPasteboardTypeFileURL }))
+        .filter_map(|s| NSURL::URLWithString(&s))
+        .collect()
+}
+
+pub fn is_markdown(p: &std::path::Path) -> bool {
+    p.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(&*e.to_ascii_lowercase(), "md" | "markdown" | "mdown" | "mkd" | "txt" | "mdx"))
+}
+
+impl TextView {
+    /// The view, and the delegate that must live as long as it does.
+    pub fn new(mtm: MainThreadMarker, size: f64, host: Weak<dyn Host>) -> (Retained<TextView>, Retained<TextDelegate>) {
+        let core = Rc::new(Core::default());
+        core.size.set(size);
+        *core.parsed.borrow_mut() = Rc::new(parse(""));
+        *core.host.borrow_mut() = Some(host);
+        let st = NSTextStorage::new();
+        // SAFETY: plain initialisers of the superclasses.
+        let (lm, tc, d): (Retained<Layout>, Retained<Container>, Retained<TextDelegate>) = unsafe {
+            (
+                msg_send![super(Layout::alloc().set_ivars(core.clone())), init],
+                msg_send![super(Container::alloc().set_ivars(core.clone())), initWithSize: NSSize::new(600.0, 1e7)],
+                msg_send![super(TextDelegate::alloc(mtm).set_ivars(core.clone())), init],
+            )
+        };
+        tc.setLineFragmentPadding(0.0);
+        tc.setWidthTracksTextView(true);
+        lm.setDelegate(Some(ProtocolObject::from_ref(&*d)));
+        lm.setAllowsNonContiguousLayout(true);
+        lm.addTextContainer(&tc);
+        st.addLayoutManager(&lm);
+        // Our caller keeps the delegate for as long as the view.
+        st.setDelegate(Some(ProtocolObject::from_ref(&*d)));
+        let frame = NSRect::new(NSPoint::ZERO, NSSize::new(600.0, 400.0));
+        // SAFETY: the designated initialiser, with a container that has a layout manager and a storage.
+        let v: Retained<TextView> = unsafe { msg_send![super(TextView::alloc(mtm).set_ivars(core)), initWithFrame: frame, textContainer: &*tc] };
+        v.setDelegate(Some(ProtocolObject::from_ref(&*d)));
+        v.setMinSize(NSSize::ZERO);
+        v.setMaxSize(NSSize::new(1e7, 1e7));
+        v.setVerticallyResizable(true);
+        v.setHorizontallyResizable(false);
+        v.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+        v.setTextContainerInset(NSSize::new(0.0, 28.0));
+        v.setRichText(false);
+        v.setImportsGraphics(false);
+        v.setAllowsUndo(true);
+        // Nothing may change characters the person did not type.
+        v.setAutomaticQuoteSubstitutionEnabled(false);
+        v.setAutomaticDashSubstitutionEnabled(false);
+        v.setAutomaticTextReplacementEnabled(false);
+        v.setAutomaticSpellingCorrectionEnabled(false);
+        v.setAutomaticLinkDetectionEnabled(false);
+        v.setAutomaticDataDetectionEnabled(false);
+        v.setSmartInsertDeleteEnabled(false);
+        v.setUsesFontPanel(false);
+        v.setUsesFindBar(true);
+        v.setIncrementalSearchingEnabled(true);
+        let c = colors();
+        v.setBackgroundColor(&c.paper);
+        v.setInsertionPointColor(Some(&c.red));
+        // SAFETY: the keys are given values of the classes AppKit documents.
+        unsafe {
+            let sel = NSDictionary::<NSAttributedStringKey, AnyObject>::from_slices(&[NSBackgroundColorAttributeName], &[&***c.select]);
+            v.setSelectedTextAttributes(&sel);
+            let link = NSDictionary::<NSAttributedStringKey, AnyObject>::from_slices(&[NSCursorAttributeName], &[&**NSCursor::pointingHandCursor()]);
+            v.setLinkTextAttributes(Some(&link));
+            v.registerForDraggedTypes(&NSArray::from_slice(&[NSPasteboardTypeFileURL, NSPasteboardTypeString]));
+        }
+        (v, d)
+    }
+
+    fn sel(&self) -> NSRange {
+        NSTextInputClient::selectedRange(&**self)
+    }
+
+    /// An input method is part way through a character.
+    pub fn composing(&self) -> bool {
+        NSTextInputClient::hasMarkedText(&**self)
+    }
+
+    pub fn finish_composing(&self) {
+        if self.composing() {
+            NSTextInputClient::unmarkText(&**self);
+            self.refresh();
+        }
+    }
+
+    pub fn core(&self) -> &Rc<Core> {
+        self.ivars()
+    }
+
+    fn storage(&self) -> Retained<NSTextStorage> {
+        // SAFETY: the view was made with a storage and never loses it.
+        unsafe { self.textStorage() }.expect("the view has a text storage")
+    }
+
+    fn layout(&self) -> Retained<Layout> {
+        // SAFETY: as above, and the layout manager is always ours.
+        unsafe { self.layoutManager() }.and_then(|l| l.downcast().ok()).expect("the view has our layout manager")
+    }
+
+    pub fn text(&self) -> Rc<str> {
+        self.ivars().text.borrow().clone()
+    }
+
+    fn line_ending(&self) -> &'static str {
+        let t = self.text();
+        match t.find('\n') {
+            Some(i) if i > 0 && t.as_bytes()[i - 1] == b'\r' => "\r\n",
+            _ => "\n",
+        }
+    }
+
+    /// Shows a file for the first time.
+    pub fn load(&self, text: &str) {
+        self.storage().replaceCharactersInRange_withString(NSRange::new(0, self.storage().length()), &NSString::from_str(text));
+        self.setSelectedRange(NSRange::new(0, 0));
+        self.refresh();
+        self.forget_undo();
+    }
+
+    fn forget_undo(&self) {
+        if let Some(u) = self.undoManager() {
+            u.removeAllActions();
+        }
+    }
+
+    /// Takes in a new version of the file, touching only what differs, with
+    /// the cursor and the page left where they are.
+    pub fn take(&self, text: &str) {
+        let st = self.storage();
+        let edits = catchword::merge::edits(&self.text(), text);
+        if edits.is_empty() {
+            return;
+        }
+        let (mut top, offset) = self.top();
+        let mut sel = self.sel();
+        st.beginEditing();
+        for (r, new) in &edits {
+            let n = new.encode_utf16().count();
+            let shift = |at: usize| {
+                if at >= r.end {
+                    at - r.len() + n
+                } else {
+                    at.min(r.start + n)
+                }
+            };
+            top = shift(top);
+            let end = shift(sel.location + sel.length);
+            sel.location = shift(sel.location);
+            sel.length = end.saturating_sub(sel.location);
+            st.replaceCharactersInRange_withString(NSRange::new(r.start, r.len()), &NSString::from_str(new));
+        }
+        st.endEditing();
+        // Old undo steps point at places that have moved.
+        self.forget_undo();
+        self.setSelectedRange(sel);
+        self.refresh();
+        self.show_at(top, offset);
+    }
+
+    /// First character in view, and how far its line is from the top edge.
+    fn top(&self) -> (usize, f64) {
+        let (lm, r) = (self.layout(), self.visibleRect());
+        let inset = self.textContainerOrigin().y;
+        let Some(tc) = lm.container() else { return (0, 0.0) };
+        if lm.numberOfGlyphs() == 0 {
+            return (0, 0.0);
+        }
+        let g = lm.glyphIndexForPoint_inTextContainer(NSPoint::new(r.size.width / 2.0, (r.origin.y - inset).max(0.0)), &tc);
+        let ch = lm.characterIndexForGlyphAtIndex(g);
+        let p = self.ivars().parsed();
+        let at = p.starts[p.line_at(ch)];
+        (at, lm.frag(at).origin.y + inset - r.origin.y)
+    }
+
+    fn show_at(&self, ch: usize, offset: f64) {
+        let lm = self.layout();
+        if lm.numberOfGlyphs() == 0 {
+            return;
+        }
+        let y = lm.frag(ch.min(self.storage().length().saturating_sub(1))).origin.y + self.textContainerOrigin().y - offset;
+        self.scrollPoint(NSPoint::new(0.0, y.max(0.0)));
+    }
+
+    /// Brings the look of the text up to date with its characters.
+    pub fn refresh(&self) {
+        let core = self.ivars();
+        if self.composing() {
+            return;
+        }
+        let p = core.parsed();
+        let sel = self.sel();
+        core.active.set(self.wanted_active(sel));
+        let moved = core.measure_tables(self.frame().size.width);
+        let (old, was) = match core.styled.take() {
+            Some((o, a)) => (o, a),
+            None => {
+                core.edited.set(None);
+                return;
+            }
+        };
+        let (a, b) = (&old.lines, &p.lines);
+        let head = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+        let tail = a[head..].iter().rev().zip(b[head..].iter().rev()).take_while(|(x, y)| x == y).count();
+        let mut dirty = head..b.len() - tail;
+        if let Some((x, y)) = core.edited.take() {
+            let (x, y) = (p.line_at(x), p.line_at(y) + 1);
+            dirty = if dirty.is_empty() { x..y } else { dirty.start.min(x)..dirty.end.max(y) };
+        }
+        let st = self.storage();
+        st.beginEditing();
+        for i in dirty.clone() {
+            core.style_line(&st, &p, i, core.active.get() == Some(i));
+        }
+        // The line that was active may have moved with the edit.
+        let was = was.map(|w| if w >= head { (w + b.len()).saturating_sub(a.len()) } else { w });
+        for i in [was, core.active.get()].into_iter().flatten() {
+            if i < b.len() && !dirty.contains(&i) {
+                core.style_line(&st, &p, i, core.active.get() == Some(i));
+            }
+        }
+        st.endEditing();
+        for r in moved {
+            self.relayout(&p, r);
+        }
+    }
+
+    fn relayout(&self, p: &Parsed, lines: Range<usize>) {
+        self.ivars().row.take();
+        let a = p.starts[lines.start];
+        let z = p.starts.get(lines.end).copied().unwrap_or(self.storage().length());
+        // SAFETY: a null range pointer is allowed.
+        unsafe { self.layout().invalidateLayoutForCharacterRange_actualCharacterRange(NSRange::new(a, z - a), std::ptr::null_mut()) };
+        self.setNeedsDisplay(true);
+    }
+
+    /// Styles every line again: after a change of size or of view.
+    pub fn restyle(&self) {
+        let core = self.ivars();
+        let (top, offset) = self.top();
+        core.styles.borrow_mut().clear();
+        core.widths.borrow_mut().clear();
+        core.row.take();
+        core.measure_tables(self.frame().size.width);
+        core.active.set(self.wanted_active(self.sel()));
+        let (st, p) = (self.storage(), core.parsed());
+        st.beginEditing();
+        for i in 0..p.lines.len() {
+            core.style_line(&st, &p, i, core.active.get() == Some(i));
+        }
+        st.endEditing();
+        self.show_at(top, offset);
+        self.setNeedsDisplay(true);
+    }
+
+    fn wanted_active(&self, sel: NSRange) -> Option<usize> {
+        let core = self.ivars();
+        if !core.engaged.get() || core.source.get() || !self.isEditable() {
+            return None;
+        }
+        let p = core.parsed();
+        let i = p.line_at(sel.location);
+        (sel.length == 0 || p.line_at(sel.location + sel.length) == i).then_some(i)
+    }
+
+    /// Shows the marks of the line the cursor is in and hides the last one's.
+    fn update_active(&self) {
+        let core = self.ivars();
+        // While an edit is under way, `refresh` follows and does this.
+        if core.tracking.get() || core.quiet.get() || core.styled.borrow().is_some() || self.composing() {
+            return;
+        }
+        let new = self.wanted_active(self.sel());
+        let old = core.active.replace(new);
+        if old == new {
+            return;
+        }
+        core.row.take();
+        let (st, p) = (self.storage(), core.parsed());
+        st.beginEditing();
+        for i in [old, new].into_iter().flatten() {
+            if i < p.lines.len() {
+                core.style_line(&st, &p, i, new == Some(i));
+            }
+        }
+        st.endEditing();
+        self.setNeedsDisplay(true);
+    }
+
+    /// The first key press starts from what is on screen, not from the top.
+    fn start_here(&self) {
+        let r = self.visibleRect();
+        if r.origin.y > 1.0 && self.sel() == NSRange::new(0, 0) {
+            self.setSelectedRange(NSRange::new(self.top().0, 0));
+        }
+        self.update_active();
+    }
+
+    /// A change by the app on the person's behalf. It can be undone.
+    pub fn edit(&self, r: NSRange, new: &str, name: Option<&str>) -> bool {
+        let s = NSString::from_str(new);
+        // SAFETY: the range lies in the text.
+        if !self.isEditable() || !self.shouldChangeTextInRange_replacementString(r, Some(&s)) {
+            return false;
+        }
+        self.storage().replaceCharactersInRange_withString(r, &s);
+        self.didChangeText();
+        if let (Some(n), Some(u)) = (name, self.undoManager()) {
+            u.setActionName(&NSString::from_str(n));
+        }
+        true
+    }
+
+    fn box_at(&self, at: NSPoint) -> Option<(usize, NSRect)> {
+        let core = self.ivars();
+        let lm = self.layout();
+        let o = self.textContainerOrigin();
+        let p = core.parsed();
+        let q = NSPoint::new(at.x - o.x, at.y - o.y);
+        if core.source.get() || lm.numberOfGlyphs() == 0 {
+            return None;
+        }
+        let i = self.line_near(q)?;
+        lm.boxes(&p, i).into_iter().find_map(|(ch, _, r)| {
+            // A larger target than the drawing.
+            let by = core.size.get() * 0.42;
+            let hit = q.x > r.origin.x - by && q.x < r.origin.x + r.size.width + by && q.y > r.origin.y - by && q.y < r.origin.y + r.size.height + by;
+            hit.then(|| (ch, NSRect::new(NSPoint::new(r.origin.x + o.x, r.origin.y + o.y), r.size)))
+        })
+    }
+
+    /// The source line at a height, whatever the horizontal position.
+    fn line_near(&self, q: NSPoint) -> Option<usize> {
+        let (lm, p) = (self.layout(), self.ivars().parsed());
+        let tc = lm.container()?;
+        let g = lm.glyphIndexForPoint_inTextContainer(q, &tc);
+        Some(p.line_at(lm.characterIndexForGlyphAtIndex(g)))
+    }
+
+    fn link_at(&self, at: NSPoint) -> Option<Rc<str>> {
+        let (lm, o, p) = (self.layout(), self.textContainerOrigin(), self.ivars().parsed());
+        let tc = lm.container()?;
+        let g = lm.glyphIndexForPoint_inTextContainer(NSPoint::new(at.x - o.x, at.y - o.y), &tc);
+        let ch = lm.characterIndexForGlyphAtIndex(g);
+        let i = p.line_at(ch);
+        let rel = ch - p.starts[i];
+        p.lines[i].runs.iter().find(|r| r.range.contains(&rel)).and_then(|r| r.link.clone())
+    }
+
+    /// Follows the pointer from press to release on a checkbox.
+    fn press(&self, ch: usize, r: NSRect) {
+        let core = self.ivars();
+        let by = core.size.get() * 0.42;
+        let near = NSRect::new(NSPoint::new(r.origin.x - by, r.origin.y - by), NSSize::new(r.size.width + 2.0 * by, r.size.height + 2.0 * by));
+        let Some(w) = self.window() else { return };
+        let mut over = true;
+        loop {
+            core.pressed.set(over.then_some(ch));
+            self.setNeedsDisplayInRect(near);
+            let mask = NSEventMask::LeftMouseUp | NSEventMask::LeftMouseDragged;
+            let Some(e) = w.nextEventMatchingMask(mask) else { break };
+            let q = self.convertPoint_fromView(e.locationInWindow(), None);
+            over = self.mouse_inRect(q, near);
+            if e.r#type() == NSEventType::LeftMouseUp {
+                break;
+            }
+        }
+        core.pressed.set(None);
+        self.setNeedsDisplayInRect(near);
+        if over {
+            self.toggle(ch, true);
+        }
+    }
+
+    /// Ticks or unticks. Only the character between the brackets changes.
+    pub fn toggle(&self, ch: usize, drawn: bool) {
+        let core = self.ivars();
+        let st = self.storage();
+        if ch >= st.length() {
+            return;
+        }
+        let done = match st.string().characterAtIndex(ch) {
+            0x20 => true,
+            0x78 | 0x58 => false,
+            _ => return,
+        };
+        if !self.isEditable() {
+            NSBeep();
+            return;
+        }
+        self.breakUndoCoalescing();
+        let still = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
+        if done && drawn && !still {
+            core.tick.set(Some((ch, Instant::now())));
+            self.draw_tick();
+        }
+        if !self.edit(NSRange::new(ch, 1), if done { "x" } else { " " }, Some(if done { "Tick" } else { "Untick" })) {
+            return;
+        }
+        self.breakUndoCoalescing();
+        self.announce(if done { "Ticked" } else { "Not ticked" });
+    }
+
+    fn draw_tick(&self) {
+        let v = objc2::rc::Weak::from_retained(&self.retain_self());
+        let step = block2::RcBlock::new(move |t: NonNull<NSTimer>| {
+            let v = v.load();
+            let over = v.as_ref().is_none_or(|v| {
+                let core = v.ivars();
+                v.setNeedsDisplayInRect(v.visibleRect());
+                core.tick.get().is_none_or(|(_, s)| s.elapsed().as_millis() > 200)
+            });
+            if over {
+                if let Some(v) = v {
+                    v.ivars().tick.set(None);
+                }
+                // SAFETY: the timer passes itself and is alive during its own call.
+                unsafe { t.as_ref() }.invalidate();
+            }
+        });
+        // SAFETY: the block and the timer stay on the main thread.
+        unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(1.0 / 60.0, true, &step) };
+    }
+
+    fn retain_self(&self) -> Retained<TextView> {
+        // SAFETY: `self` is a live object, so retaining it is sound.
+        unsafe { Retained::retain(self as *const Self as *mut Self) }.expect("not null")
+    }
+
+    pub fn announce(&self, s: &str) {
+        let Some(w) = self.window() else { return };
+        // SAFETY: the keys and values are what the announcement notification documents.
+        unsafe {
+            let info = NSDictionary::<NSString, AnyObject>::from_slices(
+                &[NSAccessibilityAnnouncementKey, NSAccessibilityPriorityKey],
+                &[&***NSString::from_str(s), &***NSNumber::new_isize(NSAccessibilityPriorityLevel::High.0)],
+            );
+            NSAccessibilityPostNotificationWithUserInfo(&w, NSAccessibilityAnnouncementRequestedNotification, Some(&info));
+        }
+    }
+
+    fn here(&self) -> Option<(Rc<Parsed>, usize, usize)> {
+        let sel = self.sel();
+        if sel.length > 0 || self.ivars().source.get() || self.composing() {
+            return None;
+        }
+        let p = self.ivars().parsed();
+        let i = p.line_at(sel.location);
+        let rel = sel.location - p.starts[i];
+        Some((p, i, rel))
+    }
+
+    fn in_row(&self) -> bool {
+        let p = self.ivars().parsed();
+        p.lines.get(p.line_at(self.sel().location)).is_some_and(|l| !l.cells.is_empty()) && !self.ivars().source.get()
+    }
+
+    /// Return: carries a list on, ends an empty item, adds a table row.
+    fn newline(&self) {
+        let nl = self.line_ending();
+        let sel = self.sel();
+        let Some((p, i, rel)) = self.here() else {
+            if !self.in_row() {
+                self.edit(sel, nl, None);
+            }
+            return;
+        };
+        let (l, at) = (&p.lines[i], p.starts[i]);
+        if !l.cells.is_empty() {
+            let end = if matches!(l.kind, Kind::Row(RowKind::Header)) && i + 1 < p.lines.len() { i + 1 } else { i };
+            let e = p.starts[end] + p.lines[end].len;
+            let row = format!("{nl}|{}", "  |".repeat(l.cells.len()));
+            if self.edit(NSRange::new(e, 0), &row, None) {
+                self.setSelectedRange(NSRange::new(e + nl.len() + 3, 0));
+            }
+            return;
+        }
+        let units: Vec<u16> = self.text().encode_utf16().skip(at).take(l.prefix).collect();
+        let prefix = String::from_utf16_lossy(&units);
+        if l.marker.is_some() && l.prefix >= l.len {
+            // An empty item: the list ends here.
+            self.edit(NSRange::new(at, l.len), "", None);
+            return;
+        }
+        let quoted = l.quote > 0 && l.marker.is_none();
+        let next = match &l.marker {
+            _ if rel < l.prefix => String::new(),
+            Some(Marker::Task { at, .. }) => {
+                let mut p = prefix;
+                p.replace_range(*at..*at + 1, " ");
+                p
+            }
+            Some(Marker::Number(n)) => {
+                let k: u64 = n.trim_end_matches(['.', ')']).parse().unwrap_or(0);
+                let new = format!("{}{}", k + 1, n.chars().next_back().unwrap_or('.'));
+                prefix.replacen(n.as_str(), &new, 1)
+            }
+            Some(Marker::Bullet) => prefix,
+            None if quoted => prefix,
+            None if matches!(l.kind, Kind::Code { .. }) || l.depth > 0 => prefix,
+            None => String::new(),
+        };
+        self.edit(sel, &format!("{nl}{next}"), None);
+        self.scrollRangeToVisible(self.sel());
+    }
+
+    /// Backspace at the start of an item or heading takes its mark away.
+    fn unmark(&self) -> bool {
+        let Some((p, i, rel)) = self.here() else { return false };
+        let (l, at) = (&p.lines[i], p.starts[i]);
+        if !l.cells.is_empty() {
+            // Do not eat the pipe between two cells.
+            return l.cells.iter().any(|c| c.inner.start == rel);
+        }
+        if rel != l.prefix || l.prefix == 0 {
+            return false;
+        }
+        if let Some(Marker::Task { at: a, .. }) = l.marker {
+            // First the box, then the bullet.
+            return self.edit(NSRange::new(at + a - 1, l.prefix - (a - 1)), "", None);
+        }
+        self.edit(NSRange::new(at, l.prefix), "", None)
+    }
+
+    /// Tab: the next cell, or one level deeper in a list.
+    fn tab(&self, back: bool) -> bool {
+        let Some((p, i, rel)) = self.here() else { return false };
+        let (l, at) = (&p.lines[i], p.starts[i]);
+        if !l.cells.is_empty() {
+            let c = l.cells.partition_point(|c| c.outer.end < rel);
+            let step = |i: usize, c: usize| Some(p.starts[i] + p.lines[i].cells.get(c)?.inner.start);
+            let row = |mut i: usize| {
+                loop {
+                    i = if back { i.checked_sub(1)? } else { i + 1 };
+                    match p.lines.get(i)?.kind {
+                        Kind::Row(RowKind::Delimiter) => continue,
+                        Kind::Row(_) => return Some(i),
+                        _ => return None,
+                    }
+                }
+            };
+            let to = if back {
+                if c > 0 { step(i, c - 1) } else { row(i).and_then(|r| step(r, p.lines[r].cells.len() - 1)) }
+            } else {
+                step(i, c + 1).or_else(|| row(i).and_then(|r| step(r, 0)))
+            };
+            if let Some(to) = to {
+                self.setSelectedRange(NSRange::new(to, 0));
+                self.scrollRangeToVisible(NSRange::new(to, 0));
+            }
+            return true;
+        }
+        let Some(m) = &l.marker else { return false };
+        // Indent by the width of the marker, so the item lands under its parent.
+        let n = if let Marker::Number(n) = m { n.len() + 1 } else { 2 };
+        if back {
+            let have = self.text().encode_utf16().skip(at).take_while(|u| *u == 32).count().min(n);
+            if have > 0 {
+                self.edit(NSRange::new(at, have), "", None);
+            }
+        } else {
+            self.edit(NSRange::new(at, 0), &" ".repeat(n), None);
+        }
+        true
+    }
+
+    /// Up and down inside a table keep to the column.
+    fn row_step(&self, up: bool) -> bool {
+        let core = self.ivars();
+        let Some((p, i, _)) = self.here() else { return false };
+        if p.lines[i].cells.is_empty() {
+            return false;
+        }
+        let lm = self.layout();
+        let at = self.sel().location;
+        let f = lm.frag(at);
+        let g = lm.glyphIndexForCharacterAtIndex(at);
+        let x = f.origin.x + if g < lm.numberOfGlyphs() { lm.locationForGlyphAtIndex(g).x } else { 0.0 };
+        let l = &p.lines[i];
+        let c = l.cells.partition_point(|c| c.outer.end < at - p.starts[i]).min(l.cells.len() - 1);
+        // Another line of the same cell.
+        let y = if up { f.origin.y - 2.0 } else { f.origin.y + f.size.height + 2.0 };
+        if let Some(to) = self.char_in_cell(&p, i, c, x, y, false) {
+            self.setSelectedRange(NSRange::new(to, 0));
+            return true;
+        }
+        let mut j = i;
+        loop {
+            j = match if up { j.checked_sub(1) } else { Some(j + 1) } {
+                Some(j) if j < p.lines.len() => j,
+                _ => return true,
+            };
+            match p.lines[j].kind {
+                Kind::Row(RowKind::Delimiter) => continue,
+                Kind::Row(_) => {
+                    let c = c.min(p.lines[j].cells.len().saturating_sub(1));
+                    let y = if up { f64::MAX } else { 0.0 };
+                    if let Some(to) = self.char_in_cell(&p, j, c, x, y, true) {
+                        self.setSelectedRange(NSRange::new(to, 0));
+                        self.scrollRangeToVisible(NSRange::new(to, 0));
+                    }
+                    return true;
+                }
+                _ => {
+                    let to = p.starts[j] + if up { p.lines[j].len } else { 0 };
+                    self.setSelectedRange(NSRange::new(core.snap(at, to), 0));
+                    self.scrollRangeToVisible(self.sel());
+                    return true;
+                }
+            }
+        }
+    }
+
+    /// The character of a cell nearest to a point. With `clamp`, a height
+    /// above or below the cell means its first or last line.
+    fn char_in_cell(&self, p: &Parsed, i: usize, c: usize, x: f64, y: f64, clamp: bool) -> Option<usize> {
+        let lm = self.layout();
+        let cell = p.lines[i].cells.get(c)?;
+        let (a, z) = (p.starts[i] + cell.inner.start, p.starts[i] + cell.inner.end);
+        let mut best: Option<(f64, f64, usize)> = None;
+        let (top, bottom) = (lm.frag(a).origin.y, lm.frag(z).origin.y);
+        let y = if clamp { y.clamp(top, bottom) + 1.0 } else { y };
+        for ch in a..=z {
+            let f = lm.frag(ch);
+            if y < f.origin.y || y > f.origin.y + f.size.height {
+                continue;
+            }
+            let g = lm.glyphIndexForCharacterAtIndex(ch);
+            if g >= lm.numberOfGlyphs() {
+                continue;
+            }
+            let d = (f.origin.x + lm.locationForGlyphAtIndex(g).x - x).abs();
+            if best.is_none_or(|b| d < b.0) {
+                best = Some((d, f.origin.y, ch));
+            }
+        }
+        best.map(|b| b.2)
+    }
+
+    /// Puts a heading at the top of the window.
+    pub fn go_to(&self, line: usize) {
+        let p = self.ivars().parsed();
+        let Some(at) = p.starts.get(line) else { return };
+        self.show_at(*at, self.ivars().size.get());
+    }
+
+    /// The headings above the top edge and below the bottom edge.
+    pub fn around(&self) -> (Option<usize>, Option<usize>) {
+        let (lm, p) = (self.layout(), self.ivars().parsed());
+        let Some(tc) = lm.container() else { return (None, None) };
+        if p.headings.is_empty() || lm.numberOfGlyphs() == 0 {
+            return (None, None);
+        }
+        let mut r = self.visibleRect();
+        r.origin.y -= self.textContainerOrigin().y;
+        let seen = lm.glyphRangeForBoundingRectWithoutAdditionalLayout_inTextContainer(r, &tc);
+        if seen.length == 0 {
+            return (None, None);
+        }
+        let first = p.line_at(lm.characterIndexForGlyphAtIndex(seen.location));
+        let last = p.line_at(lm.characterIndexForGlyphAtIndex(seen.location + seen.length - 1));
+        let above = p.headings.partition_point(|h| h.line <= first + 1);
+        let below = p.headings.partition_point(|h| h.line <= last);
+        (above.checked_sub(1), (below < p.headings.len()).then_some(below))
+    }
+}
+
+pub fn tick_selector() -> objc2::runtime::Sel {
+    sel!(tickLine:)
+}
+
+#[cfg(feature = "dev")]
+impl TextView {
+    pub fn box_points(&self) -> Vec<(usize, NSPoint)> {
+        let (lm, p, o) = (self.layout(), self.ivars().parsed(), self.textContainerOrigin());
+        (0..p.lines.len())
+            .flat_map(|i| lm.boxes(&p, i))
+            .map(|(ch, _, r)| (ch, NSPoint::new(r.origin.x + o.x + r.size.width / 2.0, r.origin.y + o.y + r.size.height / 2.0)))
+            .collect()
+    }
+
+    pub fn point_of(&self, ch: usize) -> NSPoint {
+        let (lm, o) = (self.layout(), self.textContainerOrigin());
+        let f = lm.frag(ch);
+        let g = lm.glyphIndexForCharacterAtIndex(ch);
+        let x = if g < lm.numberOfGlyphs() { lm.locationForGlyphAtIndex(g).x } else { 0.0 };
+        NSPoint::new(f.origin.x + x + o.x + 0.5, f.origin.y + f.size.height / 2.0 + o.y)
+    }
+}

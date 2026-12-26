@@ -1,0 +1,783 @@
+//! One window, one file: saving, outside changes and the strip at the foot.
+
+use crate::editor::{Host, TextDelegate, TextView, is_markdown};
+use crate::theme::{TEXT, colors, font};
+use catchword::doc::{Change, Doc, Locked, Saved};
+use catchword::markdown::words;
+use catchword::watch::{Seen, Watch, watch};
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, ProtocolObject, Sel};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::*;
+use objc2_foundation::*;
+use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
+use std::ptr::NonNull;
+use std::rc::{Rc, Weak};
+use std::time::{Duration, Instant};
+
+const FOOT: f64 = 34.0;
+
+/// Why the file on disk and the window differ and saving has stopped.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stuck {
+    Conflict,
+    Missing,
+    Unreadable,
+    Failed,
+}
+
+pub struct Page {
+    pub window: Retained<NSWindow>,
+    pub view: Retained<TextView>,
+    scroll: Retained<NSScrollView>,
+    foot: Foot,
+    outline: Retained<NSButton>,
+    delegate: RefCell<Option<Retained<WindowDelegate>>>,
+    _text: Retained<TextDelegate>,
+    pub doc: RefCell<Doc>,
+    watch: RefCell<Option<Watch>>,
+    stuck: Cell<Option<Stuck>>,
+    timer: RefCell<Option<Retained<NSTimer>>>,
+    /// When the oldest unsaved change was made.
+    since: Cell<Option<Instant>>,
+    note_timer: RefCell<Option<Retained<NSTimer>>>,
+    next: Cell<Option<usize>>,
+    kept: RefCell<Option<u64>>,
+    me: Weak<Page>,
+}
+
+struct Foot {
+    note: Retained<NSTextField>,
+    mine: Retained<NSButton>,
+    disk: Retained<NSButton>,
+    word: Retained<NSButton>,
+}
+
+pub struct Ivars {
+    page: Weak<Page>,
+}
+
+define_class!(
+    // SAFETY: NSObject has no rules for subclasses; no Drop is implemented.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "CWWindowDelegate"]
+    #[ivars = Ivars]
+    pub struct WindowDelegate;
+
+    unsafe impl NSObjectProtocol for WindowDelegate {}
+
+    unsafe impl NSWindowDelegate for WindowDelegate {
+        #[unsafe(method(windowShouldClose:))]
+        fn should_close(&self, _w: &NSWindow) -> bool {
+            self.page().is_none_or(|p| p.may_close())
+        }
+
+        #[unsafe(method(windowWillClose:))]
+        fn will_close(&self, _n: &NSNotification) {
+            if let Some(p) = self.page() {
+                p.stop();
+                crate::app::closed(&p);
+            }
+        }
+
+        #[unsafe(method(windowDidBecomeKey:))]
+        fn became_key(&self, _n: &NSNotification) {
+            if let Some(p) = self.page() {
+                p.look();
+            }
+        }
+
+        #[unsafe(method(windowDidResignKey:))]
+        fn resigned_key(&self, _n: &NSNotification) {
+            if let Some(p) = self.page() {
+                p.save();
+            }
+        }
+
+        #[unsafe(method(windowDidResize:))]
+        fn resized(&self, _n: &NSNotification) {
+            if let Some(p) = self.page() {
+                p.arrange();
+            }
+        }
+    }
+
+    impl WindowDelegate {
+        #[unsafe(method(scrolled:))]
+        fn scrolled(&self, _n: &NSNotification) {
+            if let Some(p) = self.page() {
+                p.catchword();
+            }
+        }
+
+        #[unsafe(method(keepMine:))]
+        fn keep_mine(&self, _s: Option<&AnyObject>) {
+            if let Some(p) = self.page() {
+                p.keep_mine();
+            }
+        }
+
+        #[unsafe(method(useDisk:))]
+        fn use_disk(&self, _s: Option<&AnyObject>) {
+            if let Some(p) = self.page() {
+                p.use_disk();
+            }
+        }
+
+        #[unsafe(method(goNext:))]
+        fn go_next(&self, _s: Option<&AnyObject>) {
+            if let Some(p) = self.page()
+                && let Some(h) = p.next.get()
+            {
+                p.go_to(h);
+            }
+        }
+
+        #[unsafe(method(goHeading:))]
+        fn go_heading(&self, s: &NSMenuItem) {
+            if let Some(p) = self.page() {
+                p.go_to(s.tag() as usize);
+            }
+        }
+
+        #[unsafe(method(showOutline:))]
+        fn show_outline(&self, _s: Option<&AnyObject>) {
+            if let Some(p) = self.page() {
+                p.show_outline();
+            }
+        }
+    }
+);
+
+impl WindowDelegate {
+    fn page(&self) -> Option<Rc<Page>> {
+        self.ivars().page.upgrade()
+    }
+}
+
+impl Host for Page {
+    fn changed(&self) {
+        self.window.setDocumentEdited(self.doc.borrow().dirty(&self.view.text()));
+        self.outline.setHidden(self.view.core().parsed.borrow().headings.is_empty());
+        self.catchword();
+        if self.stuck.get().is_none() {
+            self.save_soon(0.5);
+        } else {
+            self.keep_soon();
+        }
+    }
+
+    fn follow(&self, link: &str) {
+        let lower = link.to_ascii_lowercase();
+        if ["https://", "http://", "mailto:"].iter().any(|s| lower.starts_with(s)) {
+            let url = NSURL::URLWithString(&NSString::from_str(link));
+            if !url.is_some_and(|u| NSWorkspace::sharedWorkspace().openURL(&u)) {
+                self.note("That link can’t be opened.");
+            }
+        } else if let Some(slug) = link.strip_prefix('#') {
+            let p = self.view.core().parsed.borrow().clone();
+            match p.headings.iter().position(|h| slugify(&h.text) == slug.to_lowercase()) {
+                Some(h) => self.go_to(h),
+                None => self.note("No heading has that name."),
+            }
+        } else {
+            // Another Markdown file next to this one. Nothing else is opened.
+            let file = link.split('#').next().unwrap_or_default().replace("%20", " ");
+            let path = self.doc.borrow().path().parent().map(|d| d.join(&file));
+            match path.filter(|p| is_markdown(p) && p.is_file()) {
+                Some(p) => crate::app::open(&p),
+                None => self.note("That link can’t be opened."),
+            }
+        }
+    }
+
+    fn drop_files(&self, urls: Vec<Retained<NSURL>>) {
+        for u in urls {
+            if let Some(p) = u.path() {
+                crate::app::open(Path::new(&p.to_string()));
+            }
+        }
+    }
+}
+
+fn slugify(s: &str) -> String {
+    s.to_lowercase().chars().filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_')).map(|c| if c == ' ' { '-' } else { c }).collect()
+}
+
+fn later(seconds: f64, f: impl Fn() + 'static) -> Retained<NSTimer> {
+    let b = block2::RcBlock::new(move |_: NonNull<NSTimer>| f());
+    // SAFETY: the timer runs on the main run loop, the only thread that uses the block.
+    unsafe {
+        let t = NSTimer::timerWithTimeInterval_repeats_block(seconds, false, &b);
+        NSRunLoop::mainRunLoop().addTimer_forMode(&t, NSRunLoopCommonModes);
+        t
+    }
+}
+
+impl Page {
+    pub fn new(mtm: MainThreadMarker, path: &Path, kept: &Path, size: f64) -> std::io::Result<Rc<Page>> {
+        let (doc, text) = Doc::open(path, kept)?;
+        let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(860.0, 820.0));
+        let style = NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Miniaturizable | NSWindowStyleMask::Resizable;
+        // SAFETY: the designated initialiser; the window is kept by `Retained`, not released on close.
+        let window = unsafe {
+            let w = NSWindow::initWithContentRect_styleMask_backing_defer(NSWindow::alloc(mtm), frame, style, NSBackingStoreType::Buffered, false);
+            w.setReleasedWhenClosed(false);
+            w
+        };
+        let c = colors();
+        window.setTitlebarAppearsTransparent(true);
+        window.setBackgroundColor(Some(&c.paper));
+        window.setContentMinSize(NSSize::new(340.0, 260.0));
+        window.setTabbingIdentifier(ns_string!("page"));
+        let content = window.contentView().expect("a new window has a content view");
+        let b = content.bounds();
+
+        let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), NSRect::new(NSPoint::new(0.0, FOOT), NSSize::new(b.size.width, b.size.height - FOOT)));
+        scroll.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
+        scroll.setHasVerticalScroller(true);
+        scroll.setAutohidesScrollers(true);
+        scroll.setBorderType(NSBorderType::NoBorder);
+        scroll.setBackgroundColor(&c.paper);
+        scroll.contentView().setPostsBoundsChangedNotifications(true);
+
+        let note = NSTextField::labelWithString(ns_string!(""), mtm);
+        note.setFont(Some(&NSFont::systemFontOfSize(12.0)));
+        note.setTextColor(Some(&c.soft));
+        note.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+        note.setSelectable(false);
+        let button = |title: &str| {
+            // SAFETY: the target and action are set below, before the button can be pressed.
+            let b = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str(title), None, None, mtm) };
+            b.setControlSize(NSControlSize::Small);
+            b.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+            b.setHidden(true);
+            b
+        };
+        let foot = Foot { note, mine: button("Keep Mine"), disk: button("Use File on Disk"), word: button("") };
+        foot.word.setBordered(false);
+        foot.word.setAlignment(NSTextAlignment::Right);
+        let symbol = NSImage::imageWithSystemSymbolName_accessibilityDescription(ns_string!("list.bullet.indent"), Some(ns_string!("Outline")));
+        // SAFETY: as above.
+        let outline = match &symbol {
+            Some(i) => unsafe { NSButton::buttonWithImage_target_action(i, None, None, mtm) },
+            None => button("Outline"),
+        };
+        outline.setBordered(false);
+        outline.setContentTintColor(Some(&c.soft));
+        outline.setToolTip(Some(ns_string!("Outline")));
+
+        let page = Rc::new_cyclic(|me: &Weak<Page>| {
+            let host: Weak<dyn Host> = me.clone();
+            let (view, text) = TextView::new(mtm, size, host);
+            Page {
+                window,
+                view,
+                scroll,
+                foot,
+                outline,
+                delegate: RefCell::new(None),
+                _text: text,
+                doc: RefCell::new(doc),
+                watch: RefCell::new(None),
+                stuck: Cell::new(None),
+                timer: RefCell::new(None),
+                since: Cell::new(None),
+                note_timer: RefCell::new(None),
+                next: Cell::new(None),
+                kept: RefCell::new(None),
+                me: me.clone(),
+            }
+        });
+
+        let d = WindowDelegate::alloc(mtm).set_ivars(Ivars { page: Rc::downgrade(&page) });
+        // SAFETY: a plain initialiser of the superclass.
+        let d: Retained<WindowDelegate> = unsafe { msg_send![super(d), init] };
+        page.window.setDelegate(Some(ProtocolObject::from_ref(&*d)));
+        let aim = |b: &NSButton, action: Sel| {
+            // SAFETY: the delegate implements the action and lives as long as the page.
+            unsafe {
+                b.setTarget(Some(&d));
+                b.setAction(Some(action));
+            }
+        };
+        aim(&page.foot.mine, sel!(keepMine:));
+        aim(&page.foot.disk, sel!(useDisk:));
+        aim(&page.foot.word, sel!(goNext:));
+        aim(&page.outline, sel!(showOutline:));
+        // SAFETY: the observer takes a notification and is removed in `stop`.
+        unsafe {
+            NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                &d,
+                sel!(scrolled:),
+                Some(NSViewBoundsDidChangeNotification),
+                Some(&page.scroll.contentView()),
+            );
+        }
+        *page.delegate.borrow_mut() = Some(d);
+
+        page.scroll.setDocumentView(Some(&page.view));
+        let w = page.scroll.contentSize();
+        page.view.setFrame(NSRect::new(NSPoint::ZERO, w));
+        content.addSubview(&page.scroll);
+        for v in [&page.foot.mine, &page.foot.disk, &page.foot.word] {
+            content.addSubview(v);
+        }
+        content.addSubview(&page.foot.note);
+
+        let holder = NSView::initWithFrame(NSView::alloc(mtm), NSRect::new(NSPoint::ZERO, NSSize::new(38.0, 28.0)));
+        page.outline.setFrame(NSRect::new(NSPoint::new(2.0, 2.0), NSSize::new(26.0, 24.0)));
+        holder.addSubview(&page.outline);
+        let side = NSTitlebarAccessoryViewController::new(mtm);
+        side.setView(&holder);
+        side.setLayoutAttribute(NSLayoutAttribute::Right);
+        page.window.addTitlebarAccessoryViewController(&side);
+
+        page.name();
+        page.view.load(&text);
+        page.outline.setHidden(page.view.core().parsed.borrow().headings.is_empty());
+        page.show_lock();
+        page.start_watch();
+        page.window.makeFirstResponder(Some(&page.view));
+        page.arrange();
+        Ok(page)
+    }
+
+    pub fn path(&self) -> PathBuf {
+        self.doc.borrow().path().to_owned()
+    }
+
+    fn name(&self) {
+        let p = self.path();
+        self.window.setTitle(&NSString::from_str(&p.file_name().unwrap_or_default().to_string_lossy()));
+        self.window.setRepresentedURL(Some(&NSURL::fileURLWithPath(&NSString::from_str(&p.to_string_lossy()))));
+    }
+
+    fn start_watch(&self) {
+        let (path, me) = (self.path(), crate::app::Tag::of(self));
+        *self.watch.borrow_mut() = Some(watch(&path, move |s| {
+            dispatch2::DispatchQueue::main().exec_async(move || {
+                if let Some(p) = me.page() {
+                    p.seen(s);
+                }
+            });
+        }));
+    }
+
+    fn seen(&self, s: Seen) {
+        match s {
+            Seen::Changed => self.look(),
+            Seen::Moved(to) => {
+                self.doc.borrow_mut().moved(&to);
+                self.name();
+                self.start_watch();
+                self.look();
+            }
+        }
+    }
+
+    fn stop(&self) {
+        self.watch.borrow_mut().take();
+        for t in [&self.timer, &self.note_timer] {
+            if let Some(t) = t.borrow_mut().take() {
+                t.invalidate();
+            }
+        }
+        if let Some(d) = self.delegate.borrow().as_ref() {
+            // SAFETY: removes what `new` added.
+            unsafe { NSNotificationCenter::defaultCenter().removeObserver(d) };
+        }
+    }
+
+    // Saving.
+
+    fn save_soon(&self, seconds: f64) {
+        // Someone who types without a pause is still saved every few seconds.
+        let since = self.since.get().unwrap_or_else(Instant::now);
+        self.since.set(Some(since));
+        if let Some(t) = self.timer.borrow_mut().take() {
+            t.invalidate();
+        }
+        let wait = if since.elapsed() > Duration::from_secs(4) { 0.0 } else { seconds };
+        let me = self.me.clone();
+        *self.timer.borrow_mut() = Some(later(wait, move || {
+            if let Some(p) = me.upgrade() {
+                p.save();
+            }
+        }));
+    }
+
+    /// Writes the change to the file. True when nothing is left unsaved.
+    pub fn save(&self) -> bool {
+        let text = self.view.text();
+        if self.view.composing() {
+            self.save_soon(0.5);
+            return false;
+        }
+        if self.stuck.get() == Some(Stuck::Failed) {
+            self.stuck.set(None);
+        }
+        if self.stuck.get().is_some() {
+            return !self.doc.borrow().dirty(&text);
+        }
+        if !self.doc.borrow().dirty(&text) {
+            self.since.set(None);
+            return true;
+        }
+        let r = self.doc.borrow_mut().save(&text);
+        match r {
+            Ok(Saved::Written | Saved::Unchanged) => {
+                self.since.set(None);
+                self.window.setDocumentEdited(false);
+                self.foot.mine.setHidden(true);
+                true
+            }
+            Ok(Saved::DiskChanged | Saved::Missing) => {
+                self.look();
+                !self.doc.borrow().dirty(&self.view.text())
+            }
+            Ok(Saved::Locked) => {
+                self.show_lock();
+                self.hold(Stuck::Failed, "This file is read only, so your change isn’t saved.");
+                false
+            }
+            Err(e) => {
+                self.hold(Stuck::Failed, &format!("Not saved. {}.", reason(&e)));
+                false
+            }
+        }
+    }
+
+    /// Compares with the disk, and takes in what another program changed.
+    pub fn look(&self) {
+        if self.view.composing() {
+            self.save_soon(0.5);
+            return;
+        }
+        let text = self.view.text();
+        let r = self.doc.borrow_mut().check(&text);
+        let was = self.stuck.get();
+        match r {
+            Ok(Change::None) => {
+                if matches!(was, Some(Stuck::Conflict | Stuck::Missing | Stuck::Unreadable)) {
+                    self.free();
+                    self.save();
+                }
+            }
+            Ok(Change::Reload(t)) => {
+                self.free();
+                self.view.take(&t);
+                self.after_take();
+            }
+            Ok(Change::Merged(t)) => {
+                self.free();
+                self.view.take(&t);
+                self.after_take();
+                self.note("Merged with a change from another program.");
+                self.save();
+            }
+            Ok(Change::Conflict) => self.hold(Stuck::Conflict, "This file also changed on disk, in the same place."),
+            Ok(Change::Missing) => self.hold(Stuck::Missing, "This file was moved or deleted."),
+            Ok(Change::Unreadable) => self.hold(Stuck::Unreadable, "The file on disk is no longer plain text."),
+            Err(e) => self.hold(Stuck::Failed, &format!("The file can’t be read. {}.", reason(&e))),
+        }
+        self.show_lock();
+    }
+
+    fn after_take(&self) {
+        self.window.setDocumentEdited(self.doc.borrow().dirty(&self.view.text()));
+        self.outline.setHidden(self.view.core().parsed.borrow().headings.is_empty());
+        self.catchword();
+    }
+
+    fn show_lock(&self) {
+        let lock = self.doc.borrow_mut().check_lock();
+        let edit = lock.is_none();
+        if self.view.isEditable() != edit {
+            self.view.setEditable(edit);
+            self.view.setSelectable(true);
+        }
+        if self.stuck.get().is_none() {
+            match lock {
+                Some(Locked::Permission) => self.show("Read only"),
+                Some(Locked::NotUtf8) => self.show("Read only: not a UTF-8 text file"),
+                None if self.foot.note.stringValue().to_string().starts_with("Read only") => self.show(""),
+                None => {}
+            }
+        }
+    }
+
+    fn hold(&self, s: Stuck, why: &str) {
+        let new = self.stuck.replace(Some(s)) != Some(s);
+        if let Some(t) = self.note_timer.borrow_mut().take() {
+            t.invalidate();
+        }
+        self.foot.mine.setTitle(&NSString::from_str(match s {
+            Stuck::Missing => "Save It Again",
+            Stuck::Failed => "Try Again",
+            _ => "Keep Mine",
+        }));
+        self.foot.mine.setHidden(false);
+        self.foot.disk.setHidden(s != Stuck::Conflict);
+        self.show(why);
+        self.window.setDocumentEdited(self.doc.borrow().dirty(&self.view.text()) || s == Stuck::Missing);
+        if new {
+            self.view.announce(why);
+            self.keep_soon();
+        }
+    }
+
+    fn free(&self) {
+        self.stuck.set(None);
+        self.foot.mine.setHidden(true);
+        self.foot.disk.setHidden(true);
+        self.show("");
+    }
+
+    /// While saving is stopped, unsaved text still gets a copy on disk.
+    fn keep_soon(&self) {
+        let me = self.me.clone();
+        if let Some(t) = self.timer.borrow_mut().take() {
+            t.invalidate();
+        }
+        *self.timer.borrow_mut() = Some(later(1.5, move || {
+            let Some(p) = me.upgrade() else { return };
+            if p.stuck.get().is_none() {
+                return;
+            }
+            let text = p.view.text();
+            let mut h = std::hash::DefaultHasher::new();
+            std::hash::Hash::hash(&text, &mut h);
+            let h = std::hash::Hasher::finish(&h);
+            if p.doc.borrow().dirty(&text) && *p.kept.borrow() != Some(h) && p.doc.borrow().keep_text(&text).is_ok() {
+                *p.kept.borrow_mut() = Some(h);
+            }
+        }));
+    }
+
+    fn keep_mine(&self) {
+        if self.stuck.get() == Some(Stuck::Failed) {
+            self.free();
+            self.look();
+            self.save();
+            return;
+        }
+        let r = self.doc.borrow_mut().keep_mine(&self.view.text());
+        match r {
+            Ok(Saved::Written | Saved::Unchanged) => {
+                self.free();
+                self.window.setDocumentEdited(false);
+                self.start_watch();
+                self.since.set(None);
+            }
+            Ok(Saved::DiskChanged | Saved::Missing) => self.look(),
+            Ok(Saved::Locked) => self.hold(Stuck::Failed, "This file is read only, so your change isn’t saved."),
+            Err(e) => self.hold(Stuck::Failed, &format!("Not saved. {}.", reason(&e))),
+        }
+        self.window.makeFirstResponder(Some(&self.view));
+    }
+
+    fn use_disk(&self) {
+        let r = self.doc.borrow_mut().use_disk(&self.view.text());
+        match r {
+            Ok(Some(t)) => {
+                self.free();
+                self.view.take(&t);
+                self.after_take();
+                self.since.set(None);
+                self.note("Your version is in File > Kept Versions.");
+            }
+            Ok(None) => self.hold(Stuck::Unreadable, "The file on disk is no longer plain text."),
+            Err(e) => self.hold(Stuck::Failed, &format!("The file can’t be read. {}.", reason(&e))),
+        }
+        self.window.makeFirstResponder(Some(&self.view));
+    }
+
+    /// Saves before closing. Asks only when that is not possible.
+    pub fn may_close(&self) -> bool {
+        self.view.finish_composing();
+        self.look();
+        if self.save() || !self.doc.borrow().dirty(&self.view.text()) {
+            return true;
+        }
+        let a = NSAlert::new(self.view.mtm());
+        a.setMessageText(&NSString::from_str(&format!("“{}” has a change that isn’t saved.", self.window.title())));
+        a.setInformativeText(&NSString::from_str(&format!("{} If you close it, your version goes to File > Kept Versions.", self.foot.note.stringValue())));
+        a.addButtonWithTitle(ns_string!("Cancel"));
+        a.addButtonWithTitle(ns_string!("Close"));
+        if a.runModal() == NSAlertFirstButtonReturn {
+            return false;
+        }
+        match self.doc.borrow().keep_text(&self.view.text()) {
+            Ok(_) => true,
+            Err(e) => {
+                self.show(&format!("No copy could be made, so the window stays open. {}.", reason(&e)));
+                false
+            }
+        }
+    }
+
+    // The foot of the page.
+
+    fn show(&self, s: &str) {
+        self.foot.note.setStringValue(&NSString::from_str(s));
+        self.arrange();
+    }
+
+    /// A line that goes away by itself.
+    pub fn note(&self, s: &str) {
+        if self.stuck.get().is_some() {
+            return;
+        }
+        self.show(s);
+        self.view.announce(s);
+        let me = self.me.clone();
+        if let Some(t) = self.note_timer.borrow_mut().replace(later(5.0, move || {
+            if let Some(p) = me.upgrade()
+                && p.stuck.get().is_none()
+            {
+                p.show("");
+                p.show_lock();
+            }
+        })) {
+            t.invalidate();
+        }
+    }
+
+    pub fn count(&self) {
+        let core = self.view.core();
+        let n = words(&core.text.borrow(), &core.parsed.borrow());
+        let mut s = n.to_string();
+        let mut i = s.len();
+        while i > 3 {
+            i -= 3;
+            s.insert(i, ',');
+        }
+        self.note(&format!("{s} word{}", if n == 1 { "" } else { "s" }));
+    }
+
+    /// The next heading, set at the foot of the page as printers did.
+    fn catchword(&self) {
+        let (_, below) = self.view.around();
+        if self.next.replace(below) == below && below.is_none() {
+            return;
+        }
+        let busy = !self.foot.note.stringValue().to_string().is_empty();
+        let word = &self.foot.word;
+        let Some(h) = below else {
+            word.setHidden(true);
+            return;
+        };
+        let Some(text) = self.view.core().parsed.borrow().headings.get(h).map(|h| h.text.clone()) else { return };
+        let c = colors();
+        let f = font(13.0, crate::theme::Face { italic: true, ..TEXT });
+        let style = NSMutableParagraphStyle::new();
+        style.setAlignment(NSTextAlignment::Right);
+        style.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+        // SAFETY: each key is given the class AppKit documents for it.
+        let title = unsafe {
+            let a = NSDictionary::<NSAttributedStringKey, AnyObject>::from_slices(
+                &[NSFontAttributeName, NSForegroundColorAttributeName, NSParagraphStyleAttributeName],
+                &[&***f, &***c.soft, &***style],
+            );
+            NSAttributedString::new_with_attributes(&NSString::from_str(&text), &a)
+        };
+        word.setAttributedTitle(&title);
+        word.setAccessibilityLabel(Some(&NSString::from_str(&format!("Next heading: {text}"))));
+        let narrow = self.window.frame().size.width < 620.0;
+        word.setHidden(busy && narrow || self.stuck.get().is_some());
+    }
+
+    pub fn arrange(&self) {
+        let Some(v) = self.window.contentView() else { return };
+        let width = v.bounds().size.width;
+        let (left, measure) = self.view.core().column(self.scroll.contentSize().width);
+        let place = |v: &NSView, x: f64, w: f64, h: f64| v.setFrame(NSRect::new(NSPoint::new(x, ((FOOT - h) / 2.0).round() + 2.0), NSSize::new(w.max(0.0), h)));
+        let mut right = left + measure;
+        for b in [&self.foot.disk, &self.foot.mine] {
+            if !b.isHidden() {
+                b.sizeToFit();
+                let s = b.frame().size;
+                right -= s.width;
+                place(b, right, s.width, s.height);
+                right -= 6.0;
+            }
+        }
+        let stuck = self.stuck.get().is_some();
+        let note = if stuck { right - left - 8.0 } else { measure * 0.55 };
+        place(&self.foot.note, left - 2.0, note.max(40.0), 16.0);
+        place(&self.foot.word, left + measure * 0.4, (measure * 0.6).min(width), 20.0);
+        self.catchword();
+    }
+
+    fn go_to(&self, h: usize) {
+        let line = self.view.core().parsed.borrow().headings.get(h).map(|h| h.line);
+        if let Some(l) = line {
+            self.view.go_to(l);
+        }
+        self.window.makeFirstResponder(Some(&self.view));
+    }
+
+    /// The headings, as a menu: type to find, arrows to move, Return to go.
+    pub fn show_outline(&self) {
+        let mtm = self.view.mtm();
+        let p = self.view.core().parsed.borrow().clone();
+        if p.headings.is_empty() {
+            self.note("This file has no headings.");
+            return;
+        }
+        let menu = NSMenu::new(mtm);
+        menu.setAutoenablesItems(false);
+        let least = p.headings.iter().map(|h| h.level).min().unwrap_or(1);
+        let here = self.view.around().0;
+        let d = self.delegate.borrow();
+        for (i, h) in p.headings.iter().enumerate() {
+            let mut t: String = h.text.chars().take(70).collect();
+            if t.trim().is_empty() {
+                t = "Untitled".into();
+            }
+            // SAFETY: the action belongs to the target set below.
+            let item = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &NSString::from_str(&t), Some(sel!(goHeading:)), ns_string!("")) };
+            // SAFETY: the delegate implements the action and outlives the menu.
+            unsafe { item.setTarget(d.as_deref().map(|d| -> &AnyObject { d })) };
+            item.setTag(i as isize);
+            item.setIndentationLevel(isize::from(h.level - least));
+            if here == Some(i) {
+                item.setState(NSControlStateValueOn);
+            }
+            menu.addItem(&item);
+        }
+        let b = self.outline.bounds();
+        menu.popUpMenuPositioningItem_atLocation_inView(None, NSPoint::new(0.0, b.size.height + 6.0), Some(&self.outline));
+    }
+
+    #[cfg(feature = "dev")]
+    pub fn state(&self) -> String {
+        format!("note={:?} stuck={} next={:?}", self.foot.note.stringValue().to_string(), self.stuck.get().is_some(), self.next.get())
+    }
+
+    #[cfg(feature = "dev")]
+    pub fn press(&self, which: &str) {
+        let b = if which == "mine" { &self.foot.mine } else { &self.foot.disk };
+        // SAFETY: the same as a click.
+        unsafe { b.performClick(None) };
+    }
+}
+
+fn reason(e: &std::io::Error) -> String {
+    use std::io::ErrorKind::*;
+    match e.kind() {
+        PermissionDenied => "Catchword isn’t allowed to use this folder".into(),
+        StorageFull => "The disk is full".into(),
+        FileTooLarge => "It is larger than 32 MB".into(),
+        NotFound => "It isn’t there any more".into(),
+        InvalidInput => "It isn’t a text file".into(),
+        _ => e.to_string(),
+    }
+}
+
+pub fn explain(e: &std::io::Error) -> String {
+    reason(e)
+}

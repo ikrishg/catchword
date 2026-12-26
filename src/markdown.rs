@@ -77,6 +77,8 @@ pub struct Line {
     pub marker: Option<Marker>,
     pub runs: Vec<Run>,
     pub cells: Vec<CellSpan>,
+    /// Comes straight after a heading, so a blank line takes less room.
+    pub tight: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -651,7 +653,9 @@ fn finish(text: &str, raw: Vec<Raw>, tables: Vec<Table>, headings: Vec<Heading>)
             Marker::Task { at, done } => Marker::Task { at: to(at), done },
             m => m,
         });
+        let tight = lines.last().is_some_and(|p: &Line| matches!(p.kind, Kind::Heading(_) | Kind::Underline));
         lines.push(Line {
+            tight,
             full: len + (l.next - l.end),
             len,
             kind: l.kind,

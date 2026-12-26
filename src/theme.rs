@@ -1,0 +1,118 @@
+//! Type, colour and measure. Everything scales from the text size.
+
+use block2::RcBlock;
+use objc2::rc::Retained;
+use objc2_app_kit::*;
+use objc2_foundation::*;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::ptr::NonNull;
+use std::rc::Rc;
+
+pub const SIZES: [f64; 9] = [13.0, 14.0, 15.5, 17.0, 18.5, 20.0, 22.0, 25.0, 29.0];
+pub const DEFAULT_SIZE: f64 = 17.0;
+
+pub struct Colors {
+    pub paper: Retained<NSColor>,
+    pub ink: Retained<NSColor>,
+    pub soft: Retained<NSColor>,
+    pub line: Retained<NSColor>,
+    pub wash: Retained<NSColor>,
+    /// The red of a printer's second ink: ticks, links and the caret.
+    pub red: Retained<NSColor>,
+    pub red_soft: Retained<NSColor>,
+    pub select: Retained<NSColor>,
+}
+
+fn rgb(hex: u32, alpha: f64) -> Retained<NSColor> {
+    let c = |s: u32| f64::from((hex >> s) & 255) / 255.0;
+    NSColor::colorWithSRGBRed_green_blue_alpha(c(16), c(8), c(0), alpha)
+}
+
+fn pair(light: (u32, f64), dark: (u32, f64)) -> Retained<NSColor> {
+    let (l, d) = (rgb(light.0, light.1), rgb(dark.0, dark.1));
+    let pick = RcBlock::new(move |a: NonNull<NSAppearance>| -> NonNull<NSColor> {
+        // SAFETY: AppKit passes a live appearance for the length of the call.
+        let a = unsafe { a.as_ref() };
+        // SAFETY: the two names are constants exported by AppKit.
+        let names = unsafe { NSArray::from_slice(&[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]) };
+        // SAFETY: as above.
+        let dark = a.bestMatchFromAppearancesWithNames(&names).is_some_and(|n| *n == *unsafe { NSAppearanceNameDarkAqua });
+        // The block owns both colours for as long as the dynamic colour lives.
+        NonNull::from(if dark { &*d } else { &*l })
+    });
+    // SAFETY: the block returns a pointer to a colour that it keeps alive.
+    unsafe { NSColor::colorWithName_dynamicProvider(None, &pick) }
+}
+
+impl Colors {
+    fn new() -> Colors {
+        Colors {
+            paper: pair((0xFCFCFC, 1.0), (0x1B1B1D, 1.0)),
+            ink: pair((0x232326, 1.0), (0xDCDBD8, 1.0)),
+            soft: pair((0x6C6C73, 1.0), (0x9A9AA1, 1.0)),
+            line: pair((0x232326, 0.13), (0xDCDBD8, 0.16)),
+            wash: pair((0x232326, 0.05), (0xDCDBD8, 0.075)),
+            red: pair((0xBE3A24, 1.0), (0xF07A61, 1.0)),
+            red_soft: pair((0xBE3A24, 0.42), (0xF07A61, 0.5)),
+            select: pair((0xF7DAD3, 1.0), (0x57302A, 1.0)),
+        }
+    }
+}
+
+thread_local! {
+    static COLORS: Rc<Colors> = Rc::new(Colors::new());
+    static FONTS: RefCell<HashMap<(u32, Face), Retained<NSFont>>> = RefCell::default();
+}
+
+pub fn colors() -> Rc<Colors> {
+    COLORS.with(Rc::clone)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Face {
+    pub mono: bool,
+    pub bold: bool,
+    pub italic: bool,
+}
+
+pub const TEXT: Face = Face { mono: false, bold: false, italic: false };
+pub const MONO: Face = Face { mono: true, bold: false, italic: false };
+
+/// New York for reading, SF Mono for code: both come with the Mac.
+pub fn font(size: f64, face: Face) -> Retained<NSFont> {
+    let key = ((size * 8.0) as u32, face);
+    if let Some(f) = FONTS.with_borrow(|m| m.get(&key).cloned()) {
+        return f;
+    }
+    // SAFETY: the weights and designs are constants exported by AppKit.
+    let base = unsafe {
+        if face.mono {
+            NSFont::monospacedSystemFontOfSize_weight(size, if face.bold { NSFontWeightSemibold } else { NSFontWeightRegular })
+        } else {
+            let f = NSFont::systemFontOfSize_weight(size, if face.bold { NSFontWeightSemibold } else { NSFontWeightRegular });
+            f.fontDescriptor()
+                .fontDescriptorWithDesign(NSFontDescriptorSystemDesignSerif)
+                .and_then(|d| NSFont::fontWithDescriptor_size(&d, size))
+                .unwrap_or(f)
+        }
+    };
+    let f = if face.italic {
+        let d = base.fontDescriptor();
+        let d = d.fontDescriptorWithSymbolicTraits(d.symbolicTraits() | NSFontDescriptorSymbolicTraits::TraitItalic);
+        NSFont::fontWithDescriptor_size(&d, size).unwrap_or(base)
+    } else {
+        base
+    };
+    FONTS.with_borrow_mut(|m| m.insert(key, f.clone()));
+    f
+}
+
+/// Width of plain text, good enough to size a table column.
+pub fn text_width(s: &NSString, font: &NSFont) -> f64 {
+    // SAFETY: the font attribute takes an NSFont.
+    unsafe {
+        let a = NSDictionary::from_slices(&[NSFontAttributeName], &[font as &objc2::runtime::AnyObject]);
+        s.sizeWithAttributes(Some(&a)).width
+    }
+}

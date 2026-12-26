@@ -1,0 +1,181 @@
+//! Drives the real window from a script, with real events, for testing.
+//! `CATCHWORD_SCRIPT=file catchword`. Built only with `--features dev`.
+
+use crate::app::{self, pages};
+use objc2::rc::Retained;
+use objc2_app_kit::*;
+use objc2_foundation::*;
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::path::Path;
+use std::time::Instant;
+
+thread_local! {
+    static STEPS: RefCell<VecDeque<String>> = const { RefCell::new(VecDeque::new()) };
+}
+
+pub fn start() -> bool {
+    let Ok(f) = std::env::var("CATCHWORD_SCRIPT") else { return false };
+    let s = std::fs::read_to_string(f).expect("script");
+    STEPS.set(s.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(str::to_owned).collect());
+    next(0.05);
+    true
+}
+
+fn next(wait: f64) {
+    let b = block2::RcBlock::new(|_: std::ptr::NonNull<NSTimer>| {
+        let Some(s) = STEPS.with_borrow_mut(VecDeque::pop_front) else {
+            NSApplication::sharedApplication(objc2::MainThreadMarker::new().unwrap()).terminate(None);
+            return;
+        };
+        let (cmd, rest) = s.split_once(' ').unwrap_or((&s, ""));
+        let wait = step(cmd, rest);
+        next(wait);
+    });
+    // SAFETY: main thread only.
+    unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(wait, false, &b) };
+}
+
+fn mouse(w: &NSWindow, t: NSEventType, p: NSPoint) -> Retained<NSEvent> {
+    NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+        t,
+        p,
+        NSEventModifierFlags::empty(),
+        NSProcessInfo::processInfo().systemUptime(),
+        w.windowNumber(),
+        None,
+        0,
+        1,
+        1.0,
+    )
+    .unwrap()
+}
+
+fn step(cmd: &str, rest: &str) -> f64 {
+    let mtm = objc2::MainThreadMarker::new().unwrap();
+    let app = NSApplication::sharedApplication(mtm);
+    let n = || rest.split_whitespace().map(|x| x.parse::<f64>().unwrap()).collect::<Vec<_>>();
+    match cmd {
+        "open" => {
+            let t = Instant::now();
+            app::open(Path::new(rest));
+            if let Some(p) = pages().last() {
+                p.window.displayIfNeeded();
+            }
+            println!("opened in {:.0?}", t.elapsed());
+            return 0.1;
+        }
+        "wait" => return n()[0] / 1000.0,
+        "say" => println!("{rest}"),
+        "look" => app::appearance(n()[0] as isize),
+        "sh" => {
+            std::process::Command::new("sh").args(["-c", rest]).status().unwrap();
+        }
+        _ => {}
+    }
+    let Some(p) = pages().last().cloned() else { return 0.02 };
+    let (w, v) = (&p.window, &p.view);
+    let click = |at: NSPoint| {
+        v.scrollRectToVisible(NSRect::new(NSPoint::new(at.x - 5.0, at.y - 40.0), NSSize::new(10.0, 80.0)));
+        let q = v.convertPoint_toView(at, None);
+        app.postEvent_atStart(&mouse(w, NSEventType::LeftMouseUp, q), false);
+        v.mouseDown(&mouse(w, NSEventType::LeftMouseDown, q));
+    };
+    let send = |s: objc2::runtime::Sel| {
+        // SAFETY: scripts name commands that text views have.
+        unsafe { NSTextInputClient::doCommandBySelector(&***v, s) }
+    };
+    match cmd {
+        "size" => {
+            w.setContentSize(NSSize::new(n()[0], n()[1]));
+            p.arrange();
+        }
+        "tick" => {
+            let b = v.box_points();
+            let (ch, at) = b[n()[0] as usize];
+            println!("box {rest} of {} at char {ch}", b.len());
+            click(at);
+        }
+        "click" => click(v.point_of(n()[0] as usize)),
+        "clickon" => {
+            let t = v.text();
+            let i = t.find(rest).unwrap();
+            click(v.point_of(t[..i].encode_utf16().count()));
+        }
+        "type" => {
+            for c in rest.replace("\\s", " ").chars() {
+                let t = Instant::now();
+                // SAFETY: a string is a valid thing to insert.
+                unsafe { v.insertText_replacementRange(&NSString::from_str(&c.to_string()), NSRange::new(NSNotFound as usize, 0)) };
+                w.displayIfNeeded();
+                if t.elapsed().as_millis() > 16 {
+                    println!("slow key {:?}: {:.1?}", c, t.elapsed());
+                }
+            }
+        }
+        "compose" => {
+            // SAFETY: as an input method would.
+            unsafe { v.setMarkedText_selectedRange_replacementRange(&NSString::from_str(rest), NSRange::new(rest.encode_utf16().count(), 0), NSRange::new(NSNotFound as usize, 0)) };
+        }
+        "do" => send(objc2::runtime::Sel::register(&std::ffi::CString::new(rest).unwrap())),
+        "undo" => v.undoManager().unwrap().undo(),
+        "redo" => v.undoManager().unwrap().redo(),
+        "select" => v.setSelectedRange(NSRange::new(n()[0] as usize, n()[1] as usize)),
+        "scroll" => {
+            let h = v.frame().size.height - v.visibleRect().size.height;
+            v.scrollPoint(NSPoint::new(0.0, h * n()[0]));
+        }
+        "smooth" => {
+            // Every frame of a scroll through the whole file.
+            let (mut worst, mut slow, mut frames) = (0.0f64, 0, 0);
+            let mut y = 0.0;
+            while y < v.frame().size.height && frames < 3000 {
+                let t = Instant::now();
+                v.scrollPoint(NSPoint::new(0.0, y));
+                w.displayIfNeeded();
+                let ms = t.elapsed().as_secs_f64() * 1000.0;
+                worst = worst.max(ms);
+                slow += usize::from(ms > 16.6);
+                frames += 1;
+                y += n()[0];
+            }
+            println!("{frames} frames, worst {worst:.1} ms, {slow} over 16.6 ms");
+        }
+        "word" => p.count(),
+        "source" => {
+            let s = &v.core().source;
+            s.set(!s.get());
+            v.restyle();
+        }
+        "textsize" => {
+            v.core().size.set(n()[0]);
+            v.restyle();
+            p.arrange();
+        }
+        "press" => p.press(rest),
+        "save" => println!("saved {}", p.save()),
+        "text" => println!("{:?}", v.text()),
+        "at" => {
+            let s = NSTextInputClient::selectedRange(&***v);
+            let u: Vec<u16> = v.text().encode_utf16().collect();
+            println!("cursor {} | {:?}^{:?}", s.location, String::from_utf16_lossy(&u[s.location.saturating_sub(12)..s.location]), String::from_utf16_lossy(&u[s.location..(s.location + 12).min(u.len())]));
+        }
+        "state" => println!("{} edited={} editable={}", p.state(), w.isDocumentEdited(), v.isEditable()),
+        "same" => println!("same as {rest}: {}", std::fs::read(rest).unwrap() == v.text().as_bytes()),
+        "id" => println!("window {}", w.windowNumber()),
+        "shot" => {
+            w.displayIfNeeded();
+            let c = w.contentView().unwrap();
+            // SAFETY: the frame view is only read.
+            let f = unsafe { c.superview() }.unwrap();
+            let r = f.bounds();
+            let rep = f.bitmapImageRepForCachingDisplayInRect(r).unwrap();
+            f.cacheDisplayInRect_toBitmapImageRep(r, &rep);
+            // SAFETY: no properties are passed.
+            let d = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) }.unwrap();
+            d.writeToFile_atomically(&NSString::from_str(rest), true);
+        }
+        _ => {}
+    }
+    0.03
+}
