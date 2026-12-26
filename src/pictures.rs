@@ -221,12 +221,7 @@ fn pixels(s: &CGImageSource) -> Option<Pixels> {
     unsafe {
         let key = |k: &'static CFString| &*(k as *const CFString as *const NSString);
         let d = NSDictionary::<NSString, NSNumber>::from_slices(
-            &[
-                key(kCGImageSourceCreateThumbnailFromImageAlways),
-                key(kCGImageSourceCreateThumbnailWithTransform),
-                key(kCGImageSourceShouldCacheImmediately),
-                key(kCGImageSourceThumbnailMaxPixelSize),
-            ],
+            &[key(kCGImageSourceCreateThumbnailFromImageAlways), key(kCGImageSourceCreateThumbnailWithTransform), key(kCGImageSourceShouldCacheImmediately), key(kCGImageSourceThumbnailMaxPixelSize)],
             &[&*yes, &*yes, &*yes, &*most],
         );
         let d: &CFDictionary = &*(Retained::as_ptr(&d) as *const CFDictionary);
@@ -397,4 +392,3 @@ pub fn png(tiff: &NSData) -> Option<Vec<u8>> {
     // SAFETY: no properties are passed.
     unsafe { r.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) }.map(|d| d.to_vec())
 }
-

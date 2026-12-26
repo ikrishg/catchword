@@ -11,9 +11,9 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{AnyThread, MainThreadOnly};
 use objc2_app_kit::*;
-use objc2_foundation::*;
 use objc2_core_foundation::{CFDictionary, CFMutableData, CFString, CFURL};
 use objc2_core_graphics::*;
+use objc2_foundation::*;
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -135,12 +135,8 @@ impl Page {
         CGPDFContextClose(Some(&c));
         drop(c);
         let bytes = data.to_vec();
-        let marks: Vec<_> = p
-            .headings
-            .iter()
-            .zip(&places)
-            .map(|(h, (page, y))| catchword::pdf::Mark { level: h.level, text: h.text.clone(), page: *page, x: left, y: (y + 8.0).min(size.height) })
-            .collect();
+        let marks: Vec<_> =
+            p.headings.iter().zip(&places).map(|(h, (page, y))| catchword::pdf::Mark { level: h.level, text: h.text.clone(), page: *page, x: left, y: (y + 8.0).min(size.height) }).collect();
         Some(catchword::pdf::with_bookmarks(&bytes, &marks).unwrap_or(bytes))
     }
 
@@ -286,16 +282,14 @@ impl Page {
         dispatch2::DispatchQueue::global_queue(dispatch2::GlobalQueueIdentifier::QualityOfService(dispatch2::DispatchQoS::UserInitiated)).exec_async(move || {
             let done = pandoc::export(&bin, &text, &title, &dir, f.2, web).and_then(|b| doc::write_new(&to, &b, true));
             let name = to.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            dispatch2::DispatchQueue::main().exec_async(move || {
-                match (done, me.page()) {
-                    (Ok(()), Some(p)) => p.note(&format!("Exported “{name}”.")),
-                    (Ok(()), None) => {}
-                    (Err(e), p) => {
-                        if let Some(p) = p {
-                            p.note("");
-                        }
-                        app::alert("It can’t be exported.", &format!("{}.", explain(&e)));
+            dispatch2::DispatchQueue::main().exec_async(move || match (done, me.page()) {
+                (Ok(()), Some(p)) => p.note(&format!("Exported “{name}”.")),
+                (Ok(()), None) => {}
+                (Err(e), p) => {
+                    if let Some(p) = p {
+                        p.note("");
                     }
+                    app::alert("It can’t be exported.", &format!("{}.", explain(&e)));
                 }
             });
         });

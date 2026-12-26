@@ -270,14 +270,7 @@ impl Side {
     pub fn new(mtm: MainThreadMarker, page: Weak<Page>, frame: NSRect) -> Retained<Side> {
         let list = NSOutlineView::new(mtm);
         let field = NSSearchField::new(mtm);
-        let s = Side::alloc(mtm).set_ivars(Ivars {
-            page,
-            list: list.clone(),
-            field: field.clone(),
-            roots: RefCell::default(),
-            show: Cell::new(Show::Files),
-            turn: Arc::default(),
-        });
+        let s = Side::alloc(mtm).set_ivars(Ivars { page, list: list.clone(), field: field.clone(), roots: RefCell::default(), show: Cell::new(Show::Files), turn: Arc::default() });
         // SAFETY: the designated initialiser.
         let s: Retained<Side> = unsafe { msg_send![super(s), initWithFrame: frame] };
         let col = NSTableColumn::initWithIdentifier(NSTableColumn::alloc(mtm), ns_string!("name"));
@@ -475,9 +468,7 @@ impl Side {
         let Some(path) = &v.path else { return };
         if v.folder {
             // SAFETY: the item came from this list.
-            unsafe {
-                if i.list.isItemExpanded(Some(&n)) { i.list.collapseItem(Some(&n)) } else { i.list.expandItem(Some(&n)) }
-            }
+            unsafe { if i.list.isItemExpanded(Some(&n)) { i.list.collapseItem(Some(&n)) } else { i.list.expandItem(Some(&n)) } }
             return;
         }
         app::open_beside(path, i.page.upgrade().as_deref());

@@ -174,7 +174,17 @@ fn step(cmd: &str, rest: &str) -> f64 {
                 std::process::Command::new("sh").args(["-c", &cmd]).status().unwrap();
                 let app = NSApplication::sharedApplication(objc2::MainThreadMarker::new().unwrap());
                 let esc = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
-                    NSEventType::KeyDown, NSPoint::ZERO, NSEventModifierFlags::empty(), 0.0, 0, None, ns_string!("\u{1b}"), ns_string!("\u{1b}"), false, 53);
+                    NSEventType::KeyDown,
+                    NSPoint::ZERO,
+                    NSEventModifierFlags::empty(),
+                    0.0,
+                    0,
+                    None,
+                    ns_string!("\u{1b}"),
+                    ns_string!("\u{1b}"),
+                    false,
+                    53,
+                );
                 app.postEvent_atStart(&esc.unwrap(), true);
             });
             p.show_outline();
@@ -189,7 +199,20 @@ fn step(cmd: &str, rest: &str) -> f64 {
             };
             let start = v.text();
             let parts = ["a", "|", "**", "`", "```", "- [ ] ", "# ", "\n", "> ", "| a | b |", "[x](y)", "नि", "👩🏽‍💻", " ", "| - | - |", "---", "\t", "~~", "1. "];
-            let keys = [c"insertNewline:", c"insertTab:", c"insertBacktab:", c"deleteBackward:", c"deleteForward:", c"moveUp:", c"moveDown:", c"moveLeft:", c"moveRight:", c"tickLine:", c"deleteWordBackward:", c"moveToEndOfDocument:"];
+            let keys = [
+                c"insertNewline:",
+                c"insertTab:",
+                c"insertBacktab:",
+                c"deleteBackward:",
+                c"deleteForward:",
+                c"moveUp:",
+                c"moveDown:",
+                c"moveLeft:",
+                c"moveRight:",
+                c"tickLine:",
+                c"deleteWordBackward:",
+                c"moveToEndOfDocument:",
+            ];
             let rep = v.bitmapImageRepForCachingDisplayInRect(v.visibleRect()).unwrap();
             for _ in 0..times {
                 let len = v.text().encode_utf16().count();
@@ -249,7 +272,9 @@ fn step(cmd: &str, rest: &str) -> f64 {
                     let f = i.keyEquivalentModifierMask();
                     let mut s = String::new();
                     if !k.is_empty() {
-                        for (b, c) in [(NSEventModifierFlags::Control, "ctrl "), (NSEventModifierFlags::Option, "opt "), (NSEventModifierFlags::Shift, "shift "), (NSEventModifierFlags::Command, "cmd ")] {
+                        for (b, c) in
+                            [(NSEventModifierFlags::Control, "ctrl "), (NSEventModifierFlags::Option, "opt "), (NSEventModifierFlags::Shift, "shift "), (NSEventModifierFlags::Command, "cmd ")]
+                        {
                             if f.contains(b) || (c == "shift " && k.chars().any(char::is_uppercase)) {
                                 s.push_str(c);
                             }
@@ -354,7 +379,12 @@ fn step(cmd: &str, rest: &str) -> f64 {
         "at" => {
             let s = NSTextInputClient::selectedRange(&***v);
             let u: Vec<u16> = v.text().encode_utf16().collect();
-            println!("cursor {} | {:?}^{:?}", s.location, String::from_utf16_lossy(&u[s.location.saturating_sub(12)..s.location]), String::from_utf16_lossy(&u[s.location..(s.location + 12).min(u.len())]));
+            println!(
+                "cursor {} | {:?}^{:?}",
+                s.location,
+                String::from_utf16_lossy(&u[s.location.saturating_sub(12)..s.location]),
+                String::from_utf16_lossy(&u[s.location..(s.location + 12).min(u.len())])
+            );
         }
         "state" => println!("{} edited={} editable={}", p.state(), w.isDocumentEdited(), v.isEditable()),
         "same" => println!("same as {rest}: {}", std::fs::read(rest).unwrap() == v.text().as_bytes()),

@@ -1,14 +1,14 @@
 mod app;
+mod commands;
 #[cfg(feature = "dev")]
 mod dev;
-mod commands;
-mod editor;
 mod draw;
+mod editor;
 mod export;
 mod pictures;
 mod quick;
-mod side;
 mod settings;
+mod side;
 mod theme;
 mod window;
 

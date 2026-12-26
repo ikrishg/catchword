@@ -28,14 +28,7 @@ pub fn picture_folder() -> isize {
 /// Each group, and its switches with what they are until changed.
 const GROUPS: &[(&str, &[Switch])] = &[
     ("Files", &[switch("OpenInTabs", "Open files in tabs", false)]),
-    (
-        "Writing",
-        &[
-            switch("Pairs", "Close brackets and quotes", true),
-            switch("Smart", "Curly quotes, dashes and dots", false),
-            switch("RichPaste", "Paste rich text as Markdown", true),
-        ],
-    ),
+    ("Writing", &[switch("Pairs", "Close brackets and quotes", true), switch("Smart", "Curly quotes, dashes and dots", false), switch("RichPaste", "Paste rich text as Markdown", true)]),
     (
         "Markdown",
         &[
@@ -144,13 +137,7 @@ fn make(mtm: MainThreadMarker) -> (Retained<NSWindow>, Retained<Target>) {
     let frame = NSRect::new(NSPoint::ZERO, NSSize::new((size.width + 2.0 * edge).max(380.0), size.height + 2.0 * edge));
     // SAFETY: the designated initialiser; the window is kept by `Retained`, not released on close.
     let w = unsafe {
-        let w = NSWindow::initWithContentRect_styleMask_backing_defer(
-            NSWindow::alloc(mtm),
-            frame,
-            NSWindowStyleMask::Titled | NSWindowStyleMask::Closable,
-            NSBackingStoreType::Buffered,
-            false,
-        );
+        let w = NSWindow::initWithContentRect_styleMask_backing_defer(NSWindow::alloc(mtm), frame, NSWindowStyleMask::Titled | NSWindowStyleMask::Closable, NSBackingStoreType::Buffered, false);
         w.setReleasedWhenClosed(false);
         w
     };

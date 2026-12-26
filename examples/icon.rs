@@ -22,7 +22,18 @@ fn main() {
     // SAFETY: null planes ask the class to allocate its own memory.
     let rep = unsafe {
         NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
-            NSBitmapImageRep::alloc(), std::ptr::null_mut(), 1024, 1024, 8, 4, true, false, NSDeviceRGBColorSpace, 0, 0)
+            NSBitmapImageRep::alloc(),
+            std::ptr::null_mut(),
+            1024,
+            1024,
+            8,
+            4,
+            true,
+            false,
+            NSDeviceRGBColorSpace,
+            0,
+            0,
+        )
     }
     .expect("bitmap");
     let ctx = NSGraphicsContext::graphicsContextWithBitmapImageRep(&rep).expect("context");

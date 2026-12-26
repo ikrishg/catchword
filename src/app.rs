@@ -1,9 +1,9 @@
 //! The application: windows, menus and settings.
 
-use crate::editor::tick_selector;
 use crate::commands;
-use crate::side::Show;
+use crate::editor::tick_selector;
 use crate::settings::{on, store as settings};
+use crate::side::Show;
 use crate::theme::{DEFAULT_SIZE, SIZES};
 use crate::window::{Page, explain};
 use objc2::rc::Retained;
@@ -257,7 +257,8 @@ pub fn trash(path: &Path) {
 /// The looks that come with the app, then those in the Themes folder.
 fn themes() -> Vec<(catchword::look::Look, Vec<String>)> {
     let mut all: Vec<_> = catchword::look::BUILT_IN.iter().map(|t| catchword::look::read(t, "")).collect();
-    let mut files: Vec<PathBuf> = std::fs::read_dir(support().join("Themes")).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "theme" || e == "txt")).collect();
+    let mut files: Vec<PathBuf> =
+        std::fs::read_dir(support().join("Themes")).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "theme" || e == "txt")).collect();
     files.sort();
     for f in files {
         if let Ok(t) = std::fs::read_to_string(&f) {
@@ -392,14 +393,8 @@ pub fn remember() {
 }
 
 pub fn restore() {
-    let files: Vec<PathBuf> = settings()
-        .stringArrayForKey(ns_string!("Open"))
-        .map(|a| a.iter().map(|s| PathBuf::from(s.to_string())).collect())
-        .unwrap_or_default();
-    let mut sizes: Vec<usize> = settings()
-        .arrayForKey(ns_string!("Tabs"))
-        .map(|a| a.iter().filter_map(|n| n.downcast::<NSNumber>().ok().map(|n| n.as_usize())).collect())
-        .unwrap_or_default();
+    let files: Vec<PathBuf> = settings().stringArrayForKey(ns_string!("Open")).map(|a| a.iter().map(|s| PathBuf::from(s.to_string())).collect()).unwrap_or_default();
+    let mut sizes: Vec<usize> = settings().arrayForKey(ns_string!("Tabs")).map(|a| a.iter().filter_map(|n| n.downcast::<NSNumber>().ok().map(|n| n.as_usize())).collect()).unwrap_or_default();
     if sizes.iter().sum::<usize>() != files.len() {
         sizes = vec![1; files.len()];
     }

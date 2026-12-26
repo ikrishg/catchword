@@ -215,6 +215,9 @@ mod tests {
         assert_eq!(mermaid("sequence", "Title: A\nA->B: x\nB-->>A: y: z\nNote left of A: n->m"), "sequenceDiagram\ntitle A\nA->>B: x\nB-->>A: y: z\nNote left of A: n->m\n");
         assert!(svg("sequence", "A->B: x", &l, false).is_ok());
         assert_eq!(tidy("<g><text x=\"1\" y=\"2\" dominant-baseline=\"hanging\" font-size=\"10\">a</text></g>"), "<g><text x=\"1\" font-size=\"10\" y=\"11.00\">a</text></g>");
-        assert_eq!(tidy("<text a=\"b\"><tspan x=\"1\" y=\"2\">c </tspan><tspan font-weight=\"bold\">d</tspan><tspan x=\"1\" y=\"9\">e</tspan></text>"), "<text a=\"b\" x=\"1\" y=\"2\">c <tspan font-weight=\"bold\">d</tspan></text><text a=\"b\" x=\"1\" y=\"9\">e</text>");
+        assert_eq!(
+            tidy("<text a=\"b\"><tspan x=\"1\" y=\"2\">c </tspan><tspan font-weight=\"bold\">d</tspan><tspan x=\"1\" y=\"9\">e</tspan></text>"),
+            "<text a=\"b\" x=\"1\" y=\"2\">c <tspan font-weight=\"bold\">d</tspan></text><text a=\"b\" x=\"1\" y=\"9\">e</text>"
+        );
     }
 }

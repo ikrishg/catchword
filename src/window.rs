@@ -1,11 +1,11 @@
 //! One window, one file: saving, outside changes and the strip at the foot.
 
 use crate::editor::{Host, TextDelegate, TextView};
-use crate::side::{Show, Side};
-use catchword::find::is_markdown;
 use crate::pictures::{is_picture, percent_encode, relative};
+use crate::side::{Show, Side};
 use crate::theme::{TEXT, colors, font};
 use catchword::doc::{Change, Doc, Locked, Saved};
+use catchword::find::is_markdown;
 use catchword::markdown::{Marker, front_matter, words, words_in};
 use catchword::watch::{Seen, Watch, watch};
 use objc2::rc::Retained;
@@ -696,12 +696,7 @@ impl Page {
         aim(&page.outline, sel!(showOutline:));
         // SAFETY: the observer takes a notification and is removed in `stop`.
         unsafe {
-            NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
-                &d,
-                sel!(scrolled:),
-                Some(NSViewBoundsDidChangeNotification),
-                Some(&page.scroll.contentView()),
-            );
+            NSNotificationCenter::defaultCenter().addObserver_selector_name_object(&d, sel!(scrolled:), Some(NSViewBoundsDidChangeNotification), Some(&page.scroll.contentView()));
         }
         *page.delegate.borrow_mut() = Some(d);
 
@@ -1367,10 +1362,8 @@ impl Page {
         style.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
         // SAFETY: each key is given the class AppKit documents for it.
         let title = unsafe {
-            let a = NSDictionary::<NSAttributedStringKey, AnyObject>::from_slices(
-                &[NSFontAttributeName, NSForegroundColorAttributeName, NSParagraphStyleAttributeName],
-                &[&***f, &***c.soft, &***style],
-            );
+            let a =
+                NSDictionary::<NSAttributedStringKey, AnyObject>::from_slices(&[NSFontAttributeName, NSForegroundColorAttributeName, NSParagraphStyleAttributeName], &[&***f, &***c.soft, &***style]);
             NSAttributedString::new_with_attributes(&NSString::from_str(&text), &a)
         };
         word.setAttributedTitle(&title);

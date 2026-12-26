@@ -53,9 +53,16 @@ pub fn find() -> Option<PathBuf> {
         return Some(p.into());
     }
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    [PathBuf::from("/opt/homebrew/bin/pandoc"), PathBuf::from("/usr/local/bin/pandoc"), home.join(".local/bin/pandoc"), home.join(".cabal/bin/pandoc"), PathBuf::from("/opt/local/bin/pandoc"), PathBuf::from("/run/current-system/sw/bin/pandoc")]
-        .into_iter()
-        .find(|p| p.is_file())
+    [
+        PathBuf::from("/opt/homebrew/bin/pandoc"),
+        PathBuf::from("/usr/local/bin/pandoc"),
+        home.join(".local/bin/pandoc"),
+        home.join(".cabal/bin/pandoc"),
+        PathBuf::from("/opt/local/bin/pandoc"),
+        PathBuf::from("/run/current-system/sw/bin/pandoc"),
+    ]
+    .into_iter()
+    .find(|p| p.is_file())
 }
 
 struct Scratch(PathBuf);
@@ -183,8 +190,16 @@ mod tests {
         let Some(p) = find() else { return };
         let d = std::env::temp_dir().join(format!("cw-pandoc-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join("dot.png"), [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 4, 0, 0, 0, 181, 28, 12, 2, 0, 0, 0, 11, 73, 68, 65, 84, 120, 218, 99, 100, 248, 15, 0, 1, 5, 1, 1, 39, 24, 227, 102, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130]).unwrap();
-        let text = "# Trains\n\nA **night** train and $x^2$.\n\n![dot](dot.png) ![far](http://127.0.0.1:9/a.png) <img src=\"http://127.0.0.1:9/b.png\">\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n- [ ] item\n";
+        std::fs::write(
+            d.join("dot.png"),
+            [
+                137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 4, 0, 0, 0, 181, 28, 12, 2, 0, 0, 0, 11, 73, 68, 65, 84, 120, 218, 99, 100, 248, 15, 0, 1, 5,
+                1, 1, 39, 24, 227, 102, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+            ],
+        )
+        .unwrap();
+        let text =
+            "# Trains\n\nA **night** train and $x^2$.\n\n![dot](dot.png) ![far](http://127.0.0.1:9/a.png) <img src=\"http://127.0.0.1:9/b.png\">\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n- [ ] item\n";
         for (_, end, f) in OUT {
             let b = export(&p, text, "Trains", &d, f, false).unwrap_or_else(|e| panic!("{f}: {e}"));
             assert!(b.len() > 80, "{f}");

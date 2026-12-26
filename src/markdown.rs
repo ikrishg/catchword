@@ -39,8 +39,13 @@ pub enum Kind {
     Heading(u8),
     /// The `===` or `---` under a heading.
     Underline,
-    Code { first: bool, last: bool },
-    Fence { open: bool },
+    Code {
+        first: bool,
+        last: bool,
+    },
+    Fence {
+        open: bool,
+    },
     Row(RowKind),
     Rule,
     /// `[toc]` alone in a paragraph.
@@ -74,7 +79,10 @@ pub enum Marker {
     Bullet,
     Number(String),
     /// Offset of the character between the brackets, and whether it is ticked.
-    Task { at: usize, done: bool },
+    Task {
+        at: usize,
+        done: bool,
+    },
     /// The name of a footnote, before its text.
     Note(String),
 }
@@ -344,17 +352,11 @@ fn bare_urls(s: &str, from: usize) -> Vec<Range<usize>> {
         if s[..p].chars().next_back().is_some_and(char::is_alphanumeric) {
             continue;
         }
-        let stop = rest
-            .find(|c: char| c.is_whitespace() || c.is_control() || matches!(c, '<' | '>' | '|' | '"' | '`'))
-            .unwrap_or(rest.len());
+        let stop = rest.find(|c: char| c.is_whitespace() || c.is_control() || matches!(c, '<' | '>' | '|' | '"' | '`')).unwrap_or(rest.len());
         let mut url = &rest[..stop];
         loop {
             let t = url.trim_end_matches(['.', ',', ';', ':', '!', '?', '\'', '*', '_', '~', ']']);
-            let t = if t.ends_with(')') && t.matches(')').count() > t.matches('(').count() {
-                &t[..t.len() - 1]
-            } else {
-                t
-            };
+            let t = if t.ends_with(')') && t.matches(')').count() > t.matches('(').count() { &t[..t.len() - 1] } else { t };
             if t.len() == url.len() {
                 break;
             }
@@ -641,7 +643,13 @@ pub fn parse_with(text: &str, extras: Extras) -> Parsed {
             return;
         }
         for i in lines.clone() {
-            raw[i].part = if i == lines.start { Part::First } else if i == z { Part::Last } else { Part::Middle };
+            raw[i].part = if i == lines.start {
+                Part::First
+            } else if i == z {
+                Part::Last
+            } else {
+                Part::Middle
+            };
         }
         let l = &mut raw[lines.start];
         l.objects = vec![(l.start + l.prefix..l.end, what)];
@@ -657,10 +665,7 @@ pub fn parse_with(text: &str, extras: Extras) -> Parsed {
 
     for (event, r) in Parser::new_ext(&calm, options).into_offset_iter() {
         // Text inside a link tells where its marks end and begin.
-        if matches!(
-            event,
-            Event::Text(_) | Event::Code(_) | Event::InlineHtml(_) | Event::Start(Tag::Strong | Tag::Emphasis | Tag::Strikethrough | Tag::Image { .. })
-        ) {
+        if matches!(event, Event::Text(_) | Event::Code(_) | Event::InlineHtml(_) | Event::Start(Tag::Strong | Tag::Emphasis | Tag::Strikethrough | Tag::Image { .. })) {
             for o in &mut open {
                 if let Open::Link { inner, .. } = o {
                     let i = inner.get_or_insert(r.clone());
@@ -929,10 +934,7 @@ pub fn parse_with(text: &str, extras: Extras) -> Parsed {
                 if let Some(h) = heading {
                     headings[h].text.push_str(&t);
                 }
-                let escaped = r.start > 0
-                    && last_end < r.start
-                    && b[r.start - 1] == b'\\'
-                    && b.get(r.start).is_some_and(u8::is_ascii_punctuation);
+                let escaped = r.start > 0 && last_end < r.start && b[r.start - 1] == b'\\' && b.get(r.start).is_some_and(u8::is_ascii_punctuation);
                 if escaped {
                     span(&mut raw, r.start - 1..r.start, MARK, None);
                 }
@@ -1044,13 +1046,7 @@ pub fn parse_with(text: &str, extras: Extras) -> Parsed {
 
     for i in 0..raw.len() {
         let apart = |j: Option<usize>| j.and_then(|j| raw.get(j)).is_none_or(|l| l.kind != Kind::Para);
-        if raw[i].kind == Kind::Para
-            && raw[i].depth == 0
-            && raw[i].quote == 0
-            && text[raw[i].start..raw[i].end].trim().eq_ignore_ascii_case("[toc]")
-            && apart(i.checked_sub(1))
-            && apart(Some(i + 1))
-        {
+        if raw[i].kind == Kind::Para && raw[i].depth == 0 && raw[i].quote == 0 && text[raw[i].start..raw[i].end].trim().eq_ignore_ascii_case("[toc]") && apart(i.checked_sub(1)) && apart(Some(i + 1)) {
             raw[i].kind = Kind::Toc;
             raw[i].spans.clear();
         }
@@ -1062,12 +1058,16 @@ pub fn parse_with(text: &str, extras: Extras) -> Parsed {
         let s = &text[l.start..l.end];
         for u in bare_urls(s, l.prefix) {
             let r = l.start + u.start..l.start + u.end;
-            let taken = |x: &(Range<usize>, u16, Option<Rc<str>>)| {
-                x.1 & (CODE | LINK | HTML | IMAGE) != 0 && x.0.start < r.end && r.start < x.0.end
-            };
+            let taken = |x: &(Range<usize>, u16, Option<Rc<str>>)| x.1 & (CODE | LINK | HTML | IMAGE) != 0 && x.0.start < r.end && r.start < x.0.end;
             if !l.spans.iter().any(taken) {
                 let to = &s[u];
-                let to = if to.starts_with("http") { to.into() } else if to.contains('@') { format!("mailto:{to}") } else { format!("http://{to}") };
+                let to = if to.starts_with("http") {
+                    to.into()
+                } else if to.contains('@') {
+                    format!("mailto:{to}")
+                } else {
+                    format!("http://{to}")
+                };
                 l.spans.push((r, LINK, Some(to.into())));
             }
         }
@@ -1221,11 +1221,7 @@ fn finish(text: &str, raw: Vec<Raw>, tables: Vec<Table>, headings: Vec<Heading>)
             prefix: to(l.prefix.min(s.len())),
             marker,
             runs,
-            cells: l
-                .cells
-                .into_iter()
-                .map(|(o, i, task)| CellSpan { outer: to(o.start)..to(o.end), inner: to(i.start)..to(i.end), task })
-                .collect(),
+            cells: l.cells.into_iter().map(|(o, i, task)| CellSpan { outer: to(o.start)..to(o.end), inner: to(i.start)..to(i.end), task }).collect(),
         });
         starts.push(at);
         at += len + (l.next - l.end);
@@ -1297,12 +1293,7 @@ mod tests {
         p.lines
             .iter()
             .zip(&p.starts)
-            .map(|(l, s)| {
-                (l.prefix..l.len)
-                    .filter(|i| !l.runs.iter().any(|r| r.flags & MARK != 0 && r.range.contains(i)))
-                    .map(|i| u[s + i])
-                    .collect::<Vec<_>>()
-            })
+            .map(|(l, s)| (l.prefix..l.len).filter(|i| !l.runs.iter().any(|r| r.flags & MARK != 0 && r.range.contains(i))).map(|i| u[s + i]).collect::<Vec<_>>())
             .map(|v| String::from_utf16_lossy(&v))
             .collect()
     }
@@ -1331,7 +1322,7 @@ mod tests {
         assert_eq!((p.lines[3].marker.clone(), p.lines[3].prefix, p.lines[5].depth), (Some(Marker::Note("n".into())), 6, 1));
         assert_eq!(p.lines[7].objects, [Object { range: 0..6, what: What::Emoji("🎉") }, Object { range: 26..30, what: What::Break }]);
         let p = parse_with("x^2^ H~2~ ~~no~~", Extras { scripts: true, ..Extras::default() });
-                assert!(p.lines[0].runs.iter().any(|r| r.flags == SUP) && p.lines[0].runs.iter().any(|r| r.flags == SUB) && p.lines[0].runs.iter().any(|r| r.flags == STRIKE));
+        assert!(p.lines[0].runs.iter().any(|r| r.flags == SUP) && p.lines[0].runs.iter().any(|r| r.flags == SUB) && p.lines[0].runs.iter().any(|r| r.flags == STRIKE));
     }
 
     #[test]
@@ -1374,7 +1365,20 @@ mod tests {
     #[test]
     fn finds_pictures() {
         let p = parse("a ![b *c*](d%20e.png) é <img src='f.png' width=\"200\" alt=\"x &amp; y\"/>\n\n<p align=center>\n  <img src=g.svg style=\"zoom:50%;height:20px\">\n</p>\n");
-        let pics: Vec<_> = p.lines.iter().flat_map(|l| &l.objects).map(|o| (o.range.clone(), match &o.what { What::Picture(p) => (**p).clone(), _ => unreachable!() })).collect();
+        let pics: Vec<_> = p
+            .lines
+            .iter()
+            .flat_map(|l| &l.objects)
+            .map(|o| {
+                (
+                    o.range.clone(),
+                    match &o.what {
+                        What::Picture(p) => (**p).clone(),
+                        _ => unreachable!(),
+                    },
+                )
+            })
+            .collect();
         assert_eq!(pics.len(), 3);
         assert_eq!((pics[0].0.clone(), pics[0].1.src.as_str(), pics[0].1.alt.as_str()), (2..21, "d%20e.png", "b *c*"));
         assert_eq!(pics[1].1, Picture { src: "f.png".into(), alt: "x & y".into(), width: Some(Measure::Points(200)), ..Picture::default() });
@@ -1466,7 +1470,10 @@ mod tests {
     /// Odd input must never panic: the parser runs on every keystroke.
     #[test]
     fn survives_noise() {
-        let parts = ["*", "**", "_", "`", "```", "~~", "[", "](", ")", "|", "\n", "\r\n", "- ", "[ ] ", "# ", "> ", "\t", "    ", "é", "👍", "नि", "<b>", "\\", "1. ", "---", "a", " ", "| - |", "![", "http://x"];
+        let parts = [
+            "*", "**", "_", "`", "```", "~~", "[", "](", ")", "|", "\n", "\r\n", "- ", "[ ] ", "# ", "> ", "\t", "    ", "é", "👍", "नि", "<b>", "\\", "1. ", "---", "a", " ", "| - |", "![",
+            "http://x",
+        ];
         let mut seed = 7u64;
         for _ in 0..30_000 {
             let mut s = String::new();

@@ -251,10 +251,12 @@ impl Core {
                 _ => named("Picture"),
             });
         }
-        let want = |m: Option<Measure>| m.map(|m| match m {
-            Measure::Points(n) => f64::from(n),
-            Measure::Percent(n) => room * f64::from(n) / 100.0,
-        });
+        let want = |m: Option<Measure>| {
+            m.map(|m| match m {
+                Measure::Points(n) => f64::from(n),
+                Measure::Percent(n) => room * f64::from(n) / 100.0,
+            })
+        };
         let z = f64::from(p.zoom.unwrap_or(100)) / 100.0;
         let ratio = own.height / own.width;
         // A height in per cent means nothing on a page without an end.
@@ -286,13 +288,7 @@ impl Core {
     fn look(&self, l: &Line, active: bool) -> Look {
         let s = self.size.get();
         let bold = Face { bold: true, ..TEXT };
-        let look = |size: f64, face, height: f64, before: f64, after: f64| Look {
-            size: size * s,
-            face,
-            height: (height * s).round(),
-            before: (before * s).round(),
-            after: (after * s).round(),
-        };
+        let look = |size: f64, face, height: f64, before: f64, after: f64| Look { size: size * s, face, height: (height * s).round(), before: (before * s).round(), after: (after * s).round() };
         if self.source.get() {
             return look(0.82, MONO, 1.5, 0.0, 0.0);
         }
@@ -342,22 +338,15 @@ impl Core {
         let at = p.starts[i];
         let c = colors();
         let k = self.look(l, active);
-        let done = matches!(l.marker, Some(Marker::Task { done: true, .. }))
-            || l.cells.iter().any(|c| c.task == Some(true));
+        let done = matches!(l.marker, Some(Marker::Task { done: true, .. })) || l.cells.iter().any(|c| c.task == Some(true));
         let source = self.source.get();
-        let ink = if !source && (done || matches!(l.kind, Kind::Html | Kind::Meta | Kind::Row(RowKind::Header)) || l.quote > 0 && l.alert == 0) {
-            &c.soft
-        } else {
-            &c.ink
-        };
+        let ink = if !source && (done || matches!(l.kind, Kind::Html | Kind::Meta | Kind::Row(RowKind::Header)) || l.quote > 0 && l.alert == 0) { &c.soft } else { &c.ink };
         let f = font(k.size, k.face);
         let para = self.paragraph(&k);
         // SAFETY: each key is given a value of the class AppKit documents for it.
         unsafe {
-            let base = NSDictionary::<NSAttributedStringKey, AnyObject>::from_slices(
-                &[NSFontAttributeName, NSForegroundColorAttributeName, NSParagraphStyleAttributeName],
-                &[&***f, &***ink, &***para],
-            );
+            let base =
+                NSDictionary::<NSAttributedStringKey, AnyObject>::from_slices(&[NSFontAttributeName, NSForegroundColorAttributeName, NSParagraphStyleAttributeName], &[&***f, &***ink, &***para]);
             st.setAttributes_range(Some(&base), NSRange::new(at, l.full));
         }
         let hide = |r: Range<usize>, how: isize| {
@@ -400,11 +389,7 @@ impl Core {
                 }
                 continue;
             }
-            let face = Face {
-                mono: k.face.mono || r.flags & (CODE | HTML) != 0,
-                bold: (k.face.bold || r.flags & (BOLD | WORD) != 0) && !mark,
-                italic: r.flags & ITALIC != 0 && !mark,
-            };
+            let face = Face { mono: k.face.mono || r.flags & (CODE | HTML) != 0, bold: (k.face.bold || r.flags & (BOLD | WORD) != 0) && !mark, italic: r.flags & ITALIC != 0 && !mark };
             let raised = r.flags & (SUP | SUB) != 0 && !mark;
             let size = k.size * if face.mono && !k.face.mono { 0.86 } else { 1.0 } * if raised { 0.72 } else { 1.0 } * if r.flags & KEY != 0 { 0.8 } else { 1.0 };
             if face != k.face || size != k.size {
@@ -499,10 +484,12 @@ impl Core {
             let mut m = self.widths.borrow_mut();
             return units
                 .iter()
-                .map(|u| *m.entry((bold, mono, *u)).or_insert_with(|| {
-                    let f = font(size, Face { mono, bold, italic: false });
-                    theme::text_width(&NSString::from_str(&String::from_utf16_lossy(&[*u; 8])), &f) / 8.0
-                }))
+                .map(|u| {
+                    *m.entry((bold, mono, *u)).or_insert_with(|| {
+                        let f = font(size, Face { mono, bold, italic: false });
+                        theme::text_width(&NSString::from_str(&String::from_utf16_lossy(&[*u; 8])), &f) / 8.0
+                    })
+                })
                 .sum();
         }
         theme::text_width(&NSString::from_str(&String::from_utf16_lossy(units)), &font(size, Face { mono, bold, italic: false }))
@@ -628,11 +615,7 @@ impl Core {
             }
         }
         let old = std::mem::replace(&mut *self.tables.borrow_mut(), Rc::new(out.clone()));
-        out.iter()
-            .enumerate()
-            .filter(|(i, g)| old.get(*i).is_none_or(|o| o.x != g.x || o.w != g.w || o.aligns != g.aligns))
-            .map(|(_, g)| g.lines.clone())
-            .collect()
+        out.iter().enumerate().filter(|(i, g)| old.get(*i).is_none_or(|o| o.x != g.x || o.w != g.w || o.aligns != g.aligns)).map(|(_, g)| g.lines.clone()).collect()
     }
 
     fn geo(&self, line: usize) -> Option<(Rc<Vec<Geo>>, usize)> {
@@ -920,9 +903,7 @@ fn share(natural: &[f64], least: &[f64], room: f64) -> Vec<f64> {
 
 fn hidden(st: &NSTextStorage, at: usize, run: &mut NSRange) -> isize {
     // SAFETY: `at` is within the storage; `run` is a valid place for the range.
-    unsafe { st.attribute_atIndex_effectiveRange(hide_key(), at, run) }
-        .and_then(|v| v.downcast::<NSNumber>().ok())
-        .map_or(0, |n| n.as_isize())
+    unsafe { st.attribute_atIndex_effectiveRange(hide_key(), at, run) }.and_then(|v| v.downcast::<NSNumber>().ok()).map_or(0, |n| n.as_isize())
 }
 
 define_class!(
@@ -1017,9 +998,7 @@ impl Layout {
         let (l, at) = (&p.lines[i], p.starts[i]);
         let s = core.size.get();
         let side = (s * 0.86).round();
-        let square = |x: f64, base: f64| {
-            NSRect::new(NSPoint::new(x.round(), (base - s * 0.34 - side / 2.0).round()), NSSize::new(side, side))
-        };
+        let square = |x: f64, base: f64| NSRect::new(NSPoint::new(x.round(), (base - s * 0.34 - side / 2.0).round()), NSSize::new(side, side));
         let mut out = Vec::new();
         if let Some(Marker::Task { at: a, done }) = l.marker {
             let f = self.frag(at + l.prefix);
@@ -1044,7 +1023,13 @@ impl Layout {
         let across = |x: f64, d: &Drawn| {
             let room = core.room(i, l, 0);
             // Maths and diagrams stand in the middle.
-            if Core::centred(l) && !matches!(d.what, Show::Words(_)) { core.margins(self.container().map_or(0.0, |c| c.size().width)).0 + core.indent(l) + ((room - d.size.width) / 2.0).max(0.0).round() } else if l.part == Part::First { x - self.ivars().size.get() * 0.9 } else { x }
+            if Core::centred(l) && !matches!(d.what, Show::Words(_)) {
+                core.margins(self.container().map_or(0.0, |c| c.size().width)).0 + core.indent(l) + ((room - d.size.width) / 2.0).max(0.0).round()
+            } else if l.part == Part::First {
+                x - self.ivars().size.get() * 0.9
+            } else {
+                x
+            }
         };
         if core.is_active(i) {
             let up = core.above(i, l);
@@ -1148,10 +1133,9 @@ impl Layout {
                 Kind::Code { .. } | Kind::Fence { .. } if l.part == Part::None || core.is_active(i) => {
                     let (open, close) = match l.kind {
                         Kind::Fence { open } => (open, !open || !matches!(p.lines.get(i + 1), Some(n) if matches!(n.kind, Kind::Code { .. } | Kind::Fence { open: false }))),
-                        Kind::Code { first, last } => (
-                            first && !(i > 0 && matches!(p.lines[i - 1].kind, Kind::Fence { .. })),
-                            last && !matches!(p.lines.get(i + 1), Some(n) if n.kind == Kind::Fence { open: false }),
-                        ),
+                        Kind::Code { first, last } => {
+                            (first && !(i > 0 && matches!(p.lines[i - 1].kind, Kind::Fence { .. })), last && !matches!(p.lines.get(i + 1), Some(n) if n.kind == Kind::Fence { open: false }))
+                        }
                         _ => (false, false),
                     };
                     let inset = s * 0.9;
@@ -1246,10 +1230,8 @@ impl Layout {
             let f = font(s * 0.94, TEXT);
             // SAFETY: each key is given the class AppKit documents for it.
             unsafe {
-                let a = NSDictionary::<NSAttributedStringKey, AnyObject>::from_slices(
-                    &[NSFontAttributeName, NSForegroundColorAttributeName, NSParagraphStyleAttributeName],
-                    &[&***f, &**ink, &***style],
-                );
+                let a =
+                    NSDictionary::<NSAttributedStringKey, AnyObject>::from_slices(&[NSFontAttributeName, NSForegroundColorAttributeName, NSParagraphStyleAttributeName], &[&***f, &**ink, &***style]);
                 let h = f.ascender() - f.descender();
                 NSString::from_str(t).drawInRect_withAttributes(NSRect::new(NSPoint::new(x, y + ((step - h) / 2.0).round()), NSSize::new(r.origin.x + r.size.width - x, h + 4.0)), Some(&a));
             }
@@ -1284,9 +1266,7 @@ impl Layout {
         while g < end {
             let mut line = NSRange::new(0, 0);
             // SAFETY: `line` is a valid place for the range.
-            let (f, used) = unsafe {
-                (self.lineFragmentRectForGlyphAtIndex_effectiveRange(g, &mut line), self.lineFragmentUsedRectForGlyphAtIndex_effectiveRange(g, std::ptr::null_mut()))
-            };
+            let (f, used) = unsafe { (self.lineFragmentRectForGlyphAtIndex_effectiveRange(g, &mut line), self.lineFragmentUsedRectForGlyphAtIndex_effectiveRange(g, std::ptr::null_mut())) };
             let stop = (line.location + line.length).max(g + 1);
             let x0 = f.origin.x + self.locationForGlyphAtIndex(g).x;
             let x1 = if end < stop { f.origin.x + self.locationForGlyphAtIndex(end).x } else { used.origin.x + used.size.width };
@@ -2260,11 +2240,7 @@ impl TextView {
         for (r, new) in &edits {
             let n = new.encode_utf16().count();
             let shift = |at: usize| {
-                if at >= r.end {
-                    at - r.len() + n
-                } else {
-                    at.min(r.start + n)
-                }
+                if at >= r.end { at - r.len() + n } else { at.min(r.start + n) }
             };
             top = shift(top);
             let end = shift(sel.location + sel.length);
@@ -2654,9 +2630,7 @@ impl TextView {
         let i = self.line_near(q)?;
         // The drawing above an active line is nearest to the line before it.
         [Some(i), Some(i + 1).filter(|j| *j < p.lines.len())].into_iter().flatten().find_map(|i| {
-            let (n, _) = lm.places(&p, i).into_iter().find(|(_, r)| {
-                q.x >= r.origin.x && q.x < r.origin.x + r.size.width && q.y >= r.origin.y && q.y < r.origin.y + r.size.height
-            })?;
+            let (n, _) = lm.places(&p, i).into_iter().find(|(_, r)| q.x >= r.origin.x && q.x < r.origin.x + r.size.width && q.y >= r.origin.y && q.y < r.origin.y + r.size.height)?;
             Some((i, n, p.lines[i].objects[n].clone()))
         })
     }
@@ -2952,11 +2926,7 @@ impl TextView {
                     }
                 }
             };
-            let to = if back {
-                if c > 0 { step(i, c - 1) } else { row(i).and_then(|r| step(r, p.lines[r].cells.len() - 1)) }
-            } else {
-                step(i, c + 1).or_else(|| row(i).and_then(|r| step(r, 0)))
-            };
+            let to = if back { if c > 0 { step(i, c - 1) } else { row(i).and_then(|r| step(r, p.lines[r].cells.len() - 1)) } } else { step(i, c + 1).or_else(|| row(i).and_then(|r| step(r, 0))) };
             if let Some(to) = to {
                 self.setSelectedRange(NSRange::new(to, 0));
                 self.scrollRangeToVisible(NSRange::new(to, 0));
@@ -3098,10 +3068,7 @@ pub fn tick_selector() -> objc2::runtime::Sel {
 impl TextView {
     pub fn box_points(&self) -> Vec<(usize, NSPoint)> {
         let (lm, p, o) = (self.layout(), self.ivars().parsed(), self.textContainerOrigin());
-        (0..p.lines.len())
-            .flat_map(|i| lm.boxes(&p, i))
-            .map(|(ch, _, r)| (ch, NSPoint::new(r.origin.x + o.x + r.size.width / 2.0, r.origin.y + o.y + r.size.height / 2.0)))
-            .collect()
+        (0..p.lines.len()).flat_map(|i| lm.boxes(&p, i)).map(|(ch, _, r)| (ch, NSPoint::new(r.origin.x + o.x + r.size.width / 2.0, r.origin.y + o.y + r.size.height / 2.0))).collect()
     }
 
     pub fn point_of(&self, ch: usize) -> NSPoint {

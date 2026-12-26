@@ -118,7 +118,8 @@ pub fn font(size: f64, face: Face) -> Retained<NSFont> {
     let own = (!named.is_empty() && named != "system")
         .then(|| {
             // SAFETY: constants exported by AppKit, each with the value it takes.
-            let d = unsafe { NSFontDescriptor::fontDescriptorWithFontAttributes(Some(&NSDictionary::from_slices(&[NSFontFamilyAttribute], &[&*NSString::from_str(named) as &objc2::runtime::AnyObject]))) };
+            let d =
+                unsafe { NSFontDescriptor::fontDescriptorWithFontAttributes(Some(&NSDictionary::from_slices(&[NSFontFamilyAttribute], &[&*NSString::from_str(named) as &objc2::runtime::AnyObject]))) };
             let d = if face.bold { d.fontDescriptorWithSymbolicTraits(NSFontDescriptorSymbolicTraits::TraitBold) } else { d };
             NSFont::fontWithDescriptor_size(&d, size).filter(|f| f.familyName().is_some_and(|n| n.to_string().eq_ignore_ascii_case(named)))
         })
@@ -133,10 +134,7 @@ pub fn font(size: f64, face: Face) -> Retained<NSFont> {
             NSFont::monospacedSystemFontOfSize_weight(size, if face.bold { NSFontWeightSemibold } else { NSFontWeightRegular })
         } else {
             let f = NSFont::systemFontOfSize_weight(size, if face.bold { NSFontWeightSemibold } else { NSFontWeightRegular });
-            f.fontDescriptor()
-                .fontDescriptorWithDesign(NSFontDescriptorSystemDesignSerif)
-                .and_then(|d| NSFont::fontWithDescriptor_size(&d, size))
-                .unwrap_or(f)
+            f.fontDescriptor().fontDescriptorWithDesign(NSFontDescriptorSystemDesignSerif).and_then(|d| NSFont::fontWithDescriptor_size(&d, size)).unwrap_or(f)
         }
     };
     let f = if face.italic {

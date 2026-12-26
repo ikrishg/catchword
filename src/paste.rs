@@ -225,7 +225,9 @@ impl Writer {
         let get = |k: &str| a.iter().find(|x| x.0 == k).map(|x| x.1.as_str());
         let style = get("style").unwrap_or_default().replace(' ', "").to_ascii_lowercase();
         match (&*name, end) {
-            ("p" | "div" | "section" | "article" | "header" | "footer" | "figure" | "main" | "dl" | "dt" | "dd" | "address", _) => self.block(if matches!(&*name, "p") && self.lists.is_empty() { 2 } else { 1 }),
+            ("p" | "div" | "section" | "article" | "header" | "footer" | "figure" | "main" | "dl" | "dt" | "dd" | "address", _) => {
+                self.block(if matches!(&*name, "p") && self.lists.is_empty() { 2 } else { 1 })
+            }
             ("h1" | "h2" | "h3" | "h4" | "h5" | "h6", false) => {
                 self.rich = true;
                 self.block(2);

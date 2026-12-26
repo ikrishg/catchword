@@ -86,15 +86,7 @@ impl Doc {
             None => (String::from_utf8_lossy(&base).into_owned(), Some(Locked::NotUtf8)),
         };
         let lines = text.matches('\n').count();
-        let mut doc = Doc {
-            path,
-            bom: base.starts_with(BOM),
-            crlf: lines > 0 && text.matches("\r\n").count() * 2 > lines,
-            base,
-            locked,
-            kept: kept.to_owned(),
-            before: None,
-        };
+        let mut doc = Doc { path, bom: base.starts_with(BOM), crlf: lines > 0 && text.matches("\r\n").count() * 2 > lines, base, locked, kept: kept.to_owned(), before: None };
         doc.check_lock();
         Ok((doc, text))
     }
@@ -164,9 +156,7 @@ impl Doc {
         if !self.dirty(text) {
             // A program that read the file before our last save and wrote it
             // after drops that save without knowing.
-            let undone = self.before.take().is_some_and(|(b, at)| {
-                at.elapsed() < RECENT && decode(&b).is_some_and(|b| crate::merge::merge(b, text, &theirs).as_ref() != Some(&theirs))
-            });
+            let undone = self.before.take().is_some_and(|(b, at)| at.elapsed() < RECENT && decode(&b).is_some_and(|b| crate::merge::merge(b, text, &theirs).as_ref() != Some(&theirs)));
             if undone {
                 self.keep(&self.encode(text))?;
             }

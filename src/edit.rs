@@ -42,8 +42,12 @@ pub enum Cmd {
     DeleteStyled,
     Indent(bool),
     NewTable(usize, usize),
-    Row { below: bool },
-    Column { right: bool },
+    Row {
+        below: bool,
+    },
+    Column {
+        right: bool,
+    },
     DeleteRow,
     DeleteColumn,
     DeleteTable,
@@ -118,7 +122,9 @@ impl Text<'_> {
 
     fn word(&self, at: usize) -> Range<usize> {
         let ok = |i: usize| {
-            self.u.get(i).is_some_and(|u| char::from_u32(u32::from(*u)).is_none_or(|c| c.is_alphanumeric() || matches!(c, '_' | '\'' | '’') || ('\u{900}'..'\u{E00}').contains(&c) || ('\u{300}'..'\u{370}').contains(&c)))
+            self.u.get(i).is_some_and(|u| {
+                char::from_u32(u32::from(*u)).is_none_or(|c| c.is_alphanumeric() || matches!(c, '_' | '\'' | '’') || ('\u{900}'..'\u{E00}').contains(&c) || ('\u{300}'..'\u{370}').contains(&c))
+            })
         };
         let (mut a, mut z) = (at, at);
         while a > 0 && ok(a - 1) {
@@ -504,9 +510,29 @@ fn heading(t: &Text, sel: Range<usize>, cmd: Cmd) -> Option<Change> {
         let (n, mut body) = bare_heading(rest);
         let now = level(i, n);
         let want = match cmd {
-            Cmd::Heading(k) => if plain { 0 } else { k as usize },
-            Cmd::Raise => if now == 0 { 6 } else { (now - 1).max(1) },
-            _ => if now == 0 { 0 } else if now == 6 { 0 } else { now + 1 },
+            Cmd::Heading(k) => {
+                if plain {
+                    0
+                } else {
+                    k as usize
+                }
+            }
+            Cmd::Raise => {
+                if now == 0 {
+                    6
+                } else {
+                    (now - 1).max(1)
+                }
+            }
+            _ => {
+                if now == 0 {
+                    0
+                } else if now == 6 {
+                    0
+                } else {
+                    now + 1
+                }
+            }
         };
         if want > 0 && n == 0 {
             let m = mark(&body);
@@ -776,9 +802,37 @@ mod tests {
             let p = parse(&text);
             let u: Vec<u16> = text.encode_utf16().collect();
             let cmds = [
-                BOLD, ITALIC, Cmd::Clear, Cmd::Heading(0), Cmd::Heading(3), Cmd::Raise, Cmd::Lower, Cmd::Quote, Cmd::List(List::Bullet), Cmd::List(List::Number), Cmd::List(List::Task),
-                Cmd::Fence("```"), Cmd::Insert("---"), Cmd::Alert(1), Cmd::Footnote, Cmd::MoveLines(true), Cmd::MoveLines(false), Cmd::CopyLines, Cmd::DeleteLines, Cmd::DeleteWord, Cmd::DeleteStyled,
-                Cmd::Indent(true), Cmd::Indent(false), Cmd::NewTable(3, 3), Cmd::Row { below: false }, Cmd::Column { right: true }, Cmd::DeleteRow, Cmd::DeleteColumn, Cmd::MoveRow(false), Cmd::MoveColumn(false), Cmd::Align(None),
+                BOLD,
+                ITALIC,
+                Cmd::Clear,
+                Cmd::Heading(0),
+                Cmd::Heading(3),
+                Cmd::Raise,
+                Cmd::Lower,
+                Cmd::Quote,
+                Cmd::List(List::Bullet),
+                Cmd::List(List::Number),
+                Cmd::List(List::Task),
+                Cmd::Fence("```"),
+                Cmd::Insert("---"),
+                Cmd::Alert(1),
+                Cmd::Footnote,
+                Cmd::MoveLines(true),
+                Cmd::MoveLines(false),
+                Cmd::CopyLines,
+                Cmd::DeleteLines,
+                Cmd::DeleteWord,
+                Cmd::DeleteStyled,
+                Cmd::Indent(true),
+                Cmd::Indent(false),
+                Cmd::NewTable(3, 3),
+                Cmd::Row { below: false },
+                Cmd::Column { right: true },
+                Cmd::DeleteRow,
+                Cmd::DeleteColumn,
+                Cmd::MoveRow(false),
+                Cmd::MoveColumn(false),
+                Cmd::Align(None),
             ];
             for a in 0..=u.len() {
                 for z in [a, (a + 7).min(u.len()), u.len()] {

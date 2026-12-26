@@ -324,7 +324,10 @@ mod tests {
     #[test]
     fn writes_html() {
         assert_eq!(h("==a== x^2^ :tada: `==b==`"), "<p><mark>a</mark> x<sup>2</sup> 🎉 <code>==b==</code></p>\n");
-        assert_eq!(h("www.a.b and <https://c.d> [e](https://f.g) https://h.i"), "<p><a href=\"http://www.a.b\">www.a.b</a> and <a href=\"https://c.d\">https://c.d</a> <a href=\"https://f.g\">e</a> <a href=\"https://h.i\">https://h.i</a></p>\n");
+        assert_eq!(
+            h("www.a.b and <https://c.d> [e](https://f.g) https://h.i"),
+            "<p><a href=\"http://www.a.b\">www.a.b</a> and <a href=\"https://c.d\">https://c.d</a> <a href=\"https://f.g\">e</a> <a href=\"https://h.i\">https://h.i</a></p>\n"
+        );
         assert_eq!(h("# A & B\n# A & B"), "<h1 id=\"a--b\">A &amp; B</h1>\n<h1 id=\"a--b-1\">A &amp; B</h1>\n");
         assert_eq!(h("```rust\nlet a = \"<\";\n```"), "<pre><code class=\"language-rust\"><span class=\"k\">let</span> a = <span class=\"s\">&quot;&lt;&quot;</span>;\n</code></pre>\n");
         assert_eq!(h("> [!TIP]\n> x"), "<blockquote class=\"alert tip\">\n<p class=\"alert-title\">Tip</p>\n<p>x</p>\n</blockquote>\n");

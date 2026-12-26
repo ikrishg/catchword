@@ -1,8 +1,8 @@
 //! Maths, laid out by RaTeX with KaTeX's fonts and drawn as shapes, and
 //! diagrams, which naiad turns into pictures.
 
-use objc2::rc::Retained;
 use objc2::AnyThread;
+use objc2::rc::Retained;
 use objc2_app_kit::{NSColor, NSGraphicsContext, NSImage};
 use objc2_core_foundation::{CFData, CFRange, CFRetained, CFString, CGAffineTransform, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{CGContext, CGMutablePath, CGPath, CGPathElement, CGPathElementType};

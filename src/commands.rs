@@ -79,18 +79,9 @@ pub const TABLE: &[Item] = &[
     ("Delete Column", "", NONE, Cmd::DeleteColumn),
     ("Delete Table", "", NONE, Cmd::DeleteTable),
 ];
-pub const INSERT: &[Item] = &[
-    ("Footnote", "r", CO, Cmd::Footnote),
-    ("Table of Contents", "", NONE, Cmd::Insert("[toc]")),
-    ("Line", "-", CO, Cmd::Insert("---")),
-];
-pub const ALERT: &[Item] = &[
-    ("Note", "", NONE, Cmd::Alert(0)),
-    ("Tip", "", NONE, Cmd::Alert(1)),
-    ("Important", "", NONE, Cmd::Alert(2)),
-    ("Warning", "", NONE, Cmd::Alert(3)),
-    ("Caution", "", NONE, Cmd::Alert(4)),
-];
+pub const INSERT: &[Item] = &[("Footnote", "r", CO, Cmd::Footnote), ("Table of Contents", "", NONE, Cmd::Insert("[toc]")), ("Line", "-", CO, Cmd::Insert("---"))];
+pub const ALERT: &[Item] =
+    &[("Note", "", NONE, Cmd::Alert(0)), ("Tip", "", NONE, Cmd::Alert(1)), ("Important", "", NONE, Cmd::Alert(2)), ("Warning", "", NONE, Cmd::Alert(3)), ("Caution", "", NONE, Cmd::Alert(4))];
 pub const LINES: &[Item] = &[
     ("Move Line Up", "\u{F700}", CC, Cmd::MoveLines(true)),
     ("Move Line Down", "\u{F701}", CC, Cmd::MoveLines(false)),
@@ -358,10 +349,8 @@ impl TextView {
             return v;
         }
         let name = t.trim_start_matches(':');
-        let mut v: Vec<(usize, String)> = emojis::iter()
-            .flat_map(|e| e.shortcodes().map(move |s| (e, s)))
-            .filter_map(|(e, s)| s.find(name).map(|i| (i.min(1) * 100 + s.len(), format!(":{s}: {}", e.as_str()))))
-            .collect();
+        let mut v: Vec<(usize, String)> =
+            emojis::iter().flat_map(|e| e.shortcodes().map(move |s| (e, s))).filter_map(|(e, s)| s.find(name).map(|i| (i.min(1) * 100 + s.len(), format!(":{s}: {}", e.as_str())))).collect();
         v.sort();
         v.into_iter().map(|x| x.1).take(12).collect()
     }
