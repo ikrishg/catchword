@@ -15,7 +15,7 @@ thread_local! {
 }
 
 /// Says where an exception of the Mac's own comes from; AppKit catches most.
-pub fn tell_exceptions() {
+fn tell_exceptions() {
     use objc2::runtime::AnyObject;
     use std::sync::atomic::{AtomicU32, Ordering};
     unsafe extern "C" {
@@ -36,6 +36,7 @@ pub fn tell_exceptions() {
 }
 
 pub fn start() -> bool {
+    tell_exceptions();
     let Ok(f) = std::env::var("CATCHWORD_SCRIPT") else { return false };
     let s = std::fs::read_to_string(f).expect("script");
     NSApplication::sharedApplication(objc2::MainThreadMarker::new().unwrap()).setActivationPolicy(NSApplicationActivationPolicy::Accessory);

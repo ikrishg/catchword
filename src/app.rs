@@ -459,7 +459,6 @@ define_class!(
         fn launched(&self, _n: &NSNotification) {
             appearance(settings().integerForKey(ns_string!("Appearance")));
             #[cfg(feature = "dev")]
-            crate::dev::tell_exceptions();
             if crate::dev::start() {
                 return;
             }
