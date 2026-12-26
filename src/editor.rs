@@ -133,8 +133,8 @@ impl Core {
             Kind::Heading(2) => look(1.3, bold, 1.75, 1.4, 0.0),
             Kind::Heading(3) => look(1.1, bold, 1.6, 0.7, 0.0),
             Kind::Heading(_) => look(1.0, bold, 1.6, 0.5, 0.0),
-            Kind::Row(RowKind::Header) => look(if self.narrow.get() { 0.72 } else { 0.82 }, bold, 1.4, 0.0, 0.0),
-            Kind::Row(RowKind::Body) => look(if self.narrow.get() { 0.8 } else { 0.92 }, TEXT, 1.4, 0.0, 0.0),
+            Kind::Row(RowKind::Header) => look(if self.narrow.get() { 0.7 } else { 0.82 }, bold, 1.4, 0.0, 0.0),
+            Kind::Row(RowKind::Body) => look(if self.narrow.get() { 0.76 } else { 0.92 }, TEXT, 1.4, 0.0, 0.0),
             Kind::Row(RowKind::Delimiter) => sliver,
             Kind::Underline if !active => sliver,
             Kind::Fence { .. } if !active => look(0.4, MONO, 0.6, 0.0, 0.0),
@@ -305,7 +305,7 @@ impl Core {
         if !self.source.get() && !p.tables.is_empty() {
             let units: Vec<u16> = text.encode_utf16().collect();
             let (left, column) = self.column(width);
-            let (body, header) = if self.narrow.get() { (0.8, 0.72) } else { (0.92, 0.82) };
+            let (body, header) = if self.narrow.get() { (0.76, 0.7) } else { (0.92, 0.82) };
             for t in &p.tables {
                 let mut natural: Vec<f64> = Vec::new();
                 let mut least: Vec<f64> = Vec::new();
@@ -374,14 +374,14 @@ impl Core {
                     *n = (n.max(s * 1.2) * 1.01).ceil() + 5.0;
                     *l = (l.max(s * 1.2) * 1.01).ceil() + 5.0;
                 }
-                let gap = if self.narrow.get() { s * 0.7 } else { s * 1.5 };
+                let gap = if self.narrow.get() { s * 0.55 } else { s * 1.5 };
                 let gaps = gap * (natural.len().max(1) - 1) as f64;
                 let want: f64 = natural.iter().sum::<f64>() + gaps;
                 let mut x0 = left + indent;
                 let mut room = column - indent;
                 if want > room {
                     // Wide tables may use the right margin, then the left one.
-                    let edge = s * 1.6;
+                    let edge = if self.narrow.get() { s * 0.9 } else { s * 1.6 };
                     let right = (width - edge - x0).max(room);
                     let all = (width - 2.0 * edge).max(room);
                     room = want.min(all);
