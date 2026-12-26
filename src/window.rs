@@ -435,6 +435,21 @@ pub fn later(seconds: f64, f: impl Fn() + 'static) -> Retained<NSTimer> {
     }
 }
 
+/// A path without its `.` and `..`, so that it says where it leads.
+fn clear(p: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            std::path::Component::CurDir => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// Writes a new file with a name like this one that is still free.
 fn put(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
@@ -479,7 +494,8 @@ impl Page {
         let a = NSAlert::new(self.view.mtm());
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         a.setMessageText(&NSString::from_str(&format!("Make “{name}”?")));
-        a.setInformativeText(ns_string!("The link leads to a file that isn’t there."));
+        let place = path.parent().map(|d| clear(d)).unwrap_or_default().to_string_lossy().into_owned();
+        a.setInformativeText(&NSString::from_str(&format!("The link leads to a file that isn’t there. It would go in {place}.")));
         a.addButtonWithTitle(ns_string!("Make File"));
         a.addButtonWithTitle(ns_string!("Cancel"));
         if a.runModal() != NSAlertFirstButtonReturn {
@@ -511,7 +527,12 @@ impl Page {
         let dir = path.parent().unwrap_or(Path::new("/")).to_owned();
         let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         if let Some(to) = front_matter(&self.view.text(), "typora-copy-images-to") {
-            return Ok(dir.join(to.replace("${filename}", &stem)));
+            let to = dir.join(to.replace("${filename}", &stem));
+            // The file may name a folder of its own. Elsewhere, only one that exists.
+            if !clear(&to).starts_with(clear(&dir)) && !to.is_dir() {
+                return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "The folder this file names for pictures isn’t there"));
+            }
+            return Ok(to);
         }
         match crate::settings::picture_folder() {
             1 => Ok(dir.join(format!("{stem}.assets"))),
@@ -1245,6 +1266,10 @@ impl Page {
             std::thread::sleep(Duration::from_millis(25));
         }
         self.look();
+        // The file is gone from the disk, so this text may be the last there is.
+        if quitting && self.stuck.get() == Some(Stuck::Missing) {
+            let _ = self.keep_copy();
+        }
         if self.save() || !self.doc.borrow().dirty(&self.view.text()) {
             return true;
         }

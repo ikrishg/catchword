@@ -36,16 +36,44 @@ pub const IN: [(&str, &str); 14] = [
     ("ipynb", "ipynb"),
 ];
 
-/// Pictures on the web would be fetched while the file is made. They become
-/// links unless the reader has allowed them.
-const NO_WEB: &str = r#"
-local function web(s) return s:match("^%a[%w+.-]*://") or s:match("^//") end
-function Image(i)
-  if web(i.src) then return pandoc.Link(#i.caption > 0 and i.caption or i.src, i.src) end
+/// What a text names is read by Pandoc and goes into what it makes. So only
+/// pictures are let through, and those from the web only where they are allowed.
+const ONLY_PICTURES: &str = r#"
+local kinds = " png jpg jpeg gif webp heic heif tif tiff bmp svg avif ico "
+local function fine(s)
+  s = s:gsub("^%s+", ""):gsub("%s+$", "")
+  local low = s:lower()
+  if low:match("^data:") then return true end
+  if low:match("^https?://") or low:match("^//") then return WEB end
+  if low:match("^%a[%w+.-]+:") and not low:match("^file:") then return false end
+  local bare = low:gsub("[?#].*$", "")
+  local kind = bare:match("%.(%w+)$")
+  return kind ~= nil and kinds:find(" " .. kind .. " ", 1, true) ~= nil
 end
-local function raw(r) if r.text:lower():match("<%s*%a+[^>]-%ssrc%s*=") then return {} end end
+function Image(i)
+  if fine(i.src) then return nil end
+  if i.src:lower():match("^https?://") or i.src:match("^//") then
+    return pandoc.Link(#i.caption > 0 and i.caption or i.src, i.src)
+  end
+  return pandoc.Span(i.caption)
+end
+local function raw(r)
+  local t = r.text:lower()
+  if t:match("poster%s*=") or t:match("srcset%s*=") then return {} end
+  for v in t:gmatch("src%s*=%s*([^>]*)") do
+    local s = v:match('^"([^"]*)"') or v:match("^'([^']*)'") or v:match("^[^%s]*")
+    if s:find("&", 1, true) or not fine(s) then return {} end
+  end
+end
 RawInline = raw
 RawBlock = raw
+function Meta(m)
+  for _, k in ipairs({ "cover-image", "epub-cover-image" }) do
+    if m[k] and not fine(pandoc.utils.stringify(m[k])) then m[k] = nil end
+  end
+  for _, k in ipairs({ "css", "stylesheet", "epub-stylesheet", "epub-fonts", "epub-metadata", "bibliography", "csl" }) do m[k] = nil end
+  return m
+end
 "#;
 
 pub fn find() -> Option<PathBuf> {
@@ -128,17 +156,16 @@ pub fn export(pandoc: &Path, text: &str, title: &str, dir: &Path, format: &str, 
         // Only a name for the book, not a heading in it.
         c.arg("--metadata").arg(format!("title={title}"));
     }
-    if !web {
-        let f = tmp.0.join("no-web.lua");
-        std::fs::write(&f, NO_WEB)?;
-        c.arg("--lua-filter").arg(f);
-    }
+    let f = tmp.0.join("only-pictures.lua");
+    std::fs::write(&f, format!("local WEB = {web}\n{ONLY_PICTURES}"))?;
+    c.arg("--lua-filter").arg(f);
     run(c, text.as_bytes())?;
     std::fs::read(out)
 }
 
-/// Another format as Markdown. Pictures inside it go to `media`, named from `to`.
-pub fn import(pandoc: &Path, file: &Path, to: &Path) -> io::Result<String> {
+/// Writes another format as Markdown to `to`, over what was there, which is kept.
+/// Pictures inside it go to a folder named like it.
+pub fn import(pandoc: &Path, file: &Path, to: &Path, kept: &Path) -> io::Result<()> {
     let ending = file.extension().unwrap_or_default().to_string_lossy().to_lowercase();
     let from = IN.iter().find(|i| i.0 == ending).ok_or_else(|| io::Error::other("Pandoc can’t read that kind of file"))?.1;
     let tmp = Scratch::new()?;
@@ -156,14 +183,19 @@ pub fn import(pandoc: &Path, file: &Path, to: &Path) -> io::Result<String> {
     c.arg(std::path::absolute(file)?);
     let text = String::from_utf8(run(c, b"")?).map_err(io::Error::other)?;
     let made = tmp.0.join(&media);
-    if made.is_dir() {
-        let place = dir.join(&media);
-        if place.exists() {
+    let place = made.is_dir().then(|| dir.join(&media));
+    if let Some(p) = &place {
+        if p.exists() {
             return Err(io::Error::other(format!("“{media}” is already there")));
         }
-        copy_all(&made, &place)?;
+        copy_all(&made, p)?;
     }
-    Ok(text)
+    let done = crate::doc::write_over(to, text.as_bytes(), kept);
+    if let (Err(_), Some(p)) = (&done, place) {
+        // Made just above, by this.
+        let _ = std::fs::remove_dir_all(p);
+    }
+    done
 }
 
 fn copy_all(from: &Path, to: &Path) -> io::Result<()> {
@@ -205,10 +237,26 @@ mod tests {
             assert!(b.len() > 80, "{f}");
             std::fs::write(d.join(format!("out.{end}")), b).unwrap();
         }
-        let back = import(&p, &d.join("out.docx"), &d.join("back.md")).unwrap();
+        import(&p, &d.join("out.docx"), &d.join("back.md"), &d.join("kept")).unwrap();
+        let back = std::fs::read_to_string(d.join("back.md")).unwrap();
         assert!(back.starts_with("# Trains\n\nA **night** train") && back.contains("back-pictures/") && back.contains("http://127.0.0.1:9/a.png") && !back.contains("b.png"), "{back}");
         assert!(d.join("back-pictures").is_dir());
-        assert!(import(&p, &d.join("dot.png"), &d.join("x.md")).is_err());
+        assert!(import(&p, &d.join("dot.png"), &d.join("x.md"), &d.join("kept")).is_err());
+        // Over a file that is there: what it held is kept.
+        std::fs::write(d.join("old.md"), "mine").unwrap();
+        import(&p, &d.join("out.docx"), &d.join("old.md"), &d.join("kept")).unwrap();
+        let kept = std::fs::read_dir(d.join("kept")).unwrap().next().unwrap().unwrap().path();
+        assert!(std::fs::read(kept).unwrap() == b"mine" && std::fs::read_to_string(d.join("old.md")).unwrap().contains("Trains"));
+        // Nothing but pictures gets into what is made.
+        std::fs::write(d.join("key.txt"), "-----SECRET-----").unwrap();
+        let sly = "---\ncss: key.txt\ncover-image: key.txt\n---\n\n# A\n\n![in](dot.png) ![a](key.txt) ![b](key.txt?x.png) <img src=\"key.txt\"> <img src=key.txt> <img src=\"key.txt&#63;.png\">\n\n<video poster=\"key.txt\"></video>\n";
+        for web in [false, true] {
+            let b = export(&p, sly, "A", &d, "epub3", web).unwrap();
+            std::fs::write(d.join("sly.epub"), b).unwrap();
+            let all = Command::new("/usr/bin/unzip").arg("-p").arg(d.join("sly.epub")).output().unwrap().stdout;
+            let has = |w: &[u8]| all.windows(w.len()).any(|x| x == w);
+            assert!(!has(b"-----SECRET-----") && has(b"IHDR"), "web {web}");
+        }
         std::fs::remove_dir_all(d).unwrap();
     }
 }

@@ -1,8 +1,9 @@
 //! Three-way merge by line. It either keeps every change from both sides or
 //! says there is a conflict; it never guesses.
 
-use similar::{Algorithm, DiffTag, capture_diff_slices};
+use similar::{Algorithm, DiffTag, capture_diff_slices_deadline};
 use std::ops::Range;
+use std::time::{Duration, Instant};
 
 struct Hunk {
     base: Range<usize>,
@@ -23,7 +24,10 @@ fn hunks(a: &[&str], b: &[&str]) -> Vec<Hunk> {
             out.push(Hunk { base: i..x, new: j..y });
         }
     };
-    for op in capture_diff_slices(Algorithm::Myers, a, b) {
+    // Two long files with little in common could take minutes. Past this, larger
+    // parts count as changed, which can only mean more questions.
+    let enough = Instant::now() + Duration::from_millis(300);
+    for op in capture_diff_slices_deadline(Algorithm::Myers, a, b, Some(enough)) {
         let (tag, x, y) = op.as_tag_tuple();
         if tag != DiffTag::Equal || x.start < i || y.start < j || a.get(x.clone()) != b.get(y.clone()) {
             continue;
@@ -91,6 +95,15 @@ pub fn edits(old: &str, new: &str) -> Vec<(Range<usize>, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_files_with_nothing_in_common_do_not_hang() {
+        let a: String = (0..60_000).map(|i| format!("line {i}\n")).collect();
+        let b: String = (0..60_000).rev().map(|i| format!("line {i}\n")).collect();
+        let t = std::time::Instant::now();
+        assert_eq!(merge(&a, &a, &b).as_deref(), Some(&*b));
+        assert!(t.elapsed().as_secs() < 5, "{:?}", t.elapsed());
+    }
 
     #[test]
     fn simple_cases() {

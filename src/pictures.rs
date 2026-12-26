@@ -309,11 +309,13 @@ fn arrived(place: Place, got: Option<(Pixels, Option<NSSize>)>) {
     crate::app::picture_ready(&place, sized);
 }
 
+/// Lets go of the pictures used longest ago. Only those on disk can be read
+/// again; one from the web would have to be asked for again.
 fn trim() {
     ALL.with_borrow_mut(|all| {
         let mut total: usize = all.values().map(|e| e.bytes).sum();
         while total > KEEP {
-            let Some(e) = all.values_mut().filter(|e| e.bytes > 0).min_by_key(|e| e.used) else { return };
+            let Some(e) = all.iter_mut().filter(|(p, e)| e.bytes > 0 && matches!(p, Place::File(_))).map(|(_, e)| e).min_by_key(|e| e.used) else { return };
             total -= e.bytes;
             e.bytes = 0;
             e.image = None;

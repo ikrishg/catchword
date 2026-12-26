@@ -28,6 +28,8 @@ fn kind_of(p: &Path) -> &'static str {
         "avif" => "image/avif",
         "bmp" => "image/bmp",
         "heic" => "image/heic",
+        "heif" => "image/heif",
+        "ico" => "image/x-icon",
         "tif" | "tiff" => "image/tiff",
         _ => "application/octet-stream",
     }
@@ -149,7 +151,8 @@ impl Page {
         let root = catchword::markdown::front_matter(&text, "typora-root-url");
         let picture = |s: &str| match pictures::place(s, &dir, root.as_deref()) {
             // A styled page carries its pictures; a plain one says where they are.
-            Some(Place::File(f)) if styled => std::fs::read(&f).ok().filter(|b| b.len() < 60 << 20).map(|b| data_address(kind_of(&f), &b)),
+            // Only a picture: any other file named here must not travel with the page.
+            Some(Place::File(f)) if styled && pictures::is_picture(&f) => std::fs::read(&f).ok().filter(|b| b.len() < 60 << 20).map(|b| data_address(kind_of(&f), &b)),
             Some(Place::File(f)) if there != dir || root.is_some() => Some(pictures::percent_encode(&pictures::relative(&there, &f))),
             _ => None,
         };
@@ -301,9 +304,12 @@ pub fn import(file: &Path, to: &Path) {
     let Some(bin) = pandoc::find() else {
         return app::alert("Pandoc isn’t on this Mac.", "Catchword uses it to read other formats. It is free, from pandoc.org.");
     };
-    let made = pandoc::import(&bin, file, to).and_then(|t| doc::write_new(to, t.as_bytes(), false));
-    match made {
-        Ok(()) => app::open(to),
-        Err(e) => app::alert("It can’t be imported.", &format!("{}.", explain(&e))),
-    }
+    let (file, to) = (file.to_owned(), to.to_owned());
+    dispatch2::DispatchQueue::global_queue(dispatch2::GlobalQueueIdentifier::QualityOfService(dispatch2::DispatchQoS::UserInitiated)).exec_async(move || {
+        let made = pandoc::import(&bin, &file, &to, &app::kept_folder());
+        dispatch2::DispatchQueue::main().exec_async(move || match made {
+            Ok(()) => app::open(&to),
+            Err(e) => app::alert("It can’t be imported.", &format!("{}.", explain(&e))),
+        });
+    });
 }

@@ -429,6 +429,15 @@ pub fn write_new(to: &Path, bytes: &[u8], replace: bool) -> io::Result<()> {
     Ok(())
 }
 
+/// Writes a file that may be there already; what it held goes to `kept` first.
+pub fn write_over(to: &Path, bytes: &[u8], kept: &Path) -> io::Result<()> {
+    match Doc::open(to, kept) {
+        Ok((old, _)) => old.keep(&old.base).and_then(|_| write_new(&old.path, bytes, true)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => write_new(to, bytes, false),
+        Err(e) => Err(e),
+    }
+}
+
 /// `note copy.md`, `note copy 2.md` and so on.
 fn free_names(dir: &Path, like: &Path) -> impl Iterator<Item = PathBuf> {
     let stem = like.file_stem().unwrap_or_default().to_string_lossy().into_owned();
@@ -446,6 +455,10 @@ fn decode(b: &[u8]) -> Option<&str> {
 }
 
 fn read(path: &Path) -> io::Result<Vec<u8>> {
+    // Asked first: opening a pipe would wait for its other end.
+    if !fs::metadata(path)?.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a file"));
+    }
     let f = File::open(path)?;
     let meta = f.metadata()?;
     if !meta.is_file() {
