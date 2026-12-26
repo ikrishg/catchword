@@ -297,7 +297,16 @@ fn step(cmd: &str, rest: &str) -> f64 {
             v.size_picture(n[0] as usize, n[1] as usize, n[2] as u32);
         }
         "drop" => println!("dropped {}", p.drop_draft()),
-        "pdf" => println!("pdf {}", p.pdf(Path::new(rest))),
+        "export" => {
+            let (what, to) = rest.split_once(' ').unwrap();
+            let t = Instant::now();
+            p.export_to(what, Path::new(to));
+            println!("export {what} {:.0?}", t.elapsed());
+        }
+        "import" => {
+            let (a, b) = rest.split_once('|').unwrap();
+            crate::export::import(Path::new(a), Path::new(b));
+        }
         "tabs" => {
             for p in pages() {
                 let t = p.window.tabbedWindows().map_or(1, |t| t.count());

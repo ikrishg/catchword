@@ -825,7 +825,7 @@ impl Page {
     }
 
     /// A name for a new file, from its first line.
-    fn first_words(&self) -> String {
+    pub fn first_words(&self) -> String {
         let t = self.view.text();
         let line = t.lines().map(|l| l.trim_start_matches(['#', '-', '*', '>', ' ', '[', ']'])).find(|l| !l.trim().is_empty()).unwrap_or("Untitled");
         let s: String = line.chars().filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '\'' | ',')).take(48).collect();
@@ -883,13 +883,13 @@ impl Page {
     }
 
     /// The text on paper: always light, without the window's margins.
-    fn paper(&self, info: &NSPrintInfo) -> (Retained<TextView>, Retained<TextDelegate>) {
+    pub fn paper(&self, info: &NSPrintInfo, text: f64) -> (Retained<TextView>, Retained<TextDelegate>) {
         let mtm = self.view.mtm();
         let none: Weak<Page> = Weak::new();
         let size = info.imageablePageBounds().size;
         let p = info.paperSize();
         let width = (p.width - info.leftMargin() - info.rightMargin()).min(size.width).max(100.0);
-        let (v, d) = TextView::new(mtm, 11.0, none);
+        let (v, d) = TextView::new(mtm, text, none);
         v.core().paper.set(true);
         v.core().folder.replace(self.view.core().folder.borrow().clone());
         v.core().web.set(self.view.core().web.get());
@@ -903,7 +903,7 @@ impl Page {
         (v, d)
     }
 
-    fn print_info() -> Retained<NSPrintInfo> {
+    pub fn print_info() -> Retained<NSPrintInfo> {
         let shared = NSPrintInfo::sharedPrintInfo();
         // SAFETY: copying a print info gives a print info.
         let info: Retained<NSPrintInfo> = unsafe { msg_send![&*shared, copy] };
@@ -921,27 +921,10 @@ impl Page {
     pub fn print(&self) {
         self.view.finish_composing();
         let info = Self::print_info();
-        let (v, _d) = self.paper(&info);
+        let (v, _d) = self.paper(&info, 11.0);
         let op = NSPrintOperation::printOperationWithView_printInfo(&v, &info);
         op.setJobTitle(Some(&self.window.title()));
         op.runOperation();
-    }
-
-    /// The same pages, in a file.
-    pub fn pdf(&self, to: &Path) -> bool {
-        self.view.finish_composing();
-        let info = Self::print_info();
-        let (v, _d) = self.paper(&info);
-        let url = NSURL::fileURLWithPath(&NSString::from_str(&to.to_string_lossy()));
-        // SAFETY: the keys and values are what NSPrintInfo documents.
-        unsafe {
-            info.setJobDisposition(NSPrintSaveJob);
-            info.dictionary().setObject_forKey(&url, ProtocolObject::from_ref(NSPrintJobSavingURL));
-        }
-        let op = NSPrintOperation::printOperationWithView_printInfo(&v, &info);
-        op.setShowsPrintPanel(false);
-        op.setShowsProgressPanel(false);
-        op.runOperation()
     }
 
     fn start_watch(&self) {

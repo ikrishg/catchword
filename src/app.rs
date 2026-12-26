@@ -290,6 +290,10 @@ pub fn set_theme(name: &str) {
 }
 
 pub fn alert(title: &str, text: &str) {
+    if cfg!(feature = "dev") {
+        println!("ALERT {title} {text}");
+        return;
+    }
     let a = NSAlert::new(mtm());
     a.setMessageText(&NSString::from_str(title));
     a.setInformativeText(&NSString::from_str(text));
@@ -706,6 +710,32 @@ define_class!(
             crate::settings::show(self.mtm());
         }
 
+        #[unsafe(method(exportFile:))]
+        fn export_file(&self, i: &NSMenuItem) {
+            let what = i.representedObject().and_then(|o| o.downcast::<NSString>().ok());
+            if let (Some(p), Some(w)) = (front(), what) {
+                p.export(&w.to_string());
+            }
+        }
+
+        #[unsafe(method(importFile:))]
+        fn import_file(&self, _s: Option<&AnyObject>) {
+            let p = NSOpenPanel::openPanel(self.mtm());
+            p.setMessage(Some(ns_string!("Word, OpenDocument, EPUB, HTML, LaTeX and other files become Markdown.")));
+            if p.runModal() != NSModalResponseOK {
+                return;
+            }
+            let Some(from) = p.URL().and_then(|u| u.path()).map(|p| PathBuf::from(p.to_string())) else { return };
+            let s = NSSavePanel::savePanel(self.mtm());
+            s.setNameFieldStringValue(&NSString::from_str(&format!("{}.md", from.file_stem().unwrap_or_default().to_string_lossy())));
+            s.setDirectoryURL(from.parent().map(|d| NSURL::fileURLWithPath(&NSString::from_str(&d.to_string_lossy()))).as_deref());
+            if s.runModal() == NSModalResponseOK
+                && let Some(to) = s.URL().and_then(|u| u.path())
+            {
+                crate::export::import(&from, Path::new(&to.to_string()));
+            }
+        }
+
         #[unsafe(method(printFile:))]
         fn print_file(&self, _s: Option<&AnyObject>) {
             if let Some(p) = front() {
@@ -817,6 +847,11 @@ define_class!(
                     on(p.as_ref().is_some_and(|p| p.view.core().source.get()));
                     p.is_some()
                 }
+                Some(a) if a == sel!(exportFile:) => {
+                    let what = i.representedObject().and_then(|o| o.downcast::<NSString>().ok()).map(|s| s.to_string()).unwrap_or_default();
+                    front().is_some() && (matches!(&*what, "pdf" | "html" | "html-plain" | "png") || catchword::pandoc::find().is_some())
+                }
+                Some(a) if a == sel!(importFile:) => catchword::pandoc::find().is_some(),
                 Some(a) if a == sel!(setTheme:) => {
                     on(i.title().to_string() == crate::theme::look().name);
                     true
@@ -940,6 +975,22 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
     line(&m);
     add(&m, "Show in Finder", sel!(showInFinder:), "");
     add(&m, "Kept Versions", sel!(showKept:), "");
+    line(&m);
+    let (ei, em) = menu("Export");
+    for (n, t) in [("PDF…", "pdf"), ("HTML…", "html"), ("HTML without Styles…", "html-plain"), ("Picture…", "png")] {
+        let i = add(&em, n, sel!(exportFile:), "");
+        // SAFETY: a string, as `exportFile:` expects.
+        unsafe { i.setRepresentedObject(Some(&NSString::from_str(t))) };
+    }
+    line(&em);
+    for (n, t, _) in catchword::pandoc::OUT {
+        let i = add(&em, &format!("{n}…"), sel!(exportFile:), "");
+        // SAFETY: as above.
+        unsafe { i.setRepresentedObject(Some(&NSString::from_str(t))) };
+        i.setToolTip(Some(ns_string!("Through Pandoc, which has to be on this Mac")));
+    }
+    m.addItem(&ei);
+    add(&m, "Import…", sel!(importFile:), "");
     line(&m);
     add(&m, "Page Setup…", sel!(pageSetup:), "P");
     add(&m, "Print…", sel!(printFile:), "p");

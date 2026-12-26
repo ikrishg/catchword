@@ -86,11 +86,11 @@ Checked against [Typora's own documentation](https://support.typora.io) on 26 De
 | | Themes in CSS | differs | Not possible without a web view |
 | **Out and in** | | | |
 | | Print | has it | |
-| | PDF, with bookmarks | not yet | |
-| | HTML, styled and plain | not yet | |
-| | Picture of the page | not yet | |
-| | Word, EPUB, LaTeX and others through Pandoc | not yet | |
-| | Import through Pandoc | not yet | |
+| | PDF, with bookmarks | has it | Links work as well |
+| | HTML, styled and plain | has it | A styled page carries its pictures; scripts in the text are not run |
+| | Picture of the page | has it | PNG |
+| | Word, EPUB, LaTeX and others through Pandoc | has it | If Pandoc is installed. Also OpenDocument, RTF, reStructuredText, MediaWiki, Textile and OPML |
+| | Import through Pandoc | has it | |
 | **The rest** | | | |
 | | VoiceOver | has it | |
 | | Input methods | has it | |

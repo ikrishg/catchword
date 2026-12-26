@@ -1,17 +1,6 @@
-:root {
-  color-scheme: light dark;
-  --paper: light-dark(#fcfcfc, #1b1b1d);
-  --ink: light-dark(#232326, #dcdbd8);
-  --soft: light-dark(#6c6c73, #9a9aa1);
-  --line: light-dark(#23232622, #dcdbd829);
-  --wash: light-dark(#2323260d, #dcdbd813);
-  --red: light-dark(#be3a24, #f07a61);
-  --leaf: light-dark(#41694f, #9fc2a8);
-  --mark: light-dark(#fbe9a6, #5b4c1c);
-}
 * { box-sizing: border-box; }
-body { margin: 0; background: var(--paper); color: var(--ink); font: 17px/1.58 "New York", ui-serif, Charter, Georgia, serif; -webkit-text-size-adjust: 100%; }
-main { max-width: 39em; margin: 0 auto; padding: 4rem 1.5rem; overflow-wrap: break-word; }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 17px/1.58 var(--text); -webkit-text-size-adjust: 100%; }
+main { max-width: var(--width); margin: 0 auto; padding: 4rem 1.5rem; overflow-wrap: break-word; }
 h1, h2, h3, h4, h5, h6 { line-height: 1.25; font-weight: 600; margin: 1.6em 0 0.4em; text-wrap: balance; }
 h1 { font-size: 1.72em; margin-top: 0; }
 h2 { font-size: 1.3em; }
@@ -25,7 +14,7 @@ li { margin: 0.36em 0; }
 li::marker { color: var(--soft); }
 li:has(> input[type="checkbox"]:first-child), li:has(> p > input[type="checkbox"]:first-child) { list-style: none; }
 li input[type="checkbox"] { margin: 0 0.5em 0 -1.4em; accent-color: var(--red); }
-code, kbd { font: 0.86em ui-monospace, "SF Mono", Menlo, monospace; background: var(--wash); border-radius: 4px; padding: 0.12em 0.3em; }
+code, kbd { font: 0.86em var(--code); background: var(--wash); border-radius: 4px; padding: 0.12em 0.3em; }
 pre { background: var(--wash); border-radius: 6px; padding: 0.8em 0.9em; overflow-x: auto; line-height: 1.6; }
 pre code { background: none; padding: 0; font-size: 0.82em; }
 .c { color: var(--soft); }

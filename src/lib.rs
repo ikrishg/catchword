@@ -9,3 +9,5 @@ pub mod html;
 pub mod paste;
 pub mod find;
 pub mod look;
+pub mod pandoc;
+pub mod pdf;

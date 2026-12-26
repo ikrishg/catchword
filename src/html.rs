@@ -1,6 +1,7 @@
 //! Markdown as HTML: for the pasteboard and for export.
 
 use crate::code;
+use crate::look::Look;
 use crate::markdown::*;
 use pulldown_cmark::{BlockQuoteKind, CodeBlockKind, CowStr, Event, Options, Parser, Tag, TagEnd};
 use std::collections::HashMap;
@@ -219,8 +220,10 @@ pub fn body(text: &str, extras: Extras, hooks: &Hooks) -> String {
                         s = s.replacen(&old, &n, 1);
                     }
                 }
-                out.push(raw(s));
+                out.push(raw(tame(&s)));
             }
+            Event::InlineHtml(t) => out.push(Event::InlineHtml(tame(&t).into())),
+            Event::Html(t) => out.push(raw(tame(&t))),
             Event::InlineMath(t) => out.push(match (hooks.math)(&t, false) {
                 Some(m) => Event::InlineHtml(m.into()),
                 None => Event::Code(format!("${t}$").into()),
@@ -260,12 +263,49 @@ pub fn title(p: &Parsed, name: &str) -> String {
 pub const CSS: &str = include_str!("export.css");
 
 /// A page that stands on its own.
-pub fn page(title: &str, body: &str, styled: bool) -> String {
-    let style = if styled { format!("<style>\n{CSS}</style>\n") } else { String::new() };
+/// A whole page. With a look it is styled, and needs nothing beside it.
+pub fn page(title: &str, body: &str, look: Option<&Look>) -> String {
+    let style = look.map_or(String::new(), |l| format!("<style>\n{}{CSS}</style>\n", root(l)));
+    // Scripts in the text are not run here either.
     format!(
-        "<!doctype html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{}</title>\n{style}</head>\n<body>\n<main>\n{body}</main>\n</body>\n</html>\n",
+        "<!doctype html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'none'; object-src 'none'; frame-src 'none'\">\n<title>{}</title>\n{style}</head>\n<body>\n<main>\n{body}</main>\n</body>\n</html>\n",
         escape(title)
     )
+}
+
+/// The colours and type of a look.
+fn root(l: &Look) -> String {
+    let mut s = String::from(":root {\n  color-scheme: light dark;\n");
+    let c = |(rgb, a): (u32, f64)| if a >= 1.0 { format!("#{rgb:06x}") } else { format!("#{rgb:06x}{:02x}", (a * 255.0).round() as u8) };
+    for (name, v) in [("paper", l.paper), ("ink", l.ink), ("soft", l.soft), ("line", l.line), ("wash", l.wash), ("red", l.accent), ("leaf", l.leaf), ("mark", l.mark)] {
+        let _ = writeln!(s, "  --{name}: light-dark({}, {});", c(v[0]), c(v[1]));
+    }
+    // Names go inside quotes, so they may not hold any.
+    let clean = |n: &str| n.chars().filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '.')).collect::<String>();
+    let text = match &*l.font {
+        "" => "\"New York\", ui-serif, Charter, Georgia, serif".to_owned(),
+        "system" => "system-ui, sans-serif".to_owned(),
+        f => format!("\"{}\", ui-serif, Georgia, serif", clean(f)),
+    };
+    let own = if l.code_font.is_empty() { String::new() } else { format!("\"{}\", ", clean(&l.code_font)) };
+    let _ = writeln!(s, "  --text: {text};\n  --code: {own}ui-monospace, \"SF Mono\", Menlo, monospace;\n  --width: {}em;\n}}", l.width);
+    s
+}
+
+/// GitHub's list of tags that are shown and never run.
+fn tame(t: &str) -> String {
+    const BAD: [&str; 9] = ["title", "textarea", "style", "xmp", "iframe", "noembed", "noframes", "script", "plaintext"];
+    let mut out = String::with_capacity(t.len());
+    let mut rest = t;
+    while let Some(i) = rest.find('<') {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 1..];
+        let name: String = after.trim_start_matches('/').chars().take_while(char::is_ascii_alphanumeric).collect();
+        out.push_str(if BAD.iter().any(|b| name.eq_ignore_ascii_case(b)) { "&lt;" } else { "<" });
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
 #[cfg(test)]

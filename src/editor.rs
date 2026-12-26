@@ -85,6 +85,8 @@ pub struct Core {
     pub source: Cell<bool>,
     /// Laid out for print, without the window's margins.
     pub paper: Cell<bool>,
+    /// Each printed page: the part of the view on it, and where that goes.
+    pub sheets: RefCell<Vec<(NSRect, NSPoint)>>,
     /// Width of the column when last asked.
     measure: Cell<f64>,
     /// The cursor counts once the person has clicked or typed.
@@ -1556,6 +1558,13 @@ define_class!(
             self.veil(r);
         }
 
+        #[unsafe(method(beginPageInRect:atPlacement:))]
+        fn begin_page(&self, r: NSRect, at: NSPoint) {
+            self.ivars().sheets.borrow_mut().push((r, at));
+            // SAFETY: the same call, passed on.
+            unsafe { msg_send![super(self), beginPageInRect: r, atPlacement: at] }
+        }
+
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, e: &NSEvent) {
             let core = self.ivars();
@@ -2105,6 +2114,55 @@ impl TextView {
             let h = lm.usedRectForTextContainer(&tc).size.height;
             self.setFrameSize(NSSize::new(self.frame().size.width, h.ceil() + 1.0));
         }
+    }
+
+    /// Every link, with the places of its words. A row of the contents is a
+    /// link to `#` and the number of its heading.
+    pub fn link_places(&self) -> Vec<(NSRect, Rc<str>)> {
+        let core = self.ivars();
+        let (lm, o, p) = (self.layout(), self.textContainerOrigin(), core.parsed());
+        let Some(tc) = lm.container() else { return Vec::new() };
+        let area = |x, y, w, h| NSRect::new(NSPoint::new(x, y), NSSize::new(w, h));
+        let out: Rc<RefCell<Vec<(NSRect, Rc<str>)>>> = Rc::default();
+        for (i, l) in p.lines.iter().enumerate() {
+            if l.kind == Kind::Toc {
+                let f = lm.frag(p.starts[i]);
+                let list = p.contents();
+                let h = f.size.height / list.len().max(1) as f64;
+                for (n, k) in list.enumerate() {
+                    out.borrow_mut().push((area(f.origin.x + o.x, f.origin.y + o.y + n as f64 * h, f.size.width, h), Rc::from(format!("#\0{k}"))));
+                }
+            }
+            for r in &l.runs {
+                let Some(link) = &r.link else { continue };
+                // SAFETY: a null range pointer is allowed.
+                let g = unsafe { lm.glyphRangeForCharacterRange_actualCharacterRange(NSRange::new(p.starts[i] + r.range.start, r.range.len()), std::ptr::null_mut()) };
+                let (sink, link) = (out.clone(), link.clone());
+                let b = block2::RcBlock::new(move |r: NSRect, _: std::ptr::NonNull<objc2::runtime::Bool>| {
+                    if r.size.width > 0.5 {
+                        let mut all = sink.borrow_mut();
+                        // One place for words that follow each other.
+                        if let Some((last, l)) = all.last_mut()
+                            && *l == link
+                            && (last.origin.y - r.origin.y - o.y).abs() < 1.0
+                            && r.origin.x + o.x >= last.origin.x
+                            && r.origin.x + o.x < last.origin.x + last.size.width + 4.0
+                        {
+                            last.size.width = last.size.width.max(r.origin.x + o.x + r.size.width - last.origin.x);
+                            return;
+                        }
+                        all.push((area(r.origin.x + o.x, r.origin.y + o.y, r.size.width, r.size.height), link.clone()));
+                    }
+                });
+                lm.enumerateEnclosingRectsForGlyphRange_withinSelectedGlyphRange_inTextContainer_usingBlock(g, NSRange::new(NSNotFound as usize, 0), &tc, &b);
+            }
+        }
+        out.take()
+    }
+
+    /// The height of a heading in the view.
+    pub fn heading_y(&self, line: usize) -> f64 {
+        self.layout().frag(self.parsed().starts[line]).origin.y + self.textContainerOrigin().y
     }
 
     fn forget_undo(&self) {
