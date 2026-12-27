@@ -133,7 +133,8 @@ fn contents(p: &Parsed, names: &[String]) -> String {
     let least = p.headings[list.clone()].iter().map(|h| h.level).min().unwrap_or(1);
     for i in list {
         let h = &p.headings[i];
-        let _ = writeln!(out, "<a href=\"#{}\" style=\"margin-left:{}em\">{}</a>", names[i], f64::from(h.level - least) * 1.3, escape(&h.text));
+        let way = if right_to_left(&h.text) == Some(true) { " dir=\"rtl\"" } else { "" };
+        let _ = writeln!(out, "<a href=\"#{}\"{way} style=\"margin-inline-start:{}em\">{}</a>", names[i], f64::from(h.level - least) * 1.3, escape(&h.text));
     }
     out + "</nav>\n"
 }
@@ -151,7 +152,30 @@ pub fn body(text: &str, extras: Extras, hooks: &Hooks) -> String {
     // The end of a callout needs another tag than the end of a quote.
     let mut quotes: Vec<bool> = Vec::new();
     let calm = if extras.math { masked(&text) } else { std::borrow::Cow::Borrowed(&*text) };
+    // How deep in blocks the reader is, and whether the outermost one of them
+    // runs from right to left, as its first line does in the window.
+    let (mut deep, mut rtl) = (0usize, false);
+    let line = |byte: usize| calm[..byte].matches('\n').count();
     for (e, at) in Parser::new_ext(&calm, o).into_offset_iter() {
+        let mut closes = false;
+        match &e {
+            Event::Start(t) if !matches!(t, Tag::CodeBlock(_)) => {
+                if deep == 0 && matches!(t, Tag::Paragraph | Tag::Heading { .. } | Tag::List(_) | Tag::BlockQuote(_) | Tag::Table(_) | Tag::FootnoteDefinition(_)) {
+                    // The first line of a callout only says its kind.
+                    let first = line(at.start) + usize::from(matches!(t, Tag::BlockQuote(Some(_))));
+                    rtl = p.lines.get(first).is_some_and(|l| l.rtl);
+                    if rtl {
+                        out.push(raw("<div dir=\"rtl\">\n".into()));
+                    }
+                }
+                deep += 1;
+            }
+            Event::End(t) if !matches!(t, TagEnd::CodeBlock) => {
+                deep = deep.saturating_sub(1);
+                closes = deep == 0 && std::mem::take(&mut rtl);
+            }
+            _ => {}
+        }
         if let Some((info, src)) = &mut code {
             match e {
                 Event::Text(t) => src.push_str(&t),
@@ -161,7 +185,8 @@ pub fn body(text: &str, extras: Extras, hooks: &Hooks) -> String {
                     let class = if name.is_empty() { String::new() } else { format!(" class=\"language-{}\"", escape(&name)) };
                     out.push(raw(match made {
                         Some(m) => format!("<figure>{m}</figure>\n"),
-                        None => format!("<pre><code{class}>{}</code></pre>\n", coloured(info, src)),
+                        // Code is read from the left wherever it stands.
+                        None => format!("<pre{}><code{class}>{}</code></pre>\n", if rtl { " dir=\"ltr\"" } else { "" }, coloured(info, src)),
                     }));
                     code = None;
                 }
@@ -229,6 +254,9 @@ pub fn body(text: &str, extras: Extras, hooks: &Hooks) -> String {
                 });
             }
             e => out.push(e),
+        }
+        if closes {
+            out.push(raw("</div>\n".into()));
         }
     }
     // A paragraph that is only `[toc]`.
@@ -323,7 +351,12 @@ mod tests {
         assert_eq!(h("```rust\nlet a = \"<\";\n```"), "<pre><code class=\"language-rust\"><span class=\"k\">let</span> a = <span class=\"s\">&quot;&lt;&quot;</span>;\n</code></pre>\n");
         assert_eq!(h("> [!TIP]\n> x"), "<blockquote class=\"alert tip\">\n<p class=\"alert-title\">Tip</p>\n<p>x</p>\n</blockquote>\n");
         assert_eq!(h("---\na: b\n---\n\nx"), "<p>x</p>\n");
-        assert_eq!(h("# T\n\n[toc]\n\n## U"), "<h1 id=\"t\">T</h1>\n<nav class=\"toc\">\n<a href=\"#u\" style=\"margin-left:0em\">U</a>\n</nav>\n<h2 id=\"u\">U</h2>\n");
+        assert_eq!(h("# T\n\n[toc]\n\n## U"), "<h1 id=\"t\">T</h1>\n<nav class=\"toc\">\n<a href=\"#u\" style=\"margin-inline-start:0em\">U</a>\n</nav>\n<h2 id=\"u\">U</h2>\n");
+        assert_eq!(
+            h("# שלום\n\n> [!TIP]\n> עולם\n\nx"),
+            "<div dir=\"rtl\">\n<h1 id=\"שלום\">שלום</h1>\n</div>\n<div dir=\"rtl\">\n<blockquote class=\"alert tip\">\n<p class=\"alert-title\">Tip</p>\n<p>עולם</p>\n</blockquote>\n</div>\n<p>x</p>\n"
+        );
+        assert_eq!(h("- א\n\n  ```\n  b\n  ```"), "<div dir=\"rtl\">\n<ul>\n<li>\n<p>א</p>\n<pre dir=\"ltr\"><code>b\n</code></pre>\n</li>\n</ul>\n</div>\n");
         let hooks = Hooks { picture: &|s| Some(format!("new/{s}")), ..PLAIN };
         assert_eq!(body("![a](b.png) <img src=\"c.png\">", Extras::default(), &hooks), "<p><img src=\"new/b.png\" alt=\"a\" /> <img src=\"new/c.png\"></p>\n");
     }
