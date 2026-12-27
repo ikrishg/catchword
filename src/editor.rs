@@ -2262,6 +2262,8 @@ define_class!(
                 }
             }
             let Some(s) = s.filter(|_| self.isEditable()) else { return };
+            // What it becomes depends on where it goes, which must be in the view.
+            self.gather(true);
             self.put_in(self.rich_paste().unwrap_or_else(|| plain(&s)));
         }
 
@@ -2447,6 +2449,8 @@ impl TextView {
 
     /// Puts pasted text in place of the selection.
     fn put_in(&self, s: String) {
+        // First, so that what is asked of the place is asked where it goes.
+        self.gather(true);
         let mut s = s;
         if s.contains(['\n', '\r']) {
             s = s.replace("\r\n", "\n").replace('\r', "\n");
@@ -2457,7 +2461,6 @@ impl TextView {
             // As when it is typed: a bare one would start a new cell.
             s = s.replace("\\|", "|").replace('|', "\\|");
         }
-        self.gather(true);
         self.edit(self.sel(), &s, None);
         self.scrollRangeToVisible(self.sel());
     }
