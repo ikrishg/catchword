@@ -57,12 +57,13 @@ The rest are in the menus.
 
 **Saving cannot lose the other side.** The new version is written beside the old one and the two are swapped in one step. What comes out is compared with what was expected, and if another program got in between, the swap is undone. A version that loses is kept in File > Kept Versions.
 
-**It is native.** Rust and AppKit, on the Mac's own text system, with no web view. That brings spelling, input methods and VoiceOver along. A 1 MB file opens in about 0.2 seconds, and a key takes about 25 ms in it. Files of 5 MB and more work, but typing in them lags.
+**It is native.** Rust and AppKit, on the Mac's own text system, with no web view. That brings spelling, input methods and VoiceOver along. Only the part of a long file near the screen is laid out, so a 10 MB file opens in about half a second and a key takes about 20 ms, wherever you are in it.
 
 | Part | What is in it |
 | --- | --- |
 | `src/doc.rs`, `merge.rs`, `watch.rs` | Saving, merging by line, noticing changes on disk |
 | `src/markdown.rs`, `edit.rs` | What each line looks like, and what commands do to it |
+| `src/book.rs`, `text.rs`, `long.rs` | Long files: the text in pieces, where it can be cut, and the part that is in the view |
 | `src/editor.rs`, `undo.rs` | The text view, and undo that survives changes from outside |
 | `src/draw.rs`, `diagram.rs` | Maths and diagrams |
 | `src/window.rs`, `side.rs`, `app.rs` | Windows, sidebar, menus |
