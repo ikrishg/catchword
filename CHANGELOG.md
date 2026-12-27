@@ -8,6 +8,7 @@
 - A picture exported in dark appearance draws its diagrams dark, as the window does
 - A long file name is cut off before the outline button
 - A message at the foot of a narrow window is read whole, on more than one line
+- The page starts below the Find and Replace bar, and no longer shows through it
 
 ## 1.0.0
 
