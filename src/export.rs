@@ -60,7 +60,7 @@ impl Page {
     pub fn pdf(&self, to: &Path) -> io::Result<()> {
         self.view.finish_composing();
         let info = Self::print_info();
-        let (v, _d) = self.paper(&info, 11.0);
+        let (v, _d) = self.paper(&info, 11.0, false);
         let raw = aside("pdf");
         let url = NSURL::fileURLWithPath(&NSString::from_str(&raw.to_string_lossy()));
         // SAFETY: the keys and values are what NSPrintInfo documents.
@@ -179,7 +179,10 @@ impl Page {
     pub fn picture(&self, to: &Path) -> io::Result<()> {
         self.view.finish_composing();
         let info = Self::print_info();
-        let (v, _d) = self.paper(&info, self.view.core().size.get());
+        // SAFETY: the two names are constants exported by AppKit.
+        let (aqua, dark) = unsafe { (NSAppearanceNameAqua, NSAppearanceNameDarkAqua) };
+        let night = self.window.effectiveAppearance().bestMatchFromAppearancesWithNames(&NSArray::from_slice(&[aqua, dark])).is_some_and(|n| *n == *dark);
+        let (v, _d) = self.paper(&info, self.view.core().size.get(), night);
         let pad = 48.0;
         let width = 680.0;
         v.setAppearance(Some(&self.window.effectiveAppearance()));
