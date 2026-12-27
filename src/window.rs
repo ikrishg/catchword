@@ -232,7 +232,7 @@ define_class!(
 );
 
 impl Scroll {
-    fn new(mtm: MainThreadMarker, frame: NSRect) -> Retained<NSScrollView> {
+    fn make(mtm: MainThreadMarker, frame: NSRect) -> Retained<NSScrollView> {
         let s = Scroll::alloc(mtm).set_ivars(());
         // SAFETY: the designated initialiser of the superclass.
         let s: Retained<Scroll> = unsafe { msg_send![super(s), initWithFrame: frame] };
@@ -714,7 +714,7 @@ impl Page {
         content.addSubview(&main);
         let content = main.clone();
 
-        let scroll = Scroll::new(mtm, NSRect::new(NSPoint::new(0.0, FOOT), NSSize::new(b.size.width, b.size.height - FOOT)));
+        let scroll = Scroll::make(mtm, NSRect::new(NSPoint::new(0.0, FOOT), NSSize::new(b.size.width, b.size.height - FOOT)));
         scroll.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
         scroll.setHasVerticalScroller(true);
         scroll.setAutohidesScrollers(true);
