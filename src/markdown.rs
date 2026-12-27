@@ -559,21 +559,43 @@ pub fn parse(text: &str) -> Parsed {
     parse_with(text, Extras::default())
 }
 
-pub fn parse_with(text: &str, extras: Extras) -> Parsed {
-    let mut raw = split(text);
-    let mut tables = Vec::new();
-    let mut headings: Vec<Heading> = Vec::new();
-    let b = text.as_bytes();
-
-    let options = Options::ENABLE_TABLES
+/// What the common reader is asked to know.
+pub fn options(extras: Extras) -> Options {
+    let o = Options::ENABLE_TABLES
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_GFM
         | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
         | Options::ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS;
+    if extras.math { o | Options::ENABLE_MATH } else { o }
+}
 
-    let options = if extras.math { options | Options::ENABLE_MATH } else { options };
+/// Reads a part of a text. `lead` stands in front of it and is left out.
+pub fn parse_part(text: &str, lead: &str, extras: Extras) -> Parsed {
+    if lead.is_empty() {
+        return parse_with(text, extras);
+    }
+    let mut p = parse_with(&format!("{lead}{text}"), extras);
+    let n = lead.matches('\n').count();
+    let before = p.starts.get(n).copied().unwrap_or(0);
+    p.lines.drain(..n);
+    p.starts.drain(..n);
+    p.starts.iter_mut().for_each(|s| *s -= before);
+    p.tables.retain(|t| t.lines.end > n);
+    p.tables.iter_mut().for_each(|t| t.lines = t.lines.start.saturating_sub(n)..t.lines.end - n);
+    p.headings.retain(|h| h.line >= n);
+    p.headings.iter_mut().for_each(|h| h.line -= n);
+    p
+}
+
+pub fn parse_with(text: &str, extras: Extras) -> Parsed {
+    let mut raw = split(text);
+    let mut tables = Vec::new();
+    let mut headings: Vec<Heading> = Vec::new();
+    let b = text.as_bytes();
+
+    let options = options(extras);
     let calm = if extras.math { masked(text) } else { Cow::Borrowed(text) };
 
     let line_of = |raw: &[Raw], at: usize| raw.partition_point(|l| l.start <= at).saturating_sub(1);

@@ -1,4 +1,5 @@
 //! Catchword's reading and saving, with no Mac window code in it.
+pub mod book;
 pub mod code;
 pub mod diagram;
 pub mod doc;
@@ -11,5 +12,6 @@ pub mod merge;
 pub mod pandoc;
 pub mod paste;
 pub mod pdf;
+pub mod text;
 pub mod undo;
 pub mod watch;

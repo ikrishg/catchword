@@ -49,6 +49,7 @@ dependencies = [
  "dispatch2",
  "emojis",
  "libc",
+ "memchr",
  "naiad",
  "objc2",
  "objc2-app-kit",
