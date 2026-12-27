@@ -205,6 +205,42 @@ define_class!(
 );
 
 define_class!(
+    // SAFETY: NSScrollView may be subclassed; no Drop is implemented.
+    #[unsafe(super(NSScrollView, NSView, NSResponder))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "CWScroll"]
+    /// The Mac lays the find bar over the page, where the text shows through it
+    /// and the first lines can't be reached. Here the page begins under it.
+    pub struct Scroll;
+
+    impl Scroll {
+        #[unsafe(method(tile))]
+        fn tile(&self) {
+            // SAFETY: the superclass's own method.
+            let _: () = unsafe { msg_send![super(self), tile] };
+            let Some(bar) = self.findBarView(self.mtm()).filter(|_| self.isFindBarVisible()) else { return };
+            let under = bar.frame().size.height;
+            let clip = self.contentView();
+            let mut f = clip.frame();
+            if f.origin.y < under {
+                f.size.height -= under - f.origin.y;
+                f.origin.y = under;
+                clip.setFrame(f);
+            }
+        }
+    }
+);
+
+impl Scroll {
+    fn new(mtm: MainThreadMarker, frame: NSRect) -> Retained<NSScrollView> {
+        let s = Scroll::alloc(mtm).set_ivars(());
+        // SAFETY: the designated initialiser of the superclass.
+        let s: Retained<Scroll> = unsafe { msg_send![super(s), initWithFrame: frame] };
+        s.into_super()
+    }
+}
+
+define_class!(
     // SAFETY: NSView may be subclassed; no Drop is implemented.
     #[unsafe(super(NSView))]
     #[thread_kind = MainThreadOnly]
@@ -678,7 +714,7 @@ impl Page {
         content.addSubview(&main);
         let content = main.clone();
 
-        let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), NSRect::new(NSPoint::new(0.0, FOOT), NSSize::new(b.size.width, b.size.height - FOOT)));
+        let scroll = Scroll::new(mtm, NSRect::new(NSPoint::new(0.0, FOOT), NSSize::new(b.size.width, b.size.height - FOOT)));
         scroll.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
         scroll.setHasVerticalScroller(true);
         scroll.setAutohidesScrollers(true);
