@@ -2049,8 +2049,13 @@ define_class!(
 
         #[unsafe(method(insertText:replacementRange:))]
         fn insert_text(&self, s: &AnyObject, r: NSRange) {
-            self.gather(true);
             let plain_text = s.downcast_ref::<NSString>().map(plain).or_else(|| s.downcast_ref::<NSAttributedString>().map(|a| plain(&a.string())));
+            // A bracket or a quote can go around the selection, which must
+            // then stay; anything else takes its place.
+            let mark = plain_text.as_deref().is_some_and(|t| t.len() == 1 && t.chars().all(|c| c.is_ascii_punctuation()));
+            if !(mark && r.location == NSNotFound as usize && !self.composing() && self.gather_whole()) {
+                self.gather(true);
+            }
             if let Some(t) = plain_text.filter(|t| !t.is_empty())
                 && r.location == NSNotFound as usize
                 && !self.composing()

@@ -798,6 +798,18 @@ impl TextView {
         self.change(r, "", None)
     }
 
+    /// Brings all of the selection into the view, the text unchanged. False if
+    /// it does not fit there, and then the selection is as it was.
+    pub fn gather_whole(&self) -> bool {
+        if !self.is_long() || self.core().wide.get().is_none() {
+            return true;
+        }
+        let (a, h) = self.ends();
+        self.reach(a.min(h)..a.max(h));
+        self.choose(a, h);
+        self.core().wide.get().is_none()
+    }
+
     /// Keys that move or work in the whole text. True when done.
     pub fn do_long(&self, s: Sel, pass: impl Fn(Sel)) -> bool {
         if !self.is_long() {
