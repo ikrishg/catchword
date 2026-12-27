@@ -3634,8 +3634,12 @@ impl TextView {
 
     /// Tab: the next cell, or one level deeper in a list.
     fn tab(&self, back: bool) -> bool {
+        if self.sel().length > 0 {
+            // Items are moved; anything else selected is replaced, as usual.
+            return !self.ivars().source.get() && !self.composing() && self.nest(back);
+        }
         let Some((p, i, rel)) = self.here() else { return false };
-        let (l, at) = (&p.lines[i], p.starts[i]);
+        let l = &p.lines[i];
         if !l.cells.is_empty() {
             let c = l.cells.partition_point(|c| c.outer.end < rel);
             let step = |i: usize, c: usize| Some(p.starts[i] + p.lines[i].cells.get(c)?.inner.start);
@@ -3658,18 +3662,18 @@ impl TextView {
             }
             return true;
         }
-        let Some(m) = &l.marker else { return false };
-        // Indent by the width of the marker, so the item lands under its parent.
-        let n = if let Marker::Number(n) = m { n.len() + 1 } else { 2 };
-        if back {
-            let have = self.text().encode_utf16().skip(at).take_while(|u| *u == 32).count().min(n);
-            if have > 0 {
-                self.edit(NSRange::new(at, have), "", None);
-            }
-        } else {
-            self.edit(NSRange::new(at, 0), &" ".repeat(n), None);
+        l.marker.is_some() && self.nest(back)
+    }
+
+    fn nest(&self, back: bool) -> bool {
+        let p = self.ivars().parsed();
+        let s = self.sel();
+        let (a, z) = (p.line_at(s.location), p.line_at(s.location + s.length));
+        // Nothing to move: the key keeps its usual work, without a beep.
+        p.lines[a..=z].iter().any(|l| matches!(l.marker, Some(Marker::Bullet | Marker::Number(_) | Marker::Task { .. }))) && {
+            self.command(catchword::edit::Cmd::Nest(back), if back { "Outdent" } else { "Indent" });
+            true
         }
-        true
     }
 
     /// Up and down inside a table keep to the column.

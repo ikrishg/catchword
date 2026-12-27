@@ -19,6 +19,7 @@
 - A picture shown more than once is carried once in an HTML export
 - Arrow keys step over hidden marks in one go again, as before the fix for underlines on wrapped lines
 - Command-Delete deletes back to the start of the line on screen and no further: at the start of a line, only the line break, and never a list mark or a table cell before
+- Tab with several list items selected indents them all, instead of replacing them with a tab; in a quote the indent goes after the `>`
 
 ## 1.0.0
 
