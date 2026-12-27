@@ -1155,33 +1155,91 @@ fn heading(t: &Text, sel: Range<usize>, cmd: Cmd) -> Option<Change> {
 }
 
 fn list(t: &Text, sel: Range<usize>, kind: List) -> Option<Change> {
-    let ls = t.lines(&sel);
+    let mut ls = t.lines(&sel);
+    let chosen = ls.clone();
+    let listed = |i: usize| matches!(t.p.lines[i].marker, Some(Marker::Bullet | Marker::Number(_) | Marker::Task { .. }));
+    // A line of an item that goes on under its words.
+    let under = |i: usize| t.p.lines[i].marker.is_none() && t.p.lines[i].depth > 0;
     let is = |i: usize| match (&t.p.lines[i].marker, kind) {
         (Some(Marker::Bullet), List::Bullet) | (Some(Marker::Number(_)), List::Number) | (Some(Marker::Task { .. }), List::Task) => true,
-        _ => t.p.lines[i].kind == Kind::Blank && ls.len() > 1,
+        _ => chosen.len() > 1 && (t.p.lines[i].kind == Kind::Blank || under(i) && chosen.clone().any(listed)),
     };
-    let off = ls.clone().all(is);
-    let mut n = 0;
-    Some(t.each(&sel, ls.clone(), |i, s| {
+    let off = chosen.clone().all(is);
+    // The `>`s, the indent, and where the words of an item would start.
+    let parts = |i: usize| {
+        let s = t.line(i);
+        let q = past_quote(&s, t.p.lines[i].quote);
+        let indent = s.len() - q - s[q..].trim_start_matches([' ', '\t']).len();
+        (q, indent)
+    };
+    let column = |i: usize| {
+        let (q, indent) = parts(i);
+        let s = t.line(i);
+        let m = mark(&s[q..]);
+        // A box is not part of the mark that items nest under.
+        indent + s[q + indent..q + m.max(indent)].find(' ').map_or(2, |k| k + 1)
+    };
+    // What belongs to a chosen item comes along, so that it stays under it.
+    if let Some(top) = chosen.clone().filter(|i| listed(*i)).map(column).min().filter(|_| !off) {
+        let quote = t.p.lines[ls.start].quote;
+        let mut i = ls.end;
+        while i < t.p.lines.len() && t.p.lines[i].quote == quote && (t.p.lines[i].kind == Kind::Blank || parts(i).1 >= top) {
+            if t.p.lines[i].kind != Kind::Blank {
+                ls.end = i + 1;
+            }
+            i += 1;
+        }
+    }
+    // The items the line at hand is inside: indent and words before and after,
+    // and the number.
+    let mut open: Vec<(usize, usize, usize, usize, usize)> = Vec::new();
+    let mut quote = 0;
+    Some(t.each(&sel, ls, |i, s| {
         let l = &t.p.lines[i];
-        if (s.trim().is_empty() && ls.len() > 1) || matches!(l.kind, Kind::Code { .. } | Kind::Fence { .. } | Kind::Row(_)) {
+        if s.trim().is_empty() && (chosen.len() > 1 || !chosen.contains(&i)) {
             return s;
         }
-        let quote = if l.quote > 0 { s.len() - s.trim_start_matches(['>', ' ']).len() } else { 0 };
-        let (q, rest) = s.split_at(quote);
-        let indent = rest.len() - rest.trim_start_matches([' ', '\t']).len();
+        if l.quote != quote {
+            open.clear();
+            quote = l.quote;
+        }
+        let (q, indent) = parts(i);
+        let (q, rest) = s.split_at(q);
+        let fixed = matches!(l.kind, Kind::Code { .. } | Kind::Fence { .. } | Kind::Row(_) | Kind::Blank) && l.marker.is_none() && s.trim() != "";
+        let item = listed(i);
+        // Lines that are not made into items move as far as the item they are in.
+        if !chosen.contains(&i) && !item || fixed || under(i) && !open.is_empty() || matches!(l.kind, Kind::Code { .. } | Kind::Fence { .. } | Kind::Row(_)) {
+            return match open.iter().rev().find(|o| indent >= o.1) {
+                Some(o) if !off => format!("{q}{}{}", " ".repeat((indent + o.3).saturating_sub(o.1)), &rest[indent..]),
+                _ => s,
+            };
+        }
         let m = mark(rest).max(indent);
         let body = bare_heading(&rest[m..]).1;
         if off {
             return format!("{q}{}{body}", &rest[..indent]);
         }
-        n += 1;
+        let mut before = None;
+        while open.last().is_some_and(|o| indent < o.1) {
+            before = open.pop();
+        }
+        let beside = before.filter(|b| indent >= b.0);
+        let new_indent = beside.map(|b| b.2).or_else(|| open.last().map(|o| o.3)).unwrap_or(indent);
+        let spaces = if new_indent == indent { rest[..indent].to_owned() } else { " ".repeat(new_indent) };
+        if !chosen.contains(&i) {
+            let width = column(i) - indent;
+            open.push((indent, column(i), new_indent, new_indent + width, beside.map_or(1, |b| b.4 + 1)));
+            return format!("{q}{spaces}{}", &rest[indent..]);
+        }
+        let n = beside.map_or(1, |b| b.4 + 1);
         let mark = match kind {
             List::Bullet => "- ".to_owned(),
             List::Number => format!("{n}. "),
             List::Task => "- [ ] ".to_owned(),
         };
-        format!("{q}{}{mark}{body}", &rest[..indent])
+        let width = if kind == List::Task { 2 } else { mark.len() };
+        open.push((indent, if item { column(i) } else { indent + width }, new_indent, new_indent + width, n));
+        format!("{q}{spaces}{mark}{body}")
     }))
 }
 
@@ -1812,6 +1870,23 @@ mod tests {
         assert_eq!(cut("a ^"), "none");
         assert_eq!(cut("^"), "none");
         assert_eq!(cut("end wo^rd"), "end ^");
+    }
+
+    #[test]
+    fn a_change_of_list_keeps_the_nesting() {
+        let number = |s: &str| go(s, Cmd::List(List::Number)).replace('^', "");
+        let bullet = |s: &str| go(s, Cmd::List(List::Bullet)).replace('^', "");
+        assert_eq!(number("^- a\n  - b\n- c^\n"), "1. a\n   1. b\n2. c\n");
+        assert_eq!(bullet("^1. a\n   1. b\n2. c^\n"), "- a\n  - b\n- c\n");
+        assert_eq!(number("^- a\r\n  - b\r\n    - 😀\r\n  - d\r\n\r\n- c^"), "1. a\r\n   1. b\r\n      1. 😀\r\n   2. d\r\n\r\n2. c");
+        assert_eq!(number("> ^- a\n>   - b\n> - c^\n"), "> 1. a\n>    1. b\n> 2. c\n");
+        // What is under a chosen item comes along, as it was.
+        assert_eq!(number("- ^a\n  more\n  - b\n\n  ```\n   x\n  ```\n- c\n"), "1. a\n   more\n   - b\n\n   ```\n    x\n   ```\n- c\n");
+        assert_eq!(number("^- [x] a\n  - [ ] b^"), "1. a\n   1. b");
+        assert_eq!(go("- a\n  - ^b", Cmd::List(List::Number)), "- a\n  1. ^b");
+        assert_eq!(number("^a\nb^\n"), "1. a\n2. b\n");
+        assert_eq!(number("^1. a\n   b\n2. c^"), "a\n   b\nc");
+        assert_eq!(number("^"), "1. ");
     }
 
     #[test]
