@@ -590,6 +590,11 @@ impl Core {
             for o in &l.objects {
                 hide(o.range.start..o.range.start + 1, if o.what == What::Break { BREAK } else { OBJECT });
                 hide(o.range.start + 1..o.range.end, NOTHING);
+                // Spaces after `<br>` do not indent the new line, as in a browser.
+                if o.what == What::Break {
+                    let spaces = st.string().substringWithRange(NSRange::new(at + o.range.end, l.len - o.range.end)).to_string();
+                    hide(o.range.end..o.range.end + spaces.len() - spaces.trim_start_matches([' ', '\t']).len(), NOTHING);
+                }
             }
             if l.part == Part::First {
                 return;
