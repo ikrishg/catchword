@@ -162,17 +162,31 @@ fn rebase(steps: &mut Vec<Step>, changes: &[(Range<usize>, usize)], forward: boo
             }
         }
         for (r, len) in &theirs {
-            let shift = |at: usize| if at >= r.end { at - r.len() + len } else { at.min(r.start + len) };
-            s.sel = shift(s.sel.start)..shift(s.sel.end);
+            s.sel = moved(s.sel.start, r, *len)..moved(s.sel.end, r, *len);
         }
         keep += 1;
     }
     steps.drain(..steps.len() - keep);
 }
 
+/// Where a place in the text is once `r` is replaced by `len` units. One in
+/// what was replaced goes no further than what took its place.
+pub fn moved(at: usize, r: &Range<usize>, len: usize) -> usize {
+    if at >= r.end { at - r.len() + len } else { at.min(r.start + len) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_place_in_a_change_stays_in_it() {
+        // "abcdefg", with "bcde" replaced by "X".
+        let r = 1..5;
+        assert_eq!([0, 1, 2, 4, 5, 7].map(|at| moved(at, &r, 1)), [0, 1, 2, 2, 2, 4]);
+        // Something put in moves what is at its place.
+        assert_eq!([2, 3, 4].map(|at| moved(at, &(3..3), 2)), [2, 5, 6]);
+    }
 
     fn rng(mut s: u64) -> impl FnMut(usize) -> usize {
         move |n| {
