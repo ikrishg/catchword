@@ -532,6 +532,36 @@ fn delete_word(t: &Text, at: usize) -> Option<Change> {
     Some(Change { select: cursor..cursor, range, new })
 }
 
+/// The words of a selection as a spreadsheet takes a table: a line to a row
+/// and a tab between cells. `shown` gives the characters of a stretch that can
+/// be seen.
+pub fn plain_words(p: &Parsed, sel: Range<usize>, shown: impl Fn(Range<usize>) -> String) -> String {
+    let ls = touched(p, &sel);
+    if !ls.clone().any(|i| matches!(p.lines[i].kind, Kind::Row(_))) {
+        return shown(sel);
+    }
+    let cut = |a: usize, z: usize| {
+        let (a, z) = (a.max(sel.start), z.min(sel.end));
+        if a < z { shown(a..z) } else { String::new() }
+    };
+    let mut out = String::new();
+    for i in ls {
+        let (l, s) = (&p.lines[i], p.starts[i]);
+        match l.kind {
+            // The line under the headings is not a row.
+            Kind::Row(RowKind::Delimiter) => {}
+            Kind::Row(_) => {
+                // Up to the pipe that closes the row, which would be a tab.
+                let last = l.cells.last().map_or(l.len, |c| c.outer.end);
+                out.push_str(&cut(s, s + last).replace('\n', " "));
+                out.push_str(&cut(s + l.len, s + l.full));
+            }
+            _ => out.push_str(&cut(s, s + l.full)),
+        }
+    }
+    out
+}
+
 pub fn run(text: &str, p: &Parsed, sel: Range<usize>, cmd: Cmd) -> Option<Change> {
     let t = Text { u: text.encode_utf16().collect(), p, nl: if text.contains("\r\n") { "\r\n" } else { "\n" } };
     if p.lines.is_empty() {
@@ -1887,6 +1917,27 @@ mod tests {
         assert_eq!(number("^a\nb^\n"), "1. a\n2. b\n");
         assert_eq!(number("^1. a\n   b\n2. c^"), "a\n   b\nc");
         assert_eq!(number("^"), "1. ");
+    }
+
+    #[test]
+    fn a_table_copies_as_rows_and_tabs() {
+        // As the view shows it: the first pipe hidden, the others tabs.
+        let copy = |text: &str, sel: Range<usize>| {
+            let u: Vec<u16> = text.encode_utf16().collect();
+            plain_words(&parse(text), sel, |r| {
+                let at = r.start;
+                let s = String::from_utf16(&u[r]).unwrap();
+                let first = at == 0 || u[at - 1] == 10;
+                s.strip_prefix('|').filter(|_| first).unwrap_or(&s).replace('|', "\t").replace(' ', "")
+            })
+        };
+        let t = "| a | b |\n| - | - |\n| 1 | 2 |\n";
+        assert_eq!(copy(t, 0..len(t)), "a\tb\n1\t2\n");
+        let t = "| 😀 | |\r\n|---|---|\r\n| | |\r\n\r\nx\r\n";
+        assert_eq!(copy(t, 0..len(t)), "😀\t\r\n\t\r\n\r\nx\r\n");
+        assert_eq!(copy("a | b\n--|--\n1 | 2", 0..17), "a\tb\n1\t2");
+        assert_eq!(copy("| a | b |\n|---|---|", 2..3), "a");
+        assert_eq!(copy("| a |\n|---|", 6..11), "");
     }
 
     #[test]
