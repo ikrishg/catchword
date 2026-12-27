@@ -994,7 +994,7 @@ mod tests {
             8 => format!("<!-- {a}\n\n# no\n\n-->\n{b}\n\n"),
             // No fence in here: `masked` takes that for a real one, in parts and in the whole.
             9 => format!("<div>\n- no\n</div>\n\n{c}\n\n"),
-            10 => format!("<pre>\n\n- no\n\n</pre>\n\n"),
+            10 => "<pre>\n\n- no\n\n</pre>\n\n".into(),
             11 => format!("$$\n- {c}\n$$\n\n"),
             12 => format!("1. {a}\n2. {b}\n\n\n3. {c}\n"),
             13 => "[c]: https://example.com/c\n\n".into(),
@@ -1148,7 +1148,8 @@ mod tests {
     fn a_block_larger_than_a_part_is_cut_inside() {
         let extras = Extras::default();
         let row = |i: usize| format!("| {i} | words |\n");
-        let cases: [(String, fn(&Line) -> bool); 5] = [
+        type Good = fn(&Line) -> bool;
+        let cases: [(String, Good); 5] = [
             ("```rust\n".to_owned() + &"let a = 1;\n\n".repeat(30_000) + "```\n\nend\n", |l| matches!(l.kind, Kind::Code { .. } | Kind::Fence { .. })),
             ("| a | b |\n| - | - |\n".to_owned() + &(0..20_000).map(row).collect::<String>() + "\nend\n", |l| !l.cells.is_empty()),
             ("<!--\n".to_owned() + &"- no\n\n".repeat(40_000) + "-->\n\nend\n", |l| l.kind == Kind::Html || l.kind == Kind::Blank),

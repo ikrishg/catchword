@@ -2410,7 +2410,9 @@ impl TextView {
     /// Marks the page to be drawn again. The Mac lays out all that is marked, so
     /// in a long file that is no more than what is on screen or close to it.
     pub fn redraw(&self) {
-        if !self.is_long() {
+        if self.ivars().paper.get() {
+            // Not on screen. It would be laid out over and over for nothing.
+        } else if !self.is_long() {
             self.setNeedsDisplay(true);
         } else if !self.ivars().shifting.get() {
             let (see, ready) = (self.visibleRect(), NSIntersectionRect(self.preparedContentRect(), self.bounds()));
@@ -2886,8 +2888,9 @@ impl TextView {
             }
         }
         st.endEditing();
-        for r in moved {
-            self.relayout(&p, r);
+        if !moved.is_empty() {
+            moved.into_iter().for_each(|r| self.invalidate(&p, r));
+            self.redraw();
         }
     }
 
