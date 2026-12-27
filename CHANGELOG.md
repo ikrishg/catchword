@@ -4,6 +4,7 @@
 
 - The word count and the next heading no longer overlap at the foot; the heading is cut short with an ellipsis, or left out when the message needs the room
 - The cursor is the normal size on a blank line after a heading
+- Replace All in a long file takes a fraction of a second with thousands of matches, instead of freezing the window, and so do its undo and redo (#45)
 - Long files open at once and typing in them does not lag: only the part near the screen is laid out. Find, the outline, footnotes and links still cover the whole file
 - Printing and PDF export of a file with many tables no longer take minutes
 - Word count of a long file is worked out in the background, and leaves out the number of characters
