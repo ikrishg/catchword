@@ -3,7 +3,7 @@
 use crate::code;
 use crate::look::Look;
 use crate::markdown::*;
-use pulldown_cmark::{BlockQuoteKind, CodeBlockKind, CowStr, Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{BlockQuoteKind, CodeBlockKind, CowStr, Event, Parser, Tag, TagEnd};
 use std::collections::HashMap;
 use std::fmt::Write;
 
@@ -142,16 +142,7 @@ pub fn body(text: &str, extras: Extras, hooks: &Hooks) -> String {
     let p = parse_with(text, extras);
     let names = slugs(&p.headings);
     let text = prepared(text, &p);
-    let mut o = Options::ENABLE_TABLES
-        | Options::ENABLE_TASKLISTS
-        | Options::ENABLE_STRIKETHROUGH
-        | Options::ENABLE_FOOTNOTES
-        | Options::ENABLE_GFM
-        | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
-        | Options::ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS;
-    if extras.math {
-        o |= Options::ENABLE_MATH;
-    }
+    let o = options(extras);
     let raw = |s: String| Event::Html(CowStr::from(s));
     let mut out: Vec<Event> = Vec::new();
     let mut heading = 0;
