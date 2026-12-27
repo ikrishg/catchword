@@ -13,4 +13,4 @@ The first release.
 - Export to PDF, HTML and PNG, and to Word, EPUB and others through Pandoc
 - VoiceOver, input methods, right-to-left text
 
-[What differs from Typora](docs/typora.md)
+[Everything it does](docs/features.md)
