@@ -357,15 +357,22 @@ fn fence(t: &Text, sel: Range<usize>, f: &str) -> Option<Change> {
     if math {
         let one = said(ls.start);
         if ls.len() == 1 && one.len() >= 4 && one.starts_with("$$") && one.ends_with("$$") {
+            // With more marks than two it is not one formula, and no mark could go.
+            if one.matches("$$").count() != 2 {
+                return None;
+            }
             return Some(t.each(&sel, ls, |_, s| s.replacen("$$", "", 2)));
         }
         // Maths with a blank line in it, or none yet, is not read as a block,
         // but its two marks are still there to take away.
-        let mark = |i: usize| t.p.lines.get(i).is_some_and(|_| said(i) == "$$");
-        if ls.len() > 1 && mark(ls.start) && mark(ls.end - 1) {
+        // The marks of a block that is read as one are never half of such a pair,
+        // and neither is a mark that closes one opened higher up.
+        let mark = |i: usize| i < t.p.lines.len() && block(t.p, i).is_none() && said(i) == "$$";
+        let pair = |a: usize, z: usize| mark(a) && mark(z) && (0..a).filter(|i| mark(*i)).count() % 2 == 0;
+        if ls.len() > 1 && pair(ls.start, ls.end - 1) {
             return unfence(t, sel, ls);
         }
-        if ls.start > 0 && mark(ls.start - 1) && mark(ls.end) {
+        if ls.start > 0 && pair(ls.start - 1, ls.end) {
             return unfence(t, sel, ls.start - 1..ls.end + 1);
         }
         if ls.clone().any(|i| matches!(t.p.lines[i].kind, Kind::Code { .. } | Kind::Fence { .. })) {
@@ -1195,30 +1202,35 @@ fn list(t: &Text, sel: Range<usize>, kind: List) -> Option<Change> {
         _ => chosen.len() > 1 && (t.p.lines[i].kind == Kind::Blank || under(i) && chosen.clone().any(listed)),
     };
     let off = chosen.clone().all(is);
-    // The `>`s, the indent, and where the words of an item would start.
+    // Where the `>`s end, how long the indent is, and how far it reaches.
     let parts = |i: usize| {
         let s = t.line(i);
         let q = past_quote(&s, t.p.lines[i].quote);
-        let indent = s.len() - q - s[q..].trim_start_matches([' ', '\t']).len();
-        (q, indent)
+        let bytes = s.len() - q - s[q..].trim_start_matches([' ', '\t']).len();
+        (q, bytes, width(&s[q..q + bytes]))
     };
+    // Where the words of an item would start.
     let column = |i: usize| {
-        let (q, indent) = parts(i);
+        let (q, bytes, indent) = parts(i);
         let s = t.line(i);
         let m = mark(&s[q..]);
         // A box is not part of the mark that items nest under.
-        indent + s[q + indent..q + m.max(indent)].find(' ').map_or(2, |k| k + 1)
+        indent + s[q + bytes..q + m.max(bytes)].find(' ').map_or(2, |k| k + 1)
     };
     // What belongs to a chosen item comes along, so that it stays under it.
     if let Some(top) = chosen.clone().filter(|i| listed(*i)).map(column).min().filter(|_| !off) {
         let quote = t.p.lines[ls.start].quote;
         let mut i = ls.end;
-        while i < t.p.lines.len() && t.p.lines[i].quote == quote && (t.p.lines[i].kind == Kind::Blank || parts(i).1 >= top) {
+        while i < t.p.lines.len() && t.p.lines[i].quote == quote && (t.p.lines[i].kind == Kind::Blank || parts(i).2 >= top) {
             if t.p.lines[i].kind != Kind::Blank {
                 ls.end = i + 1;
             }
             i += 1;
         }
+    }
+    // A code block that moves goes whole.
+    if let Some(b) = block(t.p, ls.end - 1).filter(|b| b.start >= ls.start) {
+        ls.end = ls.end.max(b.end);
     }
     // The items the line at hand is inside: indent and words before and after,
     // and the number.
@@ -1233,21 +1245,28 @@ fn list(t: &Text, sel: Range<usize>, kind: List) -> Option<Change> {
             open.clear();
             quote = l.quote;
         }
-        let (q, indent) = parts(i);
+        let (q, bytes, indent) = parts(i);
         let (q, rest) = s.split_at(q);
         let fixed = matches!(l.kind, Kind::Code { .. } | Kind::Fence { .. } | Kind::Row(_) | Kind::Blank) && l.marker.is_none() && s.trim() != "";
         let item = listed(i);
         // Lines that are not made into items move as far as the item they are in.
         if !chosen.contains(&i) && !item || fixed || under(i) && !open.is_empty() || matches!(l.kind, Kind::Code { .. } | Kind::Fence { .. } | Kind::Row(_)) {
-            return match open.iter().rev().find(|o| indent >= o.1) {
-                Some(o) if !off => format!("{q}{}{}", " ".repeat((indent + o.3).saturating_sub(o.1)), &rest[indent..]),
+            // A code block goes where its opening fence goes, and stays where it
+            // is if that fence is not in an item.
+            let anchor = match block(t.p, i) {
+                Some(b) if b.start < i && (b.start < chosen.start || t.p.lines[b.start].depth == 0) => return s,
+                Some(b) => parts(b.start).2,
+                None => indent,
+            };
+            return match open.iter().rev().find(|o| anchor >= o.1) {
+                Some(o) if !off && o.1 != o.3 => format!("{q}{}", reindent(rest, o.1, o.3)),
                 _ => s,
             };
         }
-        let m = mark(rest).max(indent);
+        let m = mark(rest).max(bytes);
         let body = bare_heading(&rest[m..]).1;
         if off {
-            return format!("{q}{}{body}", &rest[..indent]);
+            return format!("{q}{}{body}", &rest[..bytes]);
         }
         let mut before = None;
         while open.last().is_some_and(|o| indent < o.1) {
@@ -1255,11 +1274,11 @@ fn list(t: &Text, sel: Range<usize>, kind: List) -> Option<Change> {
         }
         let beside = before.filter(|b| indent >= b.0);
         let new_indent = beside.map(|b| b.2).or_else(|| open.last().map(|o| o.3)).unwrap_or(indent);
-        let spaces = if new_indent == indent { rest[..indent].to_owned() } else { " ".repeat(new_indent) };
+        let spaces = if new_indent == indent { rest[..bytes].to_owned() } else { " ".repeat(new_indent) };
         if !chosen.contains(&i) {
             let width = column(i) - indent;
             open.push((indent, column(i), new_indent, new_indent + width, beside.map_or(1, |b| b.4 + 1)));
-            return format!("{q}{spaces}{}", &rest[indent..]);
+            return format!("{q}{spaces}{}", &rest[bytes..]);
         }
         let n = beside.map_or(1, |b| b.4 + 1);
         let mark = match kind {
@@ -1271,6 +1290,22 @@ fn list(t: &Text, sel: Range<usize>, kind: List) -> Option<Change> {
         open.push((indent, if item { column(i) } else { indent + width }, new_indent, new_indent + width, n));
         format!("{q}{spaces}{mark}{body}")
     }))
+}
+
+/// How far an indent reaches, with a tab stop every four columns.
+fn width(indent: &str) -> usize {
+    indent.bytes().fold(0, |w, b| w + if b == b'\t' { 4 - w % 4 } else { 1 })
+}
+
+/// The line with the first `from` columns of its indent made into `to` spaces.
+/// What is indented further than that stays as it was written.
+fn reindent(s: &str, from: usize, to: usize) -> String {
+    let (mut n, mut w) = (0, 0);
+    while w < from && s[n..].starts_with([' ', '\t']) {
+        w = width(&s[..n + 1]);
+        n += 1;
+    }
+    format!("{}{}", " ".repeat((w + to).saturating_sub(from)), &s[n..])
 }
 
 struct Row {
@@ -1813,6 +1848,45 @@ mod tests {
         assert_eq!(go("$$\na^\n$$\n", code), "none");
         // A block that is partly chosen is taken whole, inside a longer fence.
         assert_eq!(go("^x\n```\na^\n```\n", code), "````\n^x\n```\na\n```^\n````\n");
+    }
+
+    #[test]
+    fn a_maths_block_never_merges_its_neighbours() {
+        let math = Cmd::Fence("$$");
+        let joined = |s: &str| go(s, math).replace('^', "");
+        // Between two blocks a new one is made, and theirs keep their marks.
+        assert_eq!(joined("$$\nx\n$$\n^\n$$\ny\n$$\n"), "$$\nx\n$$\n$$\n\n$$\n$$\ny\n$$\n");
+        assert_eq!(joined("$$\nx\n$$\n\nte^xt\n\n$$\ny\n$$\n"), "$$\nx\n$$\n\n$$\ntext\n$$\n\n$$\ny\n$$\n");
+        assert_eq!(go("$$\nx\n^$$\n\n$$^\ny\n$$\n", math), "none");
+        // The same between blocks that have blank lines in them.
+        let two = "$$\na\n\nb\n$$\n\nte^xt\n\n$$\nc\n\nd\n$$\n";
+        assert_eq!(joined(two), "$$\na\n\nb\n$$\n\n$$\ntext\n$$\n\n$$\nc\n\nd\n$$\n");
+    }
+
+    #[test]
+    fn a_line_of_two_formulas_keeps_its_marks() {
+        assert_eq!(go("$$a$$ and $$b^$$\n", Cmd::Fence("$$")), "none");
+    }
+
+    #[test]
+    fn a_change_of_list_keeps_tab_nesting() {
+        let bullet = |s: &str| go(s, Cmd::List(List::Bullet)).replace('^', "");
+        assert_eq!(bullet("^1. a\n\t1. b\n2. c^\n"), "- a\n  - b\n- c\n");
+        assert_eq!(bullet("^1. a\n\t1. b\n\t\t1. 😀\n\tmore\n2. c^"), "- a\n  - b\n    - 😀\n   more\n- c");
+        assert_eq!(bullet("> ^1. a\n> \t1. b^"), "> - a\n>   - b");
+        // Tabs in code, past what the item takes, are part of the code.
+        assert_eq!(bullet("^1. a\n\n   ```\n   \tx\n   ```^\n"), "- a\n\n  ```\n  \tx\n  ```\n");
+    }
+
+    #[test]
+    fn a_change_of_list_moves_code_only_with_its_fences() {
+        let number = |s: &str| go(s, Cmd::List(List::Number)).replace('^', "");
+        // Not in the list, so none of it moves.
+        assert_eq!(number("^- a\n\n```\n  x\n```\n- b^\n"), "1. a\n\n```\n  x\n```\n2. b\n");
+        assert_eq!(number("^- a\n\n ```\n   x\n ```\n- b^\n"), "1. a\n\n ```\n   x\n ```\n2. b\n");
+        // In the item, so all of it does, however the selection ends.
+        assert_eq!(number("^- a\n\n  ```\n    x\n^  ```\n"), "1. a\n\n   ```\n     x\n   ```\n");
+        assert_eq!(number("- a\n\n  ```\n  ^x\n  ```\n- b^\n"), "- a\n\n  ```\n  x\n  ```\n1. b\n");
     }
 
     #[test]
