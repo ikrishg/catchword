@@ -354,6 +354,29 @@ fn step(cmd: &str, rest: &str) -> f64 {
             // SAFETY: the sender has a tag, which is all that is read from it.
             unsafe { v.performTextFinderAction(Some(&i)) };
         }
+        "findfor" => {
+            // The words to find are shared by all apps, so they are put back.
+            // SAFETY: the names are constants exported by AppKit.
+            let (b, kind) = unsafe { (NSPasteboard::pasteboardWithName(NSPasteboardNameFind), NSPasteboardTypeString) };
+            let old = b.stringForType(kind);
+            b.clearContents();
+            b.setString_forType(&NSString::from_str(rest), kind);
+            let act = |tag: isize| {
+                let i = NSMenuItem::new(mtm);
+                i.setTag(tag);
+                let t = Instant::now();
+                // SAFETY: the sender has a tag, which is all that is read from it.
+                unsafe { v.performTextFinderAction(Some(&i)) };
+                println!("find action {tag} in {:.1?}: {:?}", t.elapsed(), v.chosen());
+            };
+            act(1);
+            act(2);
+            act(2);
+            b.clearContents();
+            if let Some(o) = old {
+                b.setString_forType(&o, kind);
+            }
+        }
         "menu" => {
             // Any menu command, by its action.
             let a = objc2::runtime::Sel::register(&std::ffi::CString::new(rest).unwrap());

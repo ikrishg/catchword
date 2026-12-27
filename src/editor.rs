@@ -1673,6 +1673,12 @@ define_class!(
             st.removeAttribute_range(hide_key(), r);
             let text = plain(&st.string());
             let new = Rc::new(core.read(&text, r, delta));
+            if let Some(m) = MainThreadMarker::new()
+                // SAFETY: the layout managers of a storage are what AppKit says they are.
+                && let Some(v) = st.layoutManagers().iter().find_map(|l| unsafe { l.firstTextView(m) }).and_then(|v| v.downcast::<TextView>().ok())
+            {
+                v.noted();
+            }
             if !core.quiet.get() {
                 core.record(st, &text, r, delta);
             }
@@ -1768,9 +1774,12 @@ impl Core {
         b.change(here.byte.start + a..here.byte.start + was.len() - back, &text.as_bytes()[a..text.len() - back]);
         here.byte.end = here.byte.end - was.len() + text.len();
         drop(was);
+        drop(here);
+        drop(book);
+        let here = self.here.borrow();
         let mut p = parse_part(text, &here.lead, crate::settings::extras());
         if p.lines.iter().any(|l| l.kind == Kind::Toc) {
-            p.toc = Some(b.heads().into_iter().map(|h| catchword::markdown::Heading { level: h.level, line: 0, text: h.text }).collect());
+            p.toc = self.book.borrow().as_ref().map(|b| b.heads().into_iter().map(|h| catchword::markdown::Heading { level: h.level, line: 0, text: h.text }).collect());
         }
         p
     }

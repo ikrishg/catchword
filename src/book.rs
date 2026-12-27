@@ -47,6 +47,8 @@ struct State {
     /// In a quote, with the line that says which callout it is.
     quote: Option<String>,
     table: Option<String>,
+    /// In maths inside an item, where a dash is a minus.
+    minus: bool,
     /// Half way through a line.
     middle: bool,
 }
@@ -192,7 +194,7 @@ impl State {
 
     /// Whether the text can be cut before a line.
     fn clean(&self, s: &[u8]) -> bool {
-        if self.hold.is_some() || self.middle || s.first().is_none_or(u8::is_ascii_whitespace) {
+        if self.hold.is_some() || self.middle || self.minus || s.first().is_none_or(u8::is_ascii_whitespace) {
             return false;
         }
         self.blank || heading(s) || fence(s).is_some() || !self.items.is_empty() && item(s).is_some()
@@ -237,6 +239,12 @@ impl State {
             }
             return;
         }
+        if self.minus {
+            self.minus = !self.blank && !s.trim_ascii().ends_with(b"$$");
+            if !self.blank {
+                return;
+            }
+        }
         if self.blank {
             self.para = false;
             self.table = None;
@@ -258,6 +266,7 @@ impl State {
             // Words right after an item's words belong to it, wherever they start.
             let opens = heading(t) || fence(t).is_some() || rule(t) || t[0] == b'>' || item(t).is_some() || note(t) || html(t).is_some_and(|h| h.1);
             if self.para && !was_blank && !opens {
+                self.minus = math && t.starts_with(b"$$") && memmem::find(&t[2..], b"$$").is_none();
                 return;
             }
             self.items.pop();
@@ -323,7 +332,11 @@ impl State {
             }
             return;
         }
-        if math && outer && t.starts_with(b"$$") && memmem::find(&t[2..], b"$$").is_none() {
+        if math && t.starts_with(b"$$") && memmem::find(&t[2..], b"$$").is_none() {
+            if !outer {
+                (self.minus, self.para) = (true, true);
+                return;
+            }
             *self = State { hold: Some((Hold::Maths, words(t))), ..State::default() };
             return;
         }
@@ -1131,7 +1144,7 @@ mod tests {
         let extras = Extras::default();
         let row = |i: usize| format!("| {i} | words |\n");
         let cases: [(String, fn(&Line) -> bool); 5] = [
-            ("```rust\n".to_owned() + &"let a = 1;\n\n".repeat(30_000) + "```\n\nend\n", |l| matches!(l.kind, Kind::Code { .. })),
+            ("```rust\n".to_owned() + &"let a = 1;\n\n".repeat(30_000) + "```\n\nend\n", |l| matches!(l.kind, Kind::Code { .. } | Kind::Fence { .. })),
             ("| a | b |\n| - | - |\n".to_owned() + &(0..20_000).map(row).collect::<String>() + "\nend\n", |l| !l.cells.is_empty()),
             ("<!--\n".to_owned() + &"- no\n\n".repeat(40_000) + "-->\n\nend\n", |l| l.kind == Kind::Html || l.kind == Kind::Blank),
             ("- a\n".to_owned() + &"  - b\n\n    words\n".repeat(20_000) + "\nend\n", |l| l.depth > 0 || l.kind == Kind::Blank),
@@ -1148,7 +1161,7 @@ mod tests {
                 let own = parse_part(t, &b.lead(at..at + p.len, t), extras);
                 let n = own.lines.len();
                 assert_eq!(own.starts[0], 0);
-                assert!(own.lines[..n - 1].iter().skip(3).all(|l| good(l) || l.len == 0), "at {at} {:?}", own.lines.iter().skip(3).position(|l| !good(l)));
+                assert!(own.lines[..n - 1].iter().skip(3).all(|l| good(l) || l.len == 0), "at {at} {:?}", own.lines.iter().skip(3).find(|l| !good(l) && l.len > 0));
                 at += p.len;
             }
             assert_eq!(b.whole_blocks(s.len() / 2..s.len() / 2).start, 0);

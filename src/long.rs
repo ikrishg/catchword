@@ -14,11 +14,13 @@ use catchword::text::Text;
 use catchword::undo::Edit;
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
-use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send};
+use objc2::{AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::*;
 use objc2_foundation::*;
+use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::{Mutex, PoisonError};
 
 /// Files up to this many bytes are in the view as a whole.
 pub const WHOLE: usize = 512 << 10;
@@ -55,7 +57,7 @@ define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "CWFinder"]
-    #[ivars = Weak<TextView>]
+    #[ivars = Asked]
     pub struct Finder;
 
     unsafe impl NSObjectProtocol for Finder {}
@@ -64,7 +66,7 @@ define_class!(
     unsafe impl NSTextFinderClient for Finder {
         #[unsafe(method(isEditable))]
         fn editable(&self) -> bool {
-            self.ivars().load().is_some_and(|v| v.isEditable())
+            self.ivars().view.load().is_some_and(|v| v.isEditable())
         }
 
         #[unsafe(method(isSelectable))]
@@ -77,39 +79,24 @@ define_class!(
             false
         }
 
-        #[unsafe(method(stringLength))]
-        fn length(&self) -> usize {
-            self.ivars().load().map_or(0, |v| v.units())
-        }
-
-        #[unsafe(method_id(stringAtIndex:effectiveRange:endsWithSearchBoundary:))]
-        fn string(&self, at: usize, r: *mut NSRange, ends: *mut objc2::runtime::Bool) -> Retained<NSString> {
-            let (s, range) = self.ivars().load().map_or((String::new(), 0..0), |v| v.piece(at));
-            // SAFETY: AppKit passes places for both answers.
-            unsafe {
-                if !r.is_null() {
-                    *r = NSRange::new(range.start, range.len());
-                }
-                if !ends.is_null() {
-                    *ends = objc2::runtime::Bool::NO;
-                }
-            }
-            NSString::from_str(&s)
+        #[unsafe(method_id(string))]
+        fn string(&self) -> Retained<NSString> {
+            Retained::into_super(self.ivars().text.borrow().clone())
         }
 
         #[unsafe(method(firstSelectedRange))]
         fn first(&self) -> NSRange {
-            self.ivars().load().map_or(NSRange::new(0, 0), |v| to_ns(v.chosen()))
+            self.ivars().view.load().map_or(NSRange::new(0, 0), |v| to_ns(v.chosen()))
         }
 
         #[unsafe(method_id(selectedRanges))]
         fn selected(&self) -> Retained<NSArray<NSValue>> {
-            list(self.ivars().load().map_or(0..0, |v| v.chosen()))
+            list(self.ivars().view.load().map_or(0..0, |v| v.chosen()))
         }
 
         #[unsafe(method(setSelectedRanges:))]
         fn select(&self, r: &NSArray<NSValue>) {
-            if let (Some(v), Some(r)) = (self.ivars().load(), r.firstObject()) {
+            if let (Some(v), Some(r)) = (self.ivars().view.load(), r.firstObject()) {
                 // SAFETY: the values are ranges.
                 let r = unsafe { r.rangeValue() };
                 v.choose(r.location, r.location + r.length);
@@ -118,26 +105,26 @@ define_class!(
 
         #[unsafe(method(scrollRangeToVisible:))]
         fn scroll(&self, r: NSRange) {
-            if let Some(v) = self.ivars().load() {
+            if let Some(v) = self.ivars().view.load() {
                 v.reach(r.location..r.location + r.length);
             }
         }
 
         #[unsafe(method(shouldReplaceCharactersInRanges:withStrings:))]
         fn should_replace(&self, _r: &NSArray<NSValue>, _s: &NSArray<NSString>) -> bool {
-            self.ivars().load().is_some_and(|v| v.isEditable())
+            self.ivars().view.load().is_some_and(|v| v.isEditable())
         }
 
         #[unsafe(method(replaceCharactersInRange:withString:))]
         fn replace(&self, r: NSRange, s: &NSString) {
-            if let Some(v) = self.ivars().load() {
+            if let Some(v) = self.ivars().view.load() {
                 v.write(r.location..r.location + r.length, &plain(s));
             }
         }
 
         #[unsafe(method(didReplaceCharacters))]
         fn replaced(&self) {
-            if let Some(v) = self.ivars().load() {
+            if let Some(v) = self.ivars().view.load() {
                 let at = v.chosen();
                 v.renew(at.start);
                 v.told();
@@ -146,7 +133,7 @@ define_class!(
 
         #[unsafe(method_id(contentViewAtIndex:effectiveCharacterRange:))]
         fn content(&self, _i: usize, r: *mut NSRange) -> Option<Retained<NSView>> {
-            let v = self.ivars().load();
+            let v = self.ivars().view.load();
             if let Some(v) = v.as_ref().filter(|_| !r.is_null()) {
                 // SAFETY: AppKit passes a place for the answer.
                 unsafe { *r = to_ns(v.held()) };
@@ -156,8 +143,10 @@ define_class!(
 
         #[unsafe(method_id(rectsForCharacterRange:))]
         fn rects(&self, r: NSRange) -> Option<Retained<NSArray<NSValue>>> {
-            self.ivars().load().map(|v| {
-                let all: Vec<_> = v.rects(r.location..r.location + r.length).into_iter()
+            self.ivars().view.load().map(|v| {
+                let all: Vec<_> = v
+                    .rects(r.location..r.location + r.length)
+                    .into_iter()
                     // SAFETY: a rectangle is a plain value.
                     .map(|r| unsafe { NSValue::valueWithRect(r) })
                     .collect();
@@ -167,17 +156,99 @@ define_class!(
 
         #[unsafe(method_id(visibleCharacterRanges))]
         fn visible(&self) -> Retained<NSArray<NSValue>> {
-            list(self.ivars().load().map_or(0..0, |v| v.in_view()))
+            list(self.ivars().view.load().map_or(0..0, |v| v.in_view()))
         }
 
         #[unsafe(method(drawCharactersInRange:forContentView:))]
         fn draw(&self, r: NSRange, _v: &NSView) {
-            if let Some(v) = self.ivars().load() {
+            if let Some(v) = self.ivars().view.load() {
                 v.draw_range(r.location..r.location + r.length);
             }
         }
     }
 );
+
+/// What the find bar asks about.
+pub struct Asked {
+    view: Weak<TextView>,
+    text: RefCell<Retained<Words>>,
+}
+
+/// The text a search reads, and the piece it is at, as UTF-16.
+pub struct Read {
+    text: Text,
+    near: Mutex<(Range<usize>, Vec<u16>)>,
+}
+
+impl Read {
+    /// Gives `put` the units of a stretch, in one run or more.
+    fn units(&self, r: Range<usize>, mut put: impl FnMut(&[u16])) {
+        let mut near = self.near.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut at = r.start;
+        while at < r.end {
+            if !near.0.contains(&at) {
+                let (s, own) = self.text.piece_at(at);
+                *near = (own, s.encode_utf16().collect());
+                if !near.0.contains(&at) || near.1.len() != near.0.len() {
+                    // Past the end. AppKit does not ask for that.
+                    return;
+                }
+            }
+            let end = r.end.min(near.0.end);
+            put(&near.1[at - near.0.start..end - near.0.start]);
+            at = end;
+        }
+    }
+}
+
+define_class!(
+    // SAFETY: a subclass of NSString has to answer for its length and its
+    // characters, and does. It never changes, and any thread may ask.
+    #[unsafe(super(NSString))]
+    #[name = "CWWords"]
+    #[ivars = Read]
+    pub struct Words;
+
+    /// A long text as a string, without a copy.
+    impl Words {
+        #[unsafe(method(length))]
+        fn length_of(&self) -> usize {
+            self.ivars().text.units()
+        }
+
+        #[unsafe(method(characterAtIndex:))]
+        fn character(&self, at: usize) -> u16 {
+            let mut c = 0;
+            self.ivars().units(at..at + 1, |u| c = u[0]);
+            c
+        }
+
+        #[unsafe(method(getCharacters:range:))]
+        fn characters(&self, to: *mut u16, r: NSRange) {
+            let mut at = 0;
+            self.ivars().units(r.location..r.location + r.length, |u| {
+                // SAFETY: the buffer has room for all of the range.
+                unsafe { std::ptr::copy_nonoverlapping(u.as_ptr(), to.add(at), u.len()) };
+                at += u.len();
+            });
+        }
+
+        #[unsafe(method(copyWithZone:))]
+        fn copied(&self, _z: *mut NSZone) -> *mut NSString {
+            // It does not change, so it is its own copy.
+            // SAFETY: a copy belongs to the caller.
+            unsafe { msg_send![self, retain] }
+        }
+    }
+);
+
+impl Words {
+    fn new(text: Text) -> Retained<Words> {
+        let w = Words::alloc().set_ivars(Read { text, near: Mutex::default() });
+        // SAFETY: a plain initialiser of the superclass.
+        unsafe { msg_send![super(w), init] }
+    }
+}
 
 fn to_ns(r: Range<usize>) -> NSRange {
     NSRange::new(r.start, r.len())
@@ -195,7 +266,7 @@ fn units(s: &str) -> usize {
 /// The search for a long text, with what it asks.
 pub struct Search {
     pub finder: Retained<NSTextFinder>,
-    _client: Retained<Finder>,
+    client: Retained<Finder>,
 }
 
 impl TextView {
@@ -285,7 +356,7 @@ impl TextView {
             && let Some(scroll) = self.enclosingScrollView()
         {
             let client: Retained<Finder> = {
-                let c = Finder::alloc(mtm).set_ivars(Weak::from_retained(&self.retain_self()));
+                let c = Finder::alloc(mtm).set_ivars(Asked { view: Weak::from_retained(&self.retain_self()), text: RefCell::new(Words::new(Text::default())) });
                 // SAFETY: a plain initialiser of the superclass.
                 unsafe { msg_send![super(c), init] }
             };
@@ -296,8 +367,9 @@ impl TextView {
                 finder.setFindBarContainer(Some(ProtocolObject::from_ref(&*scroll)));
             }
             finder.setIncrementalSearchingEnabled(true);
-            *core.search.borrow_mut() = Some(Search { finder, _client: client });
+            *core.search.borrow_mut() = Some(Search { finder, client });
         }
+        self.noted();
     }
 
     /// How high a unit of the text is on the page, as far as it is known.
@@ -605,8 +677,11 @@ impl TextView {
 
     /// The find bar must ask for the text again.
     pub fn noted(&self) {
-        if let Some(s) = &*self.core().search.borrow() {
+        let core = self.core();
+        if let (Some(s), Some(b)) = (&*core.search.borrow(), &*core.book.borrow()) {
+            // It stops reading the old text before it is told of the new one.
             s.finder.noteClientStringWillChange();
+            *s.client.ivars().text.borrow_mut() = Words::new(b.text.clone());
         }
     }
 
@@ -864,15 +939,6 @@ impl TextView {
             b.setString_forType(&s, unsafe { NSPasteboardTypeString });
         }
         true
-    }
-
-    fn piece(&self, at: usize) -> (String, Range<usize>) {
-        let b = self.core().book.borrow();
-        let Some(b) = b.as_ref() else { return (String::new(), 0..0) };
-        let (i, from) = b.part_at(b.text.byte_of(at));
-        let Some(p) = b.parts().get(i) else { return (String::new(), 0..0) };
-        let u = b.text.unit_of(from);
-        (b.text.string(from..from + p.len), u..u + p.units)
     }
 
     // What the window and the sidebar ask about headings. In a file that is
