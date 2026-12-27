@@ -154,6 +154,46 @@ fn step(cmd: &str, rest: &str) -> f64 {
             // SAFETY: as an input method would.
             unsafe { v.setMarkedText_selectedRange_replacementRange(&NSString::from_str(rest), NSRange::new(rest.encode_utf16().count(), 0), NSRange::new(NSNotFound as usize, 0)) };
         }
+        "key" => {
+            // A real key press, with its modifiers: `key opt left`, `key cmd backspace`.
+            let mut flags = NSEventModifierFlags::empty();
+            let mut name = "";
+            for w in rest.split_whitespace() {
+                match w {
+                    "cmd" => flags |= NSEventModifierFlags::Command,
+                    "opt" => flags |= NSEventModifierFlags::Option,
+                    "shift" => flags |= NSEventModifierFlags::Shift,
+                    "ctrl" => flags |= NSEventModifierFlags::Control,
+                    k => name = k,
+                }
+            }
+            let (ch, code, fkey) = match name {
+                "left" => ('\u{F702}', 123, true),
+                "right" => ('\u{F703}', 124, true),
+                "up" => ('\u{F700}', 126, true),
+                "down" => ('\u{F701}', 125, true),
+                "backspace" => ('\u{7f}', 51, false),
+                "delete" => ('\u{F728}', 117, true),
+                _ => panic!("no key {name}"),
+            };
+            if fkey {
+                flags |= NSEventModifierFlags::Function | if code < 127 && code > 122 { NSEventModifierFlags::NumericPad } else { NSEventModifierFlags::empty() };
+            }
+            let c = NSString::from_str(&ch.to_string());
+            let e = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+                NSEventType::KeyDown,
+                NSPoint::ZERO,
+                flags,
+                NSProcessInfo::processInfo().systemUptime(),
+                w.windowNumber(),
+                None,
+                &c,
+                &c,
+                false,
+                code,
+            );
+            v.keyDown(&e.unwrap());
+        }
         "do" => send(objc2::runtime::Sel::register(&std::ffi::CString::new(rest).unwrap())),
         "undo" => {
             v.step(false);
@@ -260,6 +300,7 @@ fn step(cmd: &str, rest: &str) -> f64 {
                 c"moveRight:",
                 c"tickLine:",
                 c"deleteWordBackward:",
+                c"moveWordLeft:",
                 c"moveToEndOfDocument:",
             ];
             let rep = v.bitmapImageRepForCachingDisplayInRect(v.visibleRect()).unwrap();

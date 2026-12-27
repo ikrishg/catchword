@@ -118,6 +118,8 @@ pub struct Core {
     widths: RefCell<HashMap<(bool, bool, u16), f64>>,
     host: RefCell<Option<Weak<dyn Host>>>,
     direct: Cell<bool>,
+    /// The cursor is being moved by a key, one step at a time.
+    stepping: Cell<bool>,
     /// The whole of a long text, and what of it is in the view: see long.rs.
     pub book: RefCell<Option<Book>>,
     pub here: RefCell<Here>,
@@ -1743,7 +1745,14 @@ define_class!(
             }
             // A place chosen by a command is not a step from the last one.
             let old = if core.direct.get() { new.location } else { old.location };
-            NSRange::new(core.snap(old, new.location), 0)
+            let mut to = new.location;
+            // SAFETY: a text view's storage is what AppKit says it is.
+            if core.stepping.get()
+                && let Some(st) = (unsafe { v.textStorage() })
+            {
+                to = core.over_hidden(&st, old, to);
+            }
+            NSRange::new(core.snap(old, to), 0)
         }
 
         #[unsafe(method(textViewDidChangeSelection:))]
@@ -1825,6 +1834,40 @@ impl Core {
             p.toc = self.book.borrow().as_ref().map(|b| b.heads().into_iter().map(|h| catchword::markdown::Heading { level: h.level, line: 0, text: h.text }).collect());
         }
         p
+    }
+
+    /// The first character of a hidden stretch has a glyph of no width, so
+    /// that a wrapped line starting there has places (see `generate`). The
+    /// Mac would stop the cursor before it as well as after it, at the same
+    /// place on screen. A step goes over the stretch, as if it had no glyph.
+    fn over_hidden(&self, st: &NSTextStorage, old: usize, new: usize) -> usize {
+        let p = self.parsed();
+        let i = p.line_at(new);
+        let Some(l) = p.lines.get(i) else { return new };
+        let at = p.starts[i];
+        let (edge, end) = (at + l.prefix, at + l.len);
+        let mut run = NSRange::new(0, 0);
+        // Tables and the marks at the start of a line are `snap`'s.
+        if !l.cells.is_empty() || l.kind == Kind::Row(RowKind::Delimiter) || new < edge || new >= end || hidden(st, new, &mut run) != NOTHING {
+            return new;
+        }
+        let after = (run.location + run.length).min(end);
+        if new > old || after != old {
+            return after;
+        }
+        // A step back from just after the stretch: on to the character before it.
+        let text = st.string();
+        let mut q = run.location;
+        loop {
+            if q <= edge {
+                return if i > 0 { at - (p.lines[i - 1].full - p.lines[i - 1].len) } else { edge };
+            }
+            let c = text.rangeOfComposedCharacterSequenceAtIndex(q - 1).location.max(edge);
+            if hidden(st, c, &mut run) != NOTHING {
+                return c;
+            }
+            q = run.location.max(edge).min(c);
+        }
     }
 
     /// Keeps the cursor out of characters that cannot be seen.
@@ -2004,7 +2047,11 @@ define_class!(
             // SAFETY: the same call, passed on.
             let pass = |s: objc2::runtime::Sel| unsafe { msg_send![super(self), doCommandBySelector: s] };
             if !self.do_long(s, pass) {
+                let name = s.name().to_bytes();
+                let step = name.starts_with(b"move") || name.starts_with(b"page");
+                let was = self.ivars().stepping.replace(step);
                 pass(s);
+                self.ivars().stepping.set(was);
             }
         }
 

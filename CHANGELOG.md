@@ -17,6 +17,7 @@
 - A space after <br> no longer indents the next line
 - A short table cell no longer wraps in HTML export while the page has room for it
 - A picture shown more than once is carried once in an HTML export
+- Arrow keys step over hidden marks in one go again, as before the fix for underlines on wrapped lines
 
 ## 1.0.0
 
