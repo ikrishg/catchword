@@ -15,6 +15,7 @@
 - The label of a missing picture keeps "(not found)" when the file name is long
 - Search in Folder says when there are no results
 - A space after <br> no longer indents the next line
+- A short table cell no longer wraps in HTML export while the page has room for it
 
 ## 1.0.0
 
