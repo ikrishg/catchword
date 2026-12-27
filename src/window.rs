@@ -128,6 +128,13 @@ define_class!(
     }
 
     impl WindowDelegate {
+        #[unsafe(method(titlePlaced:))]
+        fn title_placed(&self, n: &NSNotification) {
+            if let (Some(p), Some(t)) = (self.page(), n.object().and_then(|o| o.downcast::<NSView>().ok())) {
+                p.clear_title(&t);
+            }
+        }
+
         #[unsafe(method(scrolled:))]
         fn scrolled(&self, _n: &NSNotification) {
             if let Some(p) = self.page() {
@@ -781,6 +788,17 @@ impl Page {
         page.window.addTitlebarAccessoryViewController(&side);
 
         page.name();
+        // The title itself, to be told when it is placed.
+        // SAFETY: the views are only read.
+        let bar = page.window.standardWindowButton(NSWindowButton::CloseButton).and_then(|b| unsafe { b.superview() });
+        if let Some(t) = bar.and_then(|b| b.subviews().iter().find_map(|v| v.downcast::<NSTextField>().ok()))
+            && let Some(d) = page.delegate.borrow().as_ref()
+        {
+            t.setPostsFrameChangedNotifications(true);
+            // SAFETY: the observer takes a notification and is removed in `stop`.
+            unsafe { NSNotificationCenter::defaultCenter().addObserver_selector_name_object(d, sel!(titlePlaced:), Some(NSViewFrameDidChangeNotification), Some(&t)) };
+            page.clear_title(&t);
+        }
         page.settle_folder();
         page.view.load(&text.into());
         page.outline.setHidden(page.view.head_count() == 0);
@@ -1517,6 +1535,20 @@ impl Page {
         place(&self.foot.note, left - 2.0, note.max(40.0), 16.0);
         place(&self.foot.word, left + measure * 0.4, (measure * 0.6).min(width), 20.0);
         self.catchword();
+    }
+
+    /// The Mac lets a long title run on under the button at the end of the title
+    /// bar. It places the title by hand, so the title is cut each time it is.
+    fn clear_title(&self, title: &NSView) {
+        // SAFETY: the views are only read.
+        let (bar, holder) = unsafe { (title.superview(), self.outline.superview()) };
+        let (Some(bar), Some(holder)) = (bar, holder) else { return };
+        let mut f = title.frame();
+        let most = bar.bounds().size.width - holder.frame().size.width - 4.0 - f.origin.x;
+        if f.size.width > most && most > 0.0 {
+            f.size.width = most;
+            title.setFrame(f);
+        }
     }
 
     pub fn side(&self) -> Option<Retained<Side>> {
