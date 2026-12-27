@@ -937,8 +937,8 @@ impl Page {
         }
     }
 
-    /// The text on paper: always light, without the window's margins.
-    pub fn paper(&self, info: &NSPrintInfo, text: f64) -> (Retained<TextView>, Retained<TextDelegate>) {
+    /// The text on paper, without the window's margins: light, unless `night`.
+    pub fn paper(&self, info: &NSPrintInfo, text: f64, night: bool) -> (Retained<TextView>, Retained<TextDelegate>) {
         let mtm = self.view.mtm();
         let none: Weak<Page> = Weak::new();
         let size = info.imageablePageBounds().size;
@@ -946,11 +946,12 @@ impl Page {
         let width = (p.width - info.leftMargin() - info.rightMargin()).min(size.width).max(100.0);
         let (v, d) = TextView::new(mtm, text, none);
         v.core().paper.set(true);
+        v.core().night.set(night);
         v.core().folder.replace(self.view.core().folder.borrow().clone());
         v.core().web.set(self.view.core().web.get());
         v.setDrawsBackground(false);
         // SAFETY: the name is a constant exported by AppKit.
-        v.setAppearance(NSAppearance::appearanceNamed(unsafe { NSAppearanceNameAqua }).as_deref());
+        v.setAppearance(NSAppearance::appearanceNamed(unsafe { if night { NSAppearanceNameDarkAqua } else { NSAppearanceNameAqua } }).as_deref());
         v.setTextContainerInset(NSSize::ZERO);
         v.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(width, 100.0)));
         v.load(&self.view.whole());
@@ -976,7 +977,7 @@ impl Page {
     pub fn print(&self) {
         self.view.finish_composing();
         let info = Self::print_info();
-        let (v, _d) = self.paper(&info, 11.0);
+        let (v, _d) = self.paper(&info, 11.0, false);
         let op = NSPrintOperation::printOperationWithView_printInfo(&v, &info);
         op.setJobTitle(Some(&self.window.title()));
         op.runOperation();

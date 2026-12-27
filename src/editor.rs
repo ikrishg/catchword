@@ -97,6 +97,8 @@ pub struct Core {
     pub source: Cell<bool>,
     /// Laid out for print, without the window's margins.
     pub paper: Cell<bool>,
+    /// The paper is dark: a picture of a dark window. Print is always light.
+    pub night: Cell<bool>,
     /// Each printed page: the part of the view on it, and where that goes.
     pub sheets: RefCell<Vec<(NSRect, NSPoint)>>,
     /// Width of the column when last asked.
@@ -348,7 +350,7 @@ impl Core {
                 };
             }
             What::Diagram(lang, t) => {
-                return match draw::diagram(lang, t, !self.paper.get() && theme::dark()) {
+                return match draw::diagram(lang, t, if self.paper.get() { self.night.get() } else { theme::dark() }) {
                     Ok(d) => {
                         let k = (s * 0.82 / 14.0).min(room / d.size.width);
                         Drawn { size: NSSize::new((d.size.width * k).max(1.0), (d.size.height * k).max(1.0)), drop: 0.0, what: Show::Diagram(d) }
