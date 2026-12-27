@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Long files open at once and typing in them does not lag: only the part near the screen is laid out. Find, the outline, footnotes and links still cover the whole file
+- Printing and PDF export of a file with many tables no longer take minutes
 - Word count of a long file is worked out in the background, and leaves out the number of characters
 
 ## 1.0.0
