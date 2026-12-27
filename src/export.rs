@@ -14,6 +14,7 @@ use objc2_app_kit::*;
 use objc2_core_foundation::{CFDictionary, CFMutableData, CFString, CFURL};
 use objc2_core_graphics::*;
 use objc2_foundation::*;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -38,6 +39,33 @@ fn kind_of(p: &Path) -> &'static str {
 fn data_address(kind: &str, bytes: &[u8]) -> String {
     let b = NSData::with_bytes(bytes).base64EncodedStringWithOptions(NSDataBase64EncodingOptions::empty());
     format!("data:{kind};base64,{b}")
+}
+
+/// Stands for a carried picture until the page is written.
+fn stand_in(i: usize) -> String {
+    format!("data:x-catchword-picture,{i}")
+}
+
+/// Puts the pictures into a page. One that is shown more than once is carried
+/// once: each of its places gets an empty picture of the same size, and the
+/// style sheet puts the real one behind it.
+fn carry(mut page: String, carried: &[(PathBuf, String, NSSize)]) -> String {
+    let mut rules = String::new();
+    for (i, (_, data, size)) in carried.iter().enumerate() {
+        let used = format!("src=\"{}\"", stand_in(i));
+        if size.width <= 0.0 || page.matches(&used).count() < 2 {
+            page = page.replace(&used, &format!("src=\"{data}\""));
+            continue;
+        }
+        let empty = format!("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='{}'%20height='{}'/%3E", size.width, size.height);
+        page = page.replace(&used, &format!("src=\"{empty}\" data-picture=\"{i}\""));
+        rules.push_str(&format!("img[data-picture=\"{i}\"] {{ background: url(\"{data}\") center / 100% 100% no-repeat; }}\n"));
+    }
+    if rules.is_empty() {
+        return page;
+    }
+    // A browser leaves backgrounds off paper unless it is told not to.
+    page.replacen("</style>", &format!("{rules}img[data-picture] {{ -webkit-print-color-adjust: exact; print-color-adjust: exact; }}\n</style>"), 1)
 }
 
 /// Somewhere for a file on its way to its real place.
@@ -149,10 +177,23 @@ impl Page {
         let dir = own.parent().unwrap_or(Path::new("/")).to_owned();
         let there = to.parent().unwrap_or(Path::new("/")).to_owned();
         let root = catchword::markdown::front_matter(&text, "typora-root-url");
+        let carried: RefCell<Vec<(PathBuf, String, NSSize)>> = RefCell::default();
         let picture = |s: &str| match pictures::place(s, &dir, root.as_deref()) {
             // A styled page carries its pictures; a plain one says where they are.
             // Only a picture: any other file named here must not travel with the page.
-            Some(Place::File(f)) if styled && pictures::is_picture(&f) => std::fs::read(&f).ok().filter(|b| b.len() < 60 << 20).map(|b| data_address(kind_of(&f), &b)),
+            Some(Place::File(f)) if styled && pictures::is_picture(&f) => {
+                let mut all = carried.borrow_mut();
+                let i = match all.iter().position(|c| c.0 == f) {
+                    Some(i) => i,
+                    None => {
+                        let bytes = std::fs::read(&f).ok().filter(|b| b.len() < 60 << 20)?;
+                        let size = pictures::size(&Place::File(f.clone())).1;
+                        all.push((f.clone(), data_address(kind_of(&f), &bytes), size));
+                        all.len() - 1
+                    }
+                };
+                Some(stand_in(i))
+            }
             Some(Place::File(f)) if there != dir || root.is_some() => Some(pictures::percent_encode(&pictures::relative(&there, &f))),
             _ => None,
         };
@@ -172,7 +213,7 @@ impl Page {
         let hooks = html::Hooks { picture: &picture, math: &math, diagram: &diagram };
         let body = html::body(&text, crate::settings::extras(), &hooks);
         let page = html::page(&self.heading_title(), &body, styled.then_some(&*look));
-        doc::write_new(to, page.as_bytes(), true)
+        doc::write_new(to, carry(page, &carried.borrow()).as_bytes(), true)
     }
 
     /// The whole text as one picture, as it looks in the window.
