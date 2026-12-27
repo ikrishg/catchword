@@ -38,6 +38,9 @@ pub trait Host {
     fn picture_menu(&self, file: Option<std::path::PathBuf>, line: usize, object: usize) -> Retained<NSMenu>;
 }
 
+/// Follows the name of a picture whose file is not there.
+const MISSING: &str = " (not found)";
+
 /// Values of the attribute that says how a hidden character is laid out.
 const NOTHING: isize = 1;
 const SLIVER: isize = 2;
@@ -375,7 +378,7 @@ impl Core {
             let file = p.src.rsplit('/').next().unwrap_or(&p.src);
             return words(match (&at, state) {
                 (Place::Web(a), _) => named(pictures::site(a)),
-                (_, State::Missing) => format!("{} (not found)", pictures::percent_decode(file)),
+                (_, State::Missing) => format!("{}{MISSING}", pictures::percent_decode(file)),
                 _ => named("Picture"),
             });
         }
@@ -1293,7 +1296,9 @@ impl Layout {
                 round(r, 4.0, true, true);
                 let f = font(s * 0.82, TEXT);
                 let style = NSMutableParagraphStyle::new();
-                style.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+                // The name of a file that is not there is shortened in the
+                // middle, so the words that say so stay.
+                style.setLineBreakMode(if t.ends_with(MISSING) { NSLineBreakMode::ByTruncatingMiddle } else { NSLineBreakMode::ByTruncatingTail });
                 // SAFETY: each key is given the class AppKit documents for it.
                 unsafe {
                     let a = NSDictionary::<NSAttributedStringKey, AnyObject>::from_slices(

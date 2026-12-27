@@ -12,6 +12,7 @@
 - Tables keep to the text column; only one whose words cannot fit there uses the margins
 - Words are underlined on a wrapped line that starts with hidden marks, with no stray dot in the margin
 - HTML export lays out right-to-left paragraphs, lists, quotes and tables from the right
+- The label of a missing picture keeps "(not found)" when the file name is long
 
 ## 1.0.0
 
