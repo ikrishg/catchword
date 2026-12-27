@@ -540,6 +540,43 @@ pub fn unhead(text: &str, p: &Parsed, at: usize) -> Option<Change> {
     (n > 0 && at == from + rest.len() - marks.len()).then(|| Change { range: from..p.starts[i] + l.len, new: body, select: from..from })
 }
 
+/// Control-Return: a line break that Markdown reads as one. `<br>` where a
+/// line cannot be cut (a table cell, a heading), a backslash at the end of the
+/// line elsewhere. In code it is a new line. None where neither would do.
+pub fn line_break(text: &str, p: &Parsed, sel: Range<usize>) -> Option<Change> {
+    let i = p.line_at(sel.start);
+    let l = p.lines.get(i)?;
+    let t = Text { u: text.encode_utf16().collect(), p, nl: if text.contains("\r\n") { "\r\n" } else { "\n" } };
+    let (at, line) = (p.starts[i], t.line(i));
+    let before = t.get(at..sel.start);
+    let made = |new: String| {
+        let n = sel.start + len(&new);
+        Some(Change { range: sel.clone(), new, select: n..n })
+    };
+    if !l.cells.is_empty() {
+        let inside = |x: usize| x.checked_sub(at).and_then(|x| l.cells.iter().position(|c| c.outer.start <= x && x <= c.outer.end));
+        return match inside(sel.start) {
+            Some(c) if inside(sel.end) == Some(c) && l.kind != Kind::Row(RowKind::Delimiter) => made("<br>".into()),
+            _ => None,
+        };
+    }
+    let words = before.len() > l.prefix && !before[l.prefix..].trim_matches(['#', ' ', '\t']).is_empty();
+    if matches!(l.kind, Kind::Heading(_)) {
+        return if words && p.line_at(sel.end) == i { made("<br>".into()) } else { None };
+    }
+    // What the next line starts with to stay in the same quote and item.
+    let q = past_quote(&line, l.quote);
+    let cont = match &l.marker {
+        Some(Marker::Note(_)) => format!("{}    ", &line[..q]),
+        Some(Marker::Task { at, .. }) => format!("{}{}", &line[..q], " ".repeat(at - 1 - q)),
+        Some(_) => format!("{}{}", &line[..q], " ".repeat(l.prefix - q)),
+        None => line[..l.prefix.min(line.len())].to_owned(),
+    };
+    // Not where a backslash would be read as itself, or is there already.
+    let plain = !matches!(l.kind, Kind::Para) || !words || before.matches('`').count() % 2 == 1 || before.bytes().rev().take_while(|b| *b == b'\\').count() % 2 == 1;
+    made(format!("{}{}{cont}", if plain { "" } else { "\\" }, t.nl))
+}
+
 fn wrap(t: &Text, sel: Range<usize>, a: &str, z: &str) -> Option<Change> {
     let (la, lz) = (len(a), len(z));
     let mut r = sel.clone();
@@ -1090,6 +1127,35 @@ mod tests {
         assert_eq!(back("## a^"), "none");
         assert_eq!(back("a\n^===\n"), "none");
         assert_eq!(back("```\n## ^a\n```"), "none");
+    }
+
+    #[test]
+    fn a_line_break_is_one_markdown_reads() {
+        let brk = |src: &str| {
+            let at = len(src.split('^').next().unwrap());
+            let text = src.replace('^', "");
+            let p = parse(&text);
+            let Some(c) = line_break(&text, &p, at..at) else { return "none".to_owned() };
+            let mut u: Vec<u16> = text.encode_utf16().collect();
+            u.splice(c.range, c.new.encode_utf16());
+            u.insert(c.select.start, u16::from(b'^'));
+            String::from_utf16(&u).unwrap()
+        };
+        assert_eq!(brk("a^b"), "a\\\n^b");
+        assert_eq!(brk("a^\r\nc"), "a\\\r\n^\r\nc");
+        assert_eq!(brk("| a^ |\n| - |\n| b |\n"), "| a<br>^ |\n| - |\n| b |\n");
+        assert_eq!(brk("| a |\n| -^ |"), "none");
+        assert_eq!(brk("## a^"), "## a<br>^");
+        assert_eq!(brk("## ^a"), "none");
+        assert_eq!(brk("- a^"), "- a\\\n  ^");
+        assert_eq!(brk("- [ ] a^"), "- [ ] a\\\n  ^");
+        assert_eq!(brk("10. a^"), "10. a\\\n    ^");
+        assert_eq!(brk("> > a^"), "> > a\\\n> > ^");
+        assert_eq!(brk("> - a^"), "> - a\\\n>   ^");
+        assert_eq!(brk("```\na^\n```"), "```\na\n^\n```");
+        assert_eq!(brk("`a^b`"), "`a\n^b`");
+        assert_eq!(brk("a\\^"), "a\\\n^");
+        assert_eq!(brk("^"), "\n^");
     }
 
     #[test]

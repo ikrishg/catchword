@@ -23,6 +23,7 @@
 - Return on an empty list item leaves a blank line, so the next paragraph is not part of the list; in a nested list it goes out one level
 - Return on an empty line at the end of a quote leaves the quote
 - Backspace at the start of a heading makes it a paragraph, instead of showing its `#`s
+- Control-Return writes a Markdown line break (`<br>` in a table or heading) instead of an invisible U+2028
 
 ## 1.0.0
 
