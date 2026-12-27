@@ -141,6 +141,15 @@ fn step(cmd: &str, rest: &str) -> f64 {
                 }
             }
         }
+        "insert" => {
+            // As an input method that replaces characters of the view would:
+            // `insert é 3 1`.
+            let mut w = rest.split_whitespace();
+            let s = w.next().unwrap_or_default();
+            let r: Vec<usize> = w.map(|x| x.parse().unwrap()).collect();
+            // SAFETY: a string is a valid thing to insert.
+            unsafe { v.insertText_replacementRange(&NSString::from_str(s), NSRange::new(r[0], r[1])) };
+        }
         "compose" => {
             // SAFETY: as an input method would.
             unsafe { v.setMarkedText_selectedRange_replacementRange(&NSString::from_str(rest), NSRange::new(rest.encode_utf16().count(), 0), NSRange::new(NSNotFound as usize, 0)) };
