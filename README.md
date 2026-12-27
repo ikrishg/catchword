@@ -2,7 +2,7 @@
   <img src="docs/assets/icon.png" width="112" height="112" alt="Catchword">
   <h1>Catchword</h1>
   <p><strong>A small Markdown editor for the Mac</strong></p>
-  <p><a href="https://ikrishg.github.io/catchword/">Website</a> &nbsp; <a href="https://github.com/ikrishg/catchword/releases/latest">Download</a> &nbsp; <a href="docs/typora.md">Compared with Typora</a> &nbsp; <a href="CHANGELOG.md">Changes</a></p>
+  <p><a href="docs/typora.md">Compared with Typora</a> &nbsp; <a href="CHANGELOG.md">Changes</a></p>
 </div>
 
 <p align="center"><img src="docs/assets/hero.webp" width="720" alt="Catchword with a travel note open: a heading, a list with ticked boxes and a timetable, all as finished text"></p>
@@ -15,11 +15,7 @@ Printers used to set the first word of the next page at the foot of this one. Th
 
 ## Install
 
-```sh
-brew install --cask ikrishg/tap/catchword
-```
-
-Or take the disk image from the [latest release](https://github.com/ikrishg/catchword/releases/latest). It needs macOS 13 or later and runs on Apple silicon and Intel.
+There is no download yet. The first signed release is on its way; until then, [build it](#build-it). It needs macOS 13 or later and runs on Apple silicon and Intel.
 
 ## What it does
 
@@ -87,4 +83,4 @@ cargo test --lib
 
 ## Licence
 
-[GPL-3.0-only](LICENSE) © 2027 [Krish Gupta](https://github.com/ikrishg). What it is built with is in [THIRD-PARTY.md](THIRD-PARTY.md). Maths is laid out by [RaTeX](https://crates.io/crates/ratex-layout) and diagrams by [naiad](https://crates.io/crates/naiad).
+[GPL-3.0-only](LICENSE) © 2026 [Krish Gupta](https://github.com/ikrishg). What it is built with is in [THIRD-PARTY.md](THIRD-PARTY.md). Maths is laid out by [RaTeX](https://crates.io/crates/ratex-layout) and diagrams by [naiad](https://crates.io/crates/naiad).
