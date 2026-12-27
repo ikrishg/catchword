@@ -1,0 +1,101 @@
+# What Catchword does
+
+- **yes**: it works
+- **partly**: the note says how
+- **not yet**: missing
+
+| Area | Feature | | Note |
+| --- | --- | --- | --- |
+| **Reading and writing** |  |  |  |
+|  | Live preview, marks show at the cursor | yes | Marks show for the whole line the cursor is in |
+|  | Plain Markdown view | yes |  |
+|  | Headings, `#` and underlined | yes |  |
+|  | Paragraphs and line breaks | yes |  |
+|  | Quotes, nested | yes |  |
+|  | Bullet and numbered lists, nested | yes | Return counts on; items further down are not numbered again |
+|  | Task lists, ticked by a click | yes | Also in a table cell that holds nothing else |
+|  | Code blocks | yes |  |
+|  | Code blocks: colours by language | partly | About 30 languages; comments, strings and the language's own words |
+|  | Code blocks: line numbers | not yet |  |
+|  | Code blocks: copy the contents | yes | Edit > Copy As > Code Block |
+|  | Tables, with alignment | yes |  |
+|  | Table: add, delete and move rows and columns | yes | Return adds a row, and so does Tab in the last cell |
+|  | Table: choose its size when it is made | partly | A new one is three by three |
+|  | Table: set the alignment | yes |  |
+|  | Table: drag to change its size | partly | Rows and columns are added one at a time |
+|  | Footnotes | partly | A click goes to the text of the note; no preview |
+|  | Horizontal rules | yes |  |
+|  | YAML front matter | yes | TOML as well |
+|  | `[toc]` | partly | Leaves out a title that stands alone at the top |
+|  | Callouts (GitHub alerts) | yes |  |
+|  | Links, reference links, bare addresses | yes |  |
+|  | Links to headings and other Markdown files | yes | A link to a missing file offers to make it |
+|  | Links to other local files | not yet | Only web, mail and Markdown links open |
+|  | Emphasis, strong, code, strikethrough | yes |  |
+|  | Highlight, superscript, subscript | yes | Each can be turned off; `x^2^` and `H~2~O` start off |
+|  | Underline, `<kbd>` and other inline HTML | yes | `u` `kbd` `mark` `sub` `sup` `b` `i` `s` `a` `br` `img`; others show as source |
+|  | HTML blocks, video and embeds | partly | Shown as source, never run |
+|  | Emoji names, with completion | yes |  |
+| **Editing** |  |  |  |
+|  | Undo and redo | yes | Also after another program changed the file |
+|  | Auto pair | yes |  |
+|  | Smart punctuation | yes | Off until turned on; changes what is in the file |
+|  | Shortcuts for headings, lists, quotes, code and styles | yes | Mostly the same keys. Text size keeps the Mac's own, so raising a heading is Control-Command-= |
+|  | Select or delete a word, line or styled words | yes |  |
+|  | Move, copy or delete a line | yes | Control-Command with the arrows moves, Shift-Command-D copies, Shift-Command-Delete deletes. Moving and deleting work on table rows too |
+|  | Indent and outdent lists | yes |  |
+|  | Paste rich text as Markdown | yes |  |
+|  | Copy as Markdown, HTML, plain and rich text | yes |  |
+|  | Text snippets | not yet |  |
+|  | Spelling | yes | The Mac's own |
+|  | Find and replace | yes | The Mac's own find bar |
+|  | Find with regular expressions | not yet |  |
+| **Pictures** |  |  |  |
+|  | Local pictures | yes | GIFs show their first frame |
+|  | Pictures from the web | partly | Only after you allow it for that file |
+|  | `<img>` with a size | yes | Width, height and `zoom`; also from the picture's menu |
+|  | A folder for pictures, set in the front matter | yes |  |
+|  | Drop or paste a picture, choose where it goes | yes |  |
+|  | Rename, move or delete a picture's file | not yet |  |
+|  | Upload pictures | not yet | Not planned: Catchword uses no services |
+| **Maths and diagrams** |  |  |  |
+|  | LaTeX maths, inline and in blocks | partly | `$…$`, `$$…$$` and ```` ```math ````, laid out by RaTeX with KaTeX's fonts and drawn natively. What KaTeX knows works, and chemistry with `\ce`; packages such as `physics`, automatic numbering across the file and `\label` with `\ref` do not. Inline maths shows its source while the cursor is in the line, without a preview |
+|  | Mermaid diagrams | partly | Drawn natively by naiad, a port of Mermaid 13, in the colours of your theme. Links in a diagram do nothing, and a Mermaid `theme` set in the diagram may look different |
+|  | `sequence` and `flow` diagrams | partly | `sequence` is drawn as a Mermaid diagram; `flow` stays as code |
+| **Files** |  |  |  |
+|  | Autosave | yes | Always on |
+|  | Versions and recovery | partly | A copy is kept whenever something could be lost |
+|  | Changes made by another program | yes | Both sides are merged or kept |
+|  | New, Save As, Duplicate, Rename, Move | yes |  |
+|  | Open recent, reopen a closed file | yes |  |
+|  | Tabs | yes | The Mac's own window tabs |
+|  | Files come back at the next start | yes | In the same tabs |
+|  | Folder sidebar with tree and list | partly | A tree only, without the same folders as the search; it stays hidden until asked for |
+|  | Search in a folder | yes | A capital letter makes case count. Markdown and text files as they are on disk, up to 20 MB each; hidden folders, linked ones and those that programs fill, such as `node_modules` and `build`, are left out |
+|  | Open quickly | yes | Shift-Command-O |
+|  | Several encodings | partly | UTF-8 only; other files open read-only |
+| **Views** |  |  |  |
+|  | Outline | yes | In the sidebar, or as a menu |
+|  | Focus mode, typewriter mode | yes | F8, F9; on most keyboards with fn |
+|  | Full screen | yes |  |
+|  | Zoom | yes | As text size |
+|  | Always on top | yes | View, Keep on Top |
+|  | Word count | yes | On request |
+|  | Characters, lines, reading time, selection | yes |  |
+|  | Light and dark | yes |  |
+|  | Your own themes | partly | [Themes](themes.md) are short text files with fonts, sizes and colours. CSS needs a web view, and there is none |
+| **Out and in** |  |  |  |
+|  | Print | yes |  |
+|  | Choose margins, header and footer for a PDF | not yet | It takes the paper from Page Setup |
+|  | PDF, with bookmarks | yes | Links work as well |
+|  | HTML, styled and plain | yes | A styled page carries its pictures; scripts in the text are not run |
+|  | Picture of the page | yes | PNG |
+|  | Word, EPUB, LaTeX and others through Pandoc | yes | If Pandoc is installed. Also OpenDocument, RTF, reStructuredText, MediaWiki, Textile and OPML |
+|  | Import through Pandoc | yes |  |
+| **The rest** |  |  |  |
+|  | VoiceOver | yes | It reads the finished text, says headings and ticks, and leaves the marks out |
+|  | Input methods | yes |  |
+|  | Right-to-left text | yes | Each line goes the way of its first letter, and a table as a whole |
+|  | Very large files | partly | 1 MB is quick; in 5 MB and more, typing lags; over 32 MB it does not open |
+|  | Other languages in menus | not yet | English only |
+|  | Windows and Linux | not yet | Mac only |

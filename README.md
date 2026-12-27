@@ -2,7 +2,7 @@
   <img src="docs/assets/icon.png" width="112" height="112" alt="Catchword">
   <h1>Catchword</h1>
   <p><strong>A small Markdown editor for the Mac</strong></p>
-  <p><a href="docs/typora.md">Compared with Typora</a> &nbsp; <a href="CHANGELOG.md">Changes</a></p>
+  <p><a href="docs/features.md">Everything it does</a> &nbsp; <a href="CHANGELOG.md">Changes</a></p>
 </div>
 
 <p align="center"><img src="docs/assets/hero.webp" width="720" alt="Catchword with a travel note open: a heading, a list with ticked boxes and a timetable, all as finished text"></p>

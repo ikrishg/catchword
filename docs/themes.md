@@ -22,4 +22,4 @@ Each line is `name = value`. Lines that start with `#` are notes. Whatever you l
 
 A colour is `#RGB`, `#RRGGBB` or `#RRGGBBAA`. Give one for both, or two with a comma: light, then dark.
 
-Typora's themes are web style sheets and cannot be used here, because Catchword draws its page itself and has no web view.
+Web style sheets cannot be used here, because Catchword draws its page itself and has no web view.
