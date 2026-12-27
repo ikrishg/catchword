@@ -290,6 +290,7 @@ fn step(cmd: &str, rest: &str) -> f64 {
             let parts = ["a", "|", "**", "`", "```", "- [ ] ", "# ", "\n", "> ", "| a | b |", "[x](y)", "नि", "👩🏽‍💻", " ", "| - | - |", "---", "\t", "~~", "1. "];
             let keys = [
                 c"insertNewline:",
+                c"insertLineBreak:",
                 c"insertTab:",
                 c"insertBacktab:",
                 c"deleteBackward:",

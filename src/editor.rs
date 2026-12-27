@@ -2283,6 +2283,11 @@ define_class!(
             self.newline();
         }
 
+        #[unsafe(method(insertLineBreak:))]
+        fn insert_line_break(&self, _s: Option<&AnyObject>) {
+            self.line_break();
+        }
+
         #[unsafe(method(insertTab:))]
         fn insert_tab(&self, s: Option<&AnyObject>) {
             if !self.tab(false) {
@@ -3611,6 +3616,21 @@ impl TextView {
         if self.edit(NSRange::new(c.range.start, c.range.len()), &c.new, None) {
             self.setSelectedRange(NSRange::new(c.select.start, c.select.len()));
             self.scrollRangeToVisible(self.sel());
+        }
+    }
+
+    /// Control-Return. The Mac's own puts in U+2028, which other readers of
+    /// Markdown do not take for the end of a line.
+    fn line_break(&self) {
+        if self.composing() {
+            return;
+        }
+        self.gather(true);
+        let s = self.sel();
+        if self.ivars().source.get() {
+            self.edit(s, self.line_ending(), None);
+        } else if let Some(c) = catchword::edit::line_break(&self.text(), &self.ivars().parsed(), s.location..s.location + s.length) {
+            self.make_change(c);
         }
     }
 

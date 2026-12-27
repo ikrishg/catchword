@@ -1047,6 +1047,10 @@ pub fn parse_with(text: &str, extras: Extras) -> Parsed {
                 span(&mut raw, r.end - 1..r.end, MARK, None);
             }
             Event::SoftBreak | Event::HardBreak => {
+                // The backslash that breaks a line is a mark.
+                if text[r.start..].starts_with('\\') {
+                    span(&mut raw, r.start..r.start + 1, MARK, None);
+                }
                 if let Some(h) = heading {
                     headings[h].text.push(' ');
                 }
