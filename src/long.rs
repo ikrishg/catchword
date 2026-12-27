@@ -960,6 +960,17 @@ impl TextView {
         p.headings.get(n).map(|h| Head { at: p.starts[h.line], level: h.level, text: h.text.clone() })
     }
 
+    /// The names links use for headings.
+    pub fn slugs(&self) -> Vec<String> {
+        let all: Vec<_> = self.heads().into_iter().map(|h| Heading { level: h.level, line: 0, text: h.text }).collect();
+        catchword::html::slugs(&all)
+    }
+
+    /// Where a footnote's words are, in a long file.
+    pub fn far_note(&self, name: &str) -> Option<usize> {
+        self.core().book.borrow().as_ref()?.note(name)
+    }
+
     pub fn head_count(&self) -> usize {
         self.core().book.borrow().as_ref().map_or_else(|| self.parsed().headings.len(), Book::head_count)
     }

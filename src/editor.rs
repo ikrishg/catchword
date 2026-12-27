@@ -232,6 +232,14 @@ impl Core {
         }
     }
 
+    /// The start of the file, with its front matter.
+    pub fn opening(&self) -> Rc<str> {
+        match &*self.book.borrow() {
+            Some(b) => b.text.part(0..16 << 10).whole().into(),
+            None => self.text.borrow().clone(),
+        }
+    }
+
     pub fn name_step(&self, name: &str) {
         self.log.borrow_mut().name(name);
     }
@@ -348,7 +356,7 @@ impl Core {
             }
             What::Break => return Drawn { size: NSSize::ZERO, drop: 0.0, what: Show::Words(String::new()) },
         };
-        let root = front_matter(&self.text.borrow(), "typora-root-url");
+        let root = front_matter(&self.opening(), "typora-root-url");
         let at = pictures::place(&p.src, &self.folder.borrow(), root.as_deref());
         let named = |els: &str| if p.alt.trim().is_empty() { els.to_owned() } else { p.alt.trim().to_owned() };
         let Some(at) = at else { return words(named("Picture")) };
@@ -2416,6 +2424,15 @@ impl TextView {
         self.ivars().engaged.set(true);
     }
 
+    /// Nothing but white space.
+    pub fn is_blank(&self) -> bool {
+        !self.is_long() && self.text().trim().is_empty()
+    }
+
+    pub fn opening(&self) -> Rc<str> {
+        self.ivars().opening()
+    }
+
     /// The characters of a stretch that can be seen.
     pub fn shown(&self, r: NSRange) -> String {
         let (st, mut at) = (self.storage(), r.location);
@@ -2501,6 +2518,8 @@ impl TextView {
         unsafe { self.layoutManager() }.and_then(|l| l.downcast().ok()).expect("the view has our layout manager")
     }
 
+    /// The text in the view, which in a long file is only a part. For anything
+    /// that is written to disk, ask for the `whole`.
     pub fn text(&self) -> Rc<str> {
         self.ivars().text.borrow().clone()
     }
@@ -3147,7 +3166,7 @@ impl TextView {
         let core = self.ivars();
         let (i, n, o) = self.object_at(self.convertPoint_fromView(e.locationInWindow(), None))?;
         let What::Picture(p) = &o.what else { return None };
-        let root = front_matter(&core.text.borrow(), "typora-root-url");
+        let root = front_matter(&core.opening(), "typora-root-url");
         let file = match pictures::place(&p.src, &core.folder.borrow(), root.as_deref()) {
             Some(Place::File(f)) if f.is_file() => Some(f),
             _ => None,
@@ -3174,7 +3193,7 @@ impl TextView {
     pub fn picture_ready(&self, place: &Place, sized: bool) {
         let core = self.ivars();
         let p = core.parsed();
-        let root = front_matter(&core.text.borrow(), "typora-root-url");
+        let root = front_matter(&core.opening(), "typora-root-url");
         let dir = core.folder.borrow().clone();
         let mine = |o: &Object| {
             let What::Picture(p) = &o.what else { return false };
