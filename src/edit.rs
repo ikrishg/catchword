@@ -470,6 +470,68 @@ fn unfence(t: &Text, sel: Range<usize>, b: Range<usize>) -> Option<Change> {
     Some(Change { select: map(sel.start)..map(sel.end), range: range.clone(), new })
 }
 
+/// Delete Word takes with it the marks that would be left around nothing,
+/// which would then show as they are written.
+fn delete_word(t: &Text, at: usize) -> Option<Change> {
+    let i = t.p.line_at(at);
+    let (l, s) = (&t.p.lines[i], t.p.starts[i]);
+    let word = t.word(at);
+    let (mut a, mut z) = (word.start.saturating_sub(s), word.end.saturating_sub(s));
+    let hidden = |k: usize| l.runs.iter().any(|r| r.flags & MARK != 0 && r.range.contains(&k));
+    // `_` is part of a word, but not where it is a mark.
+    while a < z && hidden(a) {
+        a += 1;
+    }
+    while a < z && hidden(z - 1) {
+        z -= 1;
+    }
+    if a == z {
+        return None;
+    }
+    // What the word was read as, such as bold: its own marks say the same.
+    let flags = l.runs.iter().find(|r| r.range.contains(&a)).map_or(0, |r| r.flags);
+    let said = |r: &Range<usize>| t.get(s + r.start..s + r.end);
+    let before = |k: usize| l.runs.iter().find(|r| r.flags & MARK != 0 && r.range.end == k && r.flags & !MARK & !flags == 0);
+    let after = |k: usize| l.runs.iter().find(|r| r.flags & MARK != 0 && r.range.start == k && r.flags & !MARK & !flags == 0);
+    while let (Some(x), Some(y)) = (before(a), after(z)) {
+        let (open, close) = (said(&x.range), said(&y.range));
+        let pair = open == close && x.flags == y.flags || open.starts_with('<') && close.starts_with("</") || open == "[" && close.starts_with(']') || open == "![" && close.starts_with(']');
+        if !pair {
+            break;
+        }
+        (a, z) = (x.range.start, y.range.end);
+    }
+    let (mut range, mut new) = (s + a..s + z, String::new());
+    // With a mark left on one side only, the space next to it moves outside,
+    // as emphasis cannot start or end with one.
+    let marks = |m: &str| !m.is_empty() && m.chars().all(|c| matches!(c, '*' | '_' | '~' | '='));
+    let space = |u: &u16| *u == 32 || *u == 9;
+    let (mut open, mut close) = (a, z);
+    while let Some(x) = before(open).filter(|x| marks(&said(&x.range))) {
+        open = x.range.start;
+    }
+    while let Some(y) = after(close).filter(|y| marks(&said(&y.range))) {
+        close = y.range.end;
+    }
+    let trail = t.u[s + z..s + l.len].iter().take_while(|u| space(u)).count();
+    let lead = t.u[s..s + a].iter().rev().take_while(|u| space(u)).count();
+    if open < a && close == z && trail > 0 {
+        range = s + open..s + z + trail;
+        new = t.get(s + z..s + z + trail) + &t.get(s + open..s + a);
+    } else if close > z && open == a && lead > 0 {
+        range = s + a - lead..s + close;
+        new = t.get(s + z..s + close) + &t.get(s + a - lead..s + a);
+    }
+    let cursor = if new.is_empty() {
+        range.start
+    } else if open < a {
+        range.start + len(&new)
+    } else {
+        range.start + close - z
+    };
+    Some(Change { select: cursor..cursor, range, new })
+}
+
 pub fn run(text: &str, p: &Parsed, sel: Range<usize>, cmd: Cmd) -> Option<Change> {
     let t = Text { u: text.encode_utf16().collect(), p, nl: if text.contains("\r\n") { "\r\n" } else { "\n" } };
     if p.lines.is_empty() {
@@ -483,7 +545,8 @@ pub fn run(text: &str, p: &Parsed, sel: Range<usize>, cmd: Cmd) -> Option<Change
         Cmd::Clear => clear(&t, sel),
         Cmd::Heading(_) | Cmd::Raise | Cmd::Lower => heading(&t, sel, cmd),
         Cmd::Quote => {
-            let ls = t.lines(&sel);
+            // A `>` inside a block of code would only be more code.
+            let ls = whole_blocks(p, t.lines(&sel));
             let all = ls.clone().all(|i| t.line(i).trim_start().starts_with('>') || p.lines[i].kind == Kind::Blank);
             Some(t.each(&sel, ls, |_, s| match (all, s.trim_start().strip_prefix('>')) {
                 (true, Some(r)) => r.strip_prefix(' ').unwrap_or(r).to_owned(),
@@ -509,7 +572,7 @@ pub fn run(text: &str, p: &Parsed, sel: Range<usize>, cmd: Cmd) -> Option<Change
             Some(Change { range: at..at, new, select: n..n })
         }
         Cmd::Alert(n) => {
-            let ls = t.lines(&sel);
+            let ls = whole_blocks(p, t.lines(&sel));
             let first = ls.start;
             let head = format!("> [!{}]", ALERTS[n as usize].to_uppercase());
             if let Kind::Alert(_) = p.lines[first].kind {
@@ -586,10 +649,7 @@ pub fn run(text: &str, p: &Parsed, sel: Range<usize>, cmd: Cmd) -> Option<Change
             }
             Some(Change { select: r.start..r.start, range: r, new: String::new() })
         }
-        Cmd::DeleteWord => {
-            let r = t.word(sel.start);
-            (!r.is_empty()).then(|| Change { select: r.start..r.start, range: r, new: String::new() })
-        }
+        Cmd::DeleteWord => delete_word(&t, sel.start),
         Cmd::DeleteStyled => {
             let r = styled_at(p, sel.start);
             (!r.is_empty()).then(|| Change { select: r.start..r.start, range: r, new: String::new() })
@@ -1704,6 +1764,54 @@ mod tests {
         for free in ["^[a](u)", "[a](u)^", "[a](u) ^x", "^![a](p.png)^", "see ^https://a.b^", "^see https://a.b^", "`[a^](u)`", "```\n[a^](u)\n```", "^", "a^"] {
             assert_eq!(at(free), "free", "{free}");
         }
+    }
+
+    #[test]
+    fn a_quote_takes_a_code_block_whole() {
+        assert_eq!(go("```\nx^\n```\n", Cmd::Quote), "> ```\n> x^\n> ```\n");
+        assert_eq!(go("> ```\n> x^\n> ```\n", Cmd::Quote), "```\nx^\n```\n");
+        assert_eq!(go("```\r\n> 😀^\r\n\r\n```\r\n", Cmd::Quote), "> ```\r\n> > 😀^\r\n>\r\n> ```\r\n");
+        assert_eq!(go("a\n\n    x^\n    y\n", Cmd::Quote), "a\n\n>     x^\n>     y\n");
+        assert_eq!(go("$$\nx^\n$$", Cmd::Quote), "> $$\n> x^\n> $$");
+        assert_eq!(go("```\nx^\n```\n", Cmd::Alert(0)), "> [!NOTE]\n> ```\n> x^\n> ```\n");
+    }
+
+    #[test]
+    fn delete_word_leaves_no_empty_marks() {
+        let cut = |s: &str| go(s, Cmd::DeleteWord);
+        assert_eq!(cut("**bo^ld** x\n"), "^ x\n");
+        for marked in [
+            "*it^*",
+            "_it^_",
+            "__it^__",
+            "~~it^~~",
+            "==it^==",
+            "`it^`",
+            "***it^***",
+            "**_it^_**",
+            "<u>it^</u>",
+            "<kbd>it^</kbd>",
+            "[it^](u)",
+            "[**it^**](u)",
+            "![it^](p.png)",
+            "**don’t^**",
+            "**é😀^**",
+        ] {
+            assert_eq!(cut(&format!("a {marked} b\r\n")), "a ^ b\r\n", "{marked}");
+        }
+        assert_eq!(cut("**a^ b**"), " **^b**");
+        assert_eq!(cut("**a b^**"), "**a**^ ");
+        assert_eq!(cut("x ***a^ b***\n"), "x  ***^b***\n");
+        assert_eq!(cut("- > **a^**"), "- > ^");
+        assert_eq!(cut("| **a^** | b |\n|---|---|"), "| ^ | b |\n|---|---|");
+        // Marks of the neighbours are theirs.
+        assert_eq!(cut("**a**bo^ld**c**"), "**a**^**c**");
+        assert_eq!(cut("**a-b^**"), "**a-^**");
+        assert_eq!(cut("## wo^rd"), "## ^");
+        assert_eq!(cut("```\n**a^**\n```"), "```\n**^**\n```");
+        assert_eq!(cut("a ^"), "none");
+        assert_eq!(cut("^"), "none");
+        assert_eq!(cut("end wo^rd"), "end ^");
     }
 
     #[test]

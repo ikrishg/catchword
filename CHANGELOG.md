@@ -27,6 +27,8 @@
 - Curly quotes, dashes and dots leave HTML, comments, addresses, link titles, maths and front matter as typed
 - Code Block and Maths Block inside such a block take its fences away, instead of adding a second pair
 - Link on a link chooses its address, instead of putting a second link inside it
+- Quote and the callouts, used inside a code block, quote the whole block and leave the code as it is
+- Delete Word on a bold, italic, code or linked word takes the marks too, instead of leaving `****` behind
 
 ## 1.0.0
 
