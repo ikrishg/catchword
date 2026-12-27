@@ -499,6 +499,19 @@ fn step(cmd: &str, rest: &str) -> f64 {
         "settings" => crate::settings::show(mtm),
         "save" => println!("saved {}", p.save()),
         "text" => println!("{:?}", v.whole().whole()),
+        "paste" => {
+            let none = None::<&objc2::runtime::AnyObject>;
+            // SAFETY: the view answers both, as it does from the menu.
+            let _: () = if rest == "plain" { unsafe { objc2::msg_send![&***v, pastePlain: none] } } else { unsafe { objc2::msg_send![&***v, paste: none] } };
+        }
+        "slice" => {
+            // A stretch of the whole text, in UTF-16 units: a long file is too
+            // much to print.
+            let (a, k) = (n()[0] as usize, n()[1] as usize);
+            let t = v.whole();
+            let z = (a + k).min(t.units());
+            println!("slice {a} {k}: {:?} of {}", t.string(t.byte_of(a)..t.byte_of(z)), t.units());
+        }
         "at" => {
             let s = NSTextInputClient::selectedRange(&***v);
             let u: Vec<u16> = v.text().encode_utf16().collect();
