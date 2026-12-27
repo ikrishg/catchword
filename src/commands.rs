@@ -3,7 +3,7 @@
 
 use crate::editor::{TextView, plain};
 use crate::settings::on;
-use catchword::edit::{Change, Cmd, List, run, styled_at};
+use catchword::edit::{Change, Cmd, List, run, styled_at, verbatim};
 use catchword::markdown::*;
 use objc2::rc::Retained;
 use objc2::sel;
@@ -294,7 +294,7 @@ impl TextView {
                 return true;
             }
         }
-        if on("Smart") && !code && s.length == 0 {
+        if on("Smart") && !code && s.length == 0 && !verbatim(&self.text(), &self.parsed(), s.location, crate::settings::extras().math) {
             let line = self.line_start(s.location);
             let so_far = self.slice(line..s.location);
             let words = so_far.chars().any(|c| !matches!(c, '-' | ' ' | '|' | ':' | '>'));
