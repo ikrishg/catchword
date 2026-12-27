@@ -1794,8 +1794,8 @@ impl Core {
         here.byte.end = here.byte.end - was.len() + text.len();
         // A cursor that is not in the view keeps its place in the text.
         if let Some((x, y)) = self.wide.get() {
-            let end = here.unit + r.location + old;
-            let shift = |at: usize| if at >= end { (at + r.length).saturating_sub(old) } else { at };
+            let start = here.unit + r.location;
+            let shift = |at: usize| catchword::undo::moved(at, &(start..start + old), r.length);
             self.wide.set(Some((shift(x), shift(y))));
         }
         drop(was);
