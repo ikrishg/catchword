@@ -577,6 +577,61 @@ pub fn line_break(text: &str, p: &Parsed, sel: Range<usize>) -> Option<Change> {
     made(format!("{}{}{cont}", if plain { "" } else { "\\" }, t.nl))
 }
 
+/// Whether what is typed at `at` must go in as it is, because it is read by a
+/// program and not as words: front matter, HTML and its comments, addresses,
+/// link titles and maths. (Code is seen to by the caller.)
+pub fn verbatim(text: &str, p: &Parsed, at: usize, math: bool) -> bool {
+    let i = p.line_at(at);
+    let Some(l) = p.lines.get(i) else { return false };
+    if matches!(l.kind, Kind::Meta | Kind::Html) {
+        return true;
+    }
+    let t = Text { u: text.encode_utf16().collect(), p, nl: "\n" };
+    let line = t.get(p.starts[i]..at);
+    // The paragraph so far, for what runs over several lines.
+    let first = (0..i).rev().take_while(|j| p.lines[*j].kind != Kind::Blank).last().unwrap_or(i);
+    let block = t.get(p.starts[first]..at);
+    let comment = block.rfind("<!--").is_some_and(|a| !block[a + 4..].contains("-->"));
+    let tag = block.rfind('<').is_some_and(|a| {
+        let r = &block[a + 1..];
+        !r.contains('>') && r.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?'))
+    });
+    let word = line.rsplit(char::is_whitespace).next().unwrap_or_default();
+    let address = word.contains("://") || word.starts_with("www.") || word.contains("(www.") || word.contains("mailto:");
+    // Inside the brackets after a link's words: the address and the title.
+    let link = line.rfind("](").is_some_and(|a| {
+        let mut open = 1;
+        !line[a + 2..].chars().any(|c| {
+            open += i32::from(c == '(') - i32::from(c == ')');
+            open == 0
+        })
+    });
+    let lead = line.trim_start_matches(['>', ' ']);
+    let definition = lead.starts_with('[') && !lead.starts_with("[^") && lead.contains("]:");
+    comment || tag || address || link || definition || math && in_math(&block, &line)
+}
+
+/// Whether a `$` or `$$` is still open. A price such as `$5 ` opens nothing.
+fn in_math(block: &str, line: &str) -> bool {
+    let bare = |s: &str| s.replace("\\\\", "").replace("\\$", "");
+    if bare(block).matches("$$").count() % 2 == 1 {
+        return true;
+    }
+    let line = bare(line).replace("$$", "");
+    let mut open = None;
+    for (a, _) in line.match_indices('$') {
+        let spaced = line[..a].ends_with(char::is_whitespace);
+        open = match open {
+            Some(_) if !spaced => None,
+            _ => Some(a).filter(|_| line[a + 1..].chars().next().is_none_or(|c| !c.is_whitespace())),
+        };
+    }
+    open.is_some_and(|a| {
+        let r = &line[a + 1..];
+        !(r.starts_with(|c: char| c.is_ascii_digit()) && r.contains(' '))
+    })
+}
+
 fn wrap(t: &Text, sel: Range<usize>, a: &str, z: &str) -> Option<Change> {
     let (la, lz) = (len(a), len(z));
     let mut r = sel.clone();
@@ -1156,6 +1211,38 @@ mod tests {
         assert_eq!(brk("`a^b`"), "`a\n^b`");
         assert_eq!(brk("a\\^"), "a\\\n^");
         assert_eq!(brk("^"), "\n^");
+    }
+
+    #[test]
+    fn what_programs_read_is_typed_as_it_is() {
+        let raw = |src: &str| {
+            let at = len(src.split('^').next().unwrap());
+            let text = src.replace('^', "");
+            verbatim(&text, &parse(&text), at, true)
+        };
+        for s in [
+            "<!-^",
+            "<!-- a -^",
+            "<!-- a\nb -^",
+            "<a href=^",
+            "x <a\nhref=^",
+            "http://a.com/a-^",
+            "see www.a.com/.^",
+            "$a-^",
+            "$$\na-^\n$$",
+            "$2^{n}-^",
+            "[a](u ^",
+            "[a](u(1) \"t^",
+            "[a]: u ^",
+            "---\nt: ^\n---\n",
+            "---\r\nt: a-^\r\n---\r\n",
+            "<div>\nsay ^",
+        ] {
+            assert!(raw(s), "{s:?}");
+        }
+        for s in ["say ^", "a < b -^", "<b>bold</b> ^", "x <!-- a --> and -^", "[a](u) -^", "$a$ and -^", "\\$a -^", "it costs $5 -^", "$5 and $6 -^", "http://a.com and -^", "> say ^", "[^1]: a -^"] {
+            assert!(!raw(s), "{s:?}");
+        }
     }
 
     #[test]
