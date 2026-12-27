@@ -41,6 +41,8 @@ pub enum Cmd {
     DeleteWord,
     DeleteStyled,
     Indent(bool),
+    /// Tab and Shift-Tab: list items a level in or out.
+    Nest(bool),
     NewTable(usize, usize),
     Row {
         below: bool,
@@ -383,6 +385,7 @@ pub fn run(text: &str, p: &Parsed, sel: Range<usize>, cmd: Cmd) -> Option<Change
             });
             Some(c)
         }
+        Cmd::Nest(back) => nest(&t, sel, back),
         Cmd::NewTable(rows, columns) => {
             let row = |s: &str| format!("|{}", format!("{s}|").repeat(columns));
             let nl = t.nl;
@@ -405,6 +408,36 @@ pub fn run(text: &str, p: &Parsed, sel: Range<usize>, cmd: Cmd) -> Option<Change
         }
         _ => table(&t, sel, cmd),
     }
+}
+
+/// Moves every list item the selection touches, and the lines that belong to
+/// them, by the width of the first one's mark. The spaces go after any `>`.
+fn nest(t: &Text, sel: Range<usize>, back: bool) -> Option<Change> {
+    let ls = t.lines(&sel);
+    let n = ls.clone().find_map(|i| match &t.p.lines[i].marker {
+        Some(Marker::Number(n)) => Some(n.len() + 1),
+        Some(Marker::Bullet | Marker::Task { .. }) => Some(2),
+        _ => None,
+    })?;
+    Some(t.each(&sel, ls, |i, s| {
+        let l = &t.p.lines[i];
+        let item = matches!(l.marker, Some(Marker::Bullet | Marker::Number(_) | Marker::Task { .. }));
+        if !(item || l.depth > 0 && l.kind != Kind::Blank) {
+            return s;
+        }
+        let mut q = 0;
+        for _ in 0..l.quote {
+            let Some(r) = s[q..].trim_start_matches([' ', '\t']).strip_prefix('>') else { break };
+            q = s.len() - r.strip_prefix(' ').unwrap_or(r).len();
+        }
+        let (q, rest) = s.split_at(q);
+        if !back {
+            return format!("{q}{}{rest}", " ".repeat(n));
+        }
+        let have = rest.bytes().take_while(|b| *b == b' ').count().min(n);
+        let rest = if have == 0 { rest.strip_prefix('\t').unwrap_or(rest) } else { &rest[have..] };
+        format!("{q}{rest}")
+    }))
 }
 
 fn wrap(t: &Text, sel: Range<usize>, a: &str, z: &str) -> Option<Change> {
@@ -874,6 +907,21 @@ mod tests {
     }
 
     #[test]
+    fn tab_nests_every_chosen_item() {
+        const IN: Cmd = Cmd::Nest(false);
+        const OUT: Cmd = Cmd::Nest(true);
+        assert_eq!(go("- a\n- ^b\n- c^\n", IN), "- a\n  - ^b\n  - c^\n");
+        assert_eq!(go("- a\r\n- ^b\r\n- c^\r\n", IN), "- a\r\n  - ^b\r\n  - c^\r\n");
+        assert_eq!(go("- a\n  - ^b\n  - c^\n", OUT), "- a\n- ^b\n- c^\n");
+        assert_eq!(go("> - a\n> - ^b\n> - c^", IN), "> - a\n>   - ^b\n>   - c^");
+        assert_eq!(go("> > - a\n> >   - ^b^", OUT), "> > - a\n> > - ^b^");
+        assert_eq!(go("- a\n- ^b\n  more\n\ntext^", IN), "- a\n  - ^b\n    more\n\ntext^");
+        assert_eq!(go("1. a\n2. ^b^", IN), "1. a\n   2. ^b^");
+        assert_eq!(go("^plain\ntext^", IN), "none");
+        assert_eq!(go("```\n- ^a^\n```", IN), "none");
+    }
+
+    #[test]
     fn lines_move() {
         assert_eq!(go("a\nb^b\nc", Cmd::MoveLines(true)), "b^b\na\nc");
         assert_eq!(go("a\r\nb^b\r\nc", Cmd::MoveLines(false)), "a\r\nc\r\nb^b");
@@ -953,6 +1001,8 @@ mod tests {
                 Cmd::DeleteStyled,
                 Cmd::Indent(true),
                 Cmd::Indent(false),
+                Cmd::Nest(false),
+                Cmd::Nest(true),
                 Cmd::NewTable(3, 3),
                 Cmd::Row { below: false },
                 Cmd::Column { right: true },
