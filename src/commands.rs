@@ -403,7 +403,10 @@ impl TextView {
 
     /// The words of the selection as they are read, without marks.
     fn words(&self, r: NSRange) -> String {
-        self.shown(r)
+        if self.is_source() {
+            return self.shown(r);
+        }
+        catchword::edit::plain_words(&self.parsed(), r.location..r.location + r.length, |x| self.shown(NSRange::new(x.start, x.len())))
     }
 
     pub fn copy_as(&self, how: Copy) {
