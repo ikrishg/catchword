@@ -667,6 +667,12 @@ impl TextView {
         {
             let mut b = core.book.borrow_mut();
             let Some(b) = b.as_mut() else { return };
+            // Whole characters only, or undo could not put them back.
+            let whole = |at: usize, up: bool| {
+                let own = b.text.unit_of(b.text.byte_of(at));
+                if own < at && up { own + 2 } else { own }
+            };
+            let r = whole(r.start, false)..whole(r.end, true);
             let e = Edit { at: r.start, old: b.text.slice(r.clone()), new: new.encode_utf16().collect() };
             let bytes = b.text.byte_of(r.start)..b.text.byte_of(r.end);
             b.change(bytes, new.as_bytes());
@@ -834,9 +840,9 @@ impl TextView {
             self.choose(a, to);
             return true;
         }
-        if name.starts_with("delete") && lo < hi {
+        if name.starts_with("delete") {
             self.gather(true);
-            return true;
+            return lo < hi;
         }
         if name.starts_with("insert") {
             self.gather(true);
@@ -848,6 +854,10 @@ impl TextView {
             self.reach(at..at);
             self.choose(at, at);
             return lo < hi && ["Left", "Right", "Forward", "Backward"].iter().any(|w| name.contains(w));
+        }
+        if !name.starts_with("scroll") && !name.starts_with("cancel") && name != "noop:" {
+            // Whatever else works at the cursor.
+            self.gather(false);
         }
         false
     }

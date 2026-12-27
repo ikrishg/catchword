@@ -699,8 +699,13 @@ impl Book {
         }
         self.text.replace(r.clone(), new);
         let shift = |at: usize| at - r.len() + new.len();
-        if let Some((s, _)) = &mut self.stale {
-            *s = if *s >= r.end { shift(*s) } else { (*s).min(start) };
+        let before = self.parts[i].inside.clone();
+        if let Some((s, open)) = &mut self.stale {
+            if *s >= r.end {
+                *s = shift(*s);
+            } else if *s >= start {
+                (*s, *open) = (start, before);
+            }
         }
         let end = shift(end);
         let inside = self.parts[i].inside.clone();

@@ -147,6 +147,10 @@ impl TextView {
     }
 
     pub fn in_table(&self) -> bool {
+        if self.core().wide.get().is_some() {
+            // Not in the view. Asking must not move the page.
+            return false;
+        }
         let p = self.parsed();
         p.lines.get(p.line_at(self.selected().location)).is_some_and(|l| !l.cells.is_empty())
     }
@@ -239,6 +243,7 @@ impl TextView {
     }
 
     pub fn select_styled(&self) {
+        self.gather(false);
         let r = styled_at(&self.parsed(), self.selected().location);
         self.setSelectedRange(NSRange::new(r.start, r.len()));
     }

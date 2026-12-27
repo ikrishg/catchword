@@ -118,6 +118,8 @@ pub struct Core {
     pub here: RefCell<Here>,
     /// A selection that is not all in the view: where it was begun, and its other end.
     pub wide: Cell<Option<(usize, usize)>>,
+    /// The change under way knows its place, wherever the cursor is.
+    placed: Cell<bool>,
     /// The view takes on another part. That is not a change of the text.
     pub shifting: Cell<bool>,
     /// Height of one unit of text.
@@ -1779,8 +1781,23 @@ impl Core {
         // Whole characters, should a change have parted one.
         let a = byte(&was, r.location).min(byte(text, r.location));
         let back = (was.len() - byte(&was, r.location + old)).min(text.len() - byte(text, r.location + r.length)).min(was.len() - a).min(text.len() - a);
+        let edge = |s: &str, at: usize| s.is_char_boundary(at);
+        let mut a = a;
+        while !edge(&was, a) || !edge(text, a) {
+            a -= 1;
+        }
+        let mut back = back;
+        while !edge(&was, was.len() - back) || !edge(text, text.len() - back) {
+            back -= 1;
+        }
         b.change(here.byte.start + a..here.byte.start + was.len() - back, &text.as_bytes()[a..text.len() - back]);
         here.byte.end = here.byte.end - was.len() + text.len();
+        // A cursor that is not in the view keeps its place in the text.
+        if let Some((x, y)) = self.wide.get() {
+            let end = here.unit + r.location + old;
+            let shift = |at: usize| if at >= end { (at + r.length).saturating_sub(old) } else { at };
+            self.wide.set(Some((shift(x), shift(y))));
+        }
         drop(was);
         drop(here);
         drop(book);
@@ -1930,6 +1947,37 @@ define_class!(
             core.engaged.set(true);
             self.update_active();
             self.follow_page();
+        }
+
+        /// While the cursor is not in the view, the view's own idea of it is
+        /// wrong, and nothing may be changed there.
+        #[unsafe(method(shouldChangeTextInRange:replacementString:))]
+        fn may_change(&self, r: NSRange, s: Option<&NSString>) -> bool {
+            let core = self.ivars();
+            let lost = core.wide.get().is_some() && !core.placed.get();
+            if lost {
+                NSBeep();
+            }
+            // SAFETY: the same call, passed on.
+            !lost && unsafe { msg_send![super(self), shouldChangeTextInRange: r, replacementString: s] }
+        }
+
+        #[unsafe(method(setMarkedText:selectedRange:replacementRange:))]
+        fn mark(&self, s: &AnyObject, sel: NSRange, r: NSRange) {
+            if !self.composing() {
+                self.gather(true);
+            }
+            // SAFETY: the same call, passed on.
+            unsafe { msg_send![super(self), setMarkedText: s, selectedRange: sel, replacementRange: r] }
+        }
+
+        #[unsafe(method(delete:))]
+        fn delete_chosen(&self, s: Option<&AnyObject>) {
+            if self.gather(true) {
+                return;
+            }
+            // SAFETY: the same call, passed on.
+            unsafe { msg_send![super(self), delete: s] }
         }
 
         #[unsafe(method(doCommandBySelector:))]
@@ -2219,6 +2267,7 @@ define_class!(
 
         #[unsafe(method(tickLine:))]
         fn tick_line(&self, _s: Option<&AnyObject>) {
+            self.gather(false);
             let core = self.ivars();
             let p = core.parsed();
             let i = p.line_at(self.sel().location);
@@ -3132,8 +3181,12 @@ impl TextView {
 
     pub fn edit_here(&self, r: NSRange, new: &str, name: Option<&str>) -> bool {
         let s = NSString::from_str(new);
+        let core = self.ivars();
+        core.placed.set(true);
         // SAFETY: the range lies in the text.
-        if !self.isEditable() || !self.shouldChangeTextInRange_replacementString(r, Some(&s)) {
+        let may = self.isEditable() && self.shouldChangeTextInRange_replacementString(r, Some(&s));
+        core.placed.set(false);
+        if !may {
             return false;
         }
         self.storage().replaceCharactersInRange_withString(r, &s);
