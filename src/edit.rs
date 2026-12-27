@@ -505,6 +505,23 @@ pub fn end_item(text: &str, p: &Parsed, i: usize) -> Change {
     set_apart(&t, i, q, q.trim_end(), above)
 }
 
+/// Return on an empty line at the end of a quote goes out of it, one level,
+/// with a blank line so that what is typed next is not part of it. None in
+/// the middle of a quote, where the quote carries on.
+pub fn end_quote(text: &str, p: &Parsed, i: usize) -> Option<Change> {
+    let l = p.lines.get(i)?;
+    if l.quote == 0 || l.marker.is_some() || l.kind != Kind::Blank && l.prefix < l.len {
+        return None;
+    }
+    let t = Text { u: text.encode_utf16().collect(), p, nl: if text.contains("\r\n") { "\r\n" } else { "\n" } };
+    let line = t.line(i);
+    if !line.trim_end().ends_with('>') || p.lines.get(i + 1).is_some_and(|n| n.quote >= l.quote) {
+        return None;
+    }
+    let out = &line[..line.rfind('>')?];
+    Some(set_apart(&t, i, out, out.trim_end(), i > 0 && p.lines[i - 1].quote >= l.quote))
+}
+
 fn wrap(t: &Text, sel: Range<usize>, a: &str, z: &str) -> Option<Change> {
     let (la, lz) = (len(a), len(z));
     let mut r = sel.clone();
@@ -1011,6 +1028,28 @@ mod tests {
         assert_eq!(ended("- a\n  - b\n  - ^"), "- a\n  - b\n- ^");
         assert_eq!(ended("1. a\n   - b\n   - ^"), "1. a\n   - b\n2. ^");
         assert_eq!(ended("> - a\n>   - b\n>   - ^"), "> - a\n>   - b\n> - ^");
+    }
+
+    #[test]
+    fn an_empty_line_at_the_end_of_a_quote_leaves_it() {
+        let quit = |src: &str| {
+            let at = len(src.split('^').next().unwrap());
+            let text = src.replace('^', "");
+            let p = parse(&text);
+            let Some(c) = end_quote(&text, &p, p.line_at(at)) else { return "none".to_owned() };
+            let mut u: Vec<u16> = text.encode_utf16().collect();
+            u.splice(c.range, c.new.encode_utf16());
+            u.insert(c.select.start, u16::from(b'^'));
+            String::from_utf16(&u).unwrap()
+        };
+        assert_eq!(quit("> a\n> ^"), "> a\n\n^");
+        assert_eq!(quit("> a\r\n> ^"), "> a\r\n\r\n^");
+        assert_eq!(quit("> > a\n> > ^"), "> > a\n>\n> ^");
+        assert_eq!(quit("> a\n> ^\ntext"), "> a\n\n^\n\ntext");
+        assert_eq!(quit("> ^"), "^");
+        assert_eq!(quit("> a\n> ^\n> b"), "none");
+        assert_eq!(quit("> a^"), "none");
+        assert_eq!(quit("> ```\n> ^\n> ```"), "none");
     }
 
     #[test]
