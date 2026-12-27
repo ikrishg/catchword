@@ -3,6 +3,8 @@
 //! The rule everywhere: never replace bytes on disk that have not been seen
 //! and compared first, and never drop either side of a conflict.
 
+use crate::text::Text;
+use std::cell::RefCell;
 use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, Write};
@@ -16,6 +18,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const BOM: &[u8] = b"\xEF\xBB\xBF";
 /// Larger files are refused instead of freezing the app.
 pub const MAX_BYTES: u64 = 32 << 20;
+
+/// A test build opens anything, to measure what the view does with it.
+fn most() -> u64 {
+    if cfg!(feature = "dev") { u64::MAX - 1 } else { MAX_BYTES }
+}
 /// How long a save from here is protected from a program with an older copy.
 const RECENT: Duration = Duration::from_secs(120);
 
@@ -24,6 +31,8 @@ pub struct Doc {
     path: PathBuf,
     /// The exact bytes on disk that the text in the window is based on.
     base: Vec<u8>,
+    /// A text that is known to be the same as `base`, which makes `dirty` quick.
+    seen: RefCell<Option<Text>>,
     bom: bool,
     crlf: bool,
     locked: Option<Locked>,
@@ -86,7 +95,8 @@ impl Doc {
             None => (String::from_utf8_lossy(&base).into_owned(), Some(Locked::NotUtf8)),
         };
         let lines = text.matches('\n').count();
-        let mut doc = Doc { path, bom: base.starts_with(BOM), crlf: lines > 0 && text.matches("\r\n").count() * 2 > lines, base, locked, kept: kept.to_owned(), before: None };
+        let mut doc =
+            Doc { path, bom: base.starts_with(BOM), seen: RefCell::new(None), crlf: lines > 0 && text.matches("\r\n").count() * 2 > lines, base, locked, kept: kept.to_owned(), before: None };
         doc.check_lock();
         Ok((doc, text))
     }
@@ -123,6 +133,31 @@ impl Doc {
         }
         v.extend_from_slice(text.as_bytes());
         v
+    }
+
+    fn set_base(&mut self, b: Vec<u8>) -> Vec<u8> {
+        self.seen.take();
+        std::mem::replace(&mut self.base, b)
+    }
+
+    /// `dirty`, for a text of any length after every key: what it shares with
+    /// one that was the same as the file is not read again.
+    pub fn changed(&self, text: &Text) -> bool {
+        if self.locked == Some(Locked::NotUtf8) {
+            return false;
+        }
+        let head = if self.bom { BOM.len() } else { 0 };
+        if self.base.len() != text.len() + head {
+            return true;
+        }
+        if let Some(t) = &*self.seen.borrow() {
+            return t != text;
+        }
+        let same = self.base.get(head..).is_some_and(|b| *text == *b);
+        if same {
+            *self.seen.borrow_mut() = Some(text.clone());
+        }
+        !same
     }
 
     pub fn dirty(&self, text: &str) -> bool {
@@ -188,7 +223,7 @@ impl Doc {
 
     fn agree(&mut self, disk: Vec<u8>) {
         self.bom = disk.starts_with(BOM);
-        self.base = disk;
+        self.set_base(disk);
     }
 
     pub fn save(&mut self, text: &str) -> io::Result<Saved> {
@@ -210,7 +245,7 @@ impl Doc {
         }
         match self.write(&new)? {
             Wrote::Done => {
-                let old = std::mem::replace(&mut self.base, new);
+                let old = self.set_base(new);
                 let first = self.before.take().filter(|(_, at)| at.elapsed() < RECENT).map_or(old, |(b, _)| b);
                 self.before = Some((first, Instant::now()));
                 Ok(Saved::Written)
@@ -260,7 +295,7 @@ impl Doc {
                     self.keep(&disk)?;
                 }
                 // The person chose the window's text, so its BOM stays as it was.
-                self.base = disk;
+                self.set_base(disk);
                 self.save(text)
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -273,7 +308,7 @@ impl Doc {
                 };
                 f.write_all(&new)?;
                 f.sync_all()?;
-                self.base = new;
+                self.set_base(new);
                 Ok(Saved::Written)
             }
             Err(e) => Err(e),
@@ -298,7 +333,7 @@ impl Doc {
         }
         write_new(&to, &new, true)?;
         self.path = fs::canonicalize(&to)?;
-        self.base = new;
+        self.set_base(new);
         self.before = None;
         self.locked = None;
         self.check_lock();
@@ -464,9 +499,9 @@ fn read(path: &Path) -> io::Result<Vec<u8>> {
     if !meta.is_file() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a file"));
     }
-    let mut v = Vec::with_capacity(meta.len().min(MAX_BYTES) as usize + 1);
-    f.take(MAX_BYTES + 1).read_to_end(&mut v)?;
-    if v.len() as u64 > MAX_BYTES {
+    let mut v = Vec::with_capacity(meta.len().min(most()) as usize + 1);
+    f.take(most() + 1).read_to_end(&mut v)?;
+    if v.len() as u64 > most() {
         return Err(io::Error::new(io::ErrorKind::FileTooLarge, "over 32 MB"));
     }
     Ok(v)

@@ -152,20 +152,34 @@ fn step(cmd: &str, rest: &str) -> f64 {
         "redo" => {
             v.step(true);
         }
-        "select" => v.setSelectedRange(NSRange::new(n()[0] as usize, n()[1] as usize)),
+        "select" => {
+            let (a, k) = (n()[0] as usize, n()[1] as usize);
+            v.reach(a..a);
+            v.choose(a, a + k);
+        }
+        "chosen" => println!("chosen {:?} of {} agrees={}", v.chosen(), v.units(), v.agrees()),
+        "heads" => println!("{} headings, last {:?}", v.head_count(), v.head(v.head_count().wrapping_sub(1))),
+        "goheading" => p.go_to(n()[0] as usize),
+        "goline" => p.go_line(n()[0] as usize, ""),
         "scroll" => {
-            let h = v.frame().size.height - v.visibleRect().size.height;
-            v.scrollPoint(NSPoint::new(0.0, h * n()[0]));
+            let t = Instant::now();
+            let d = v.enclosingScrollView().and_then(|s| s.documentView()).unwrap();
+            let h = d.frame().size.height - v.visibleRect().size.height;
+            d.scrollPoint(NSPoint::new(0.0, h * n()[0]));
+            p.window.displayIfNeeded();
+            println!("scrolled in {:.1?}", t.elapsed());
         }
         "smooth" => {
             // Every frame of a scroll through the whole file.
             let (mut worst, mut slow, mut frames) = (0.0f64, 0, 0);
-            let mut y = 0.0;
+            let d = v.enclosingScrollView().and_then(|s| s.documentView()).unwrap();
+            // From where the page is now.
+            let mut y = d.visibleRect().origin.y;
             let rep = v.bitmapImageRepForCachingDisplayInRect(v.visibleRect()).unwrap();
-            println!("height {}", v.frame().size.height);
-            while y < v.frame().size.height && frames < 3000 {
+            println!("height {}", d.frame().size.height);
+            while y < d.frame().size.height && frames < 3000 {
                 let t = Instant::now();
-                v.scrollPoint(NSPoint::new(0.0, y));
+                d.scrollPoint(NSPoint::new(0.0, y));
                 let r = v.visibleRect();
                 v.cacheDisplayInRect_toBitmapImageRep(r, &rep);
                 let ms = t.elapsed().as_secs_f64() * 1000.0;
@@ -223,7 +237,7 @@ fn step(cmd: &str, rest: &str) -> f64 {
                 seed ^= seed << 17;
                 (seed % k.max(1) as u64) as usize
             };
-            let start = v.text();
+            let start = v.whole();
             let parts = ["a", "|", "**", "`", "```", "- [ ] ", "# ", "\n", "> ", "| a | b |", "[x](y)", "नि", "👩🏽‍💻", " ", "| - | - |", "---", "\t", "~~", "1. "];
             let keys = [
                 c"insertNewline:",
@@ -248,17 +262,27 @@ fn step(cmd: &str, rest: &str) -> f64 {
                     use std::io::Write;
                     let mut f = std::fs::OpenOptions::new().append(true).create(true).open(format!("{t}.log")).unwrap();
                     let r = NSTextInputClient::selectedRange(&***v);
-                    writeln!(f, "{}", serde_json::json!([s, r.location, r.length, v.text().to_string()])).unwrap();
+                    writeln!(f, "{}", serde_json::json!([s, r.location, r.length, v.whole().whole()])).unwrap();
                 }
             };
             for _ in 0..times {
                 v.close_step();
                 if let Some(t) = &trail {
-                    std::fs::write(t, &*v.text()).unwrap();
+                    std::fs::write(t, v.whole().whole()).unwrap();
                     let s = NSTextInputClient::selectedRange(&***v);
                     std::fs::write(format!("{t}.sel"), format!("{} {}", s.location, s.length)).unwrap();
                 }
-                let len = v.text().encode_utf16().count();
+                let len = v.units();
+                // Often close to what is there, else everywhere in a long file.
+                let far = rnd(3) == 0;
+                let place = |k: usize| {
+                    if v.is_long() && !far {
+                        let r = v.in_view();
+                        r.start + k % (r.len() + 1)
+                    } else {
+                        k
+                    }
+                };
                 match rnd(13) {
                     // Any command of the menus.
                     10.. => {
@@ -275,11 +299,14 @@ fn step(cmd: &str, rest: &str) -> f64 {
                     3 | 4 => {
                         let a = rnd(len + 1);
                         said(format!("select {a}"));
-                        v.setSelectedRange(NSRange::new(a, 0));
+                        let a = place(a);
+                        v.choose(a, a);
                     }
                     5 => {
                         let a = rnd(len + 1);
-                        v.setSelectedRange(NSRange::new(a, rnd((len - a).min(40) + 1)));
+                        let a = place(a).min(len);
+                        let more = if v.is_long() && rnd(40) == 0 { 300_000 } else { 40 };
+                        v.choose(a, a + rnd((len - a).min(more) + 1));
                     }
                     6 => {
                         let b = v.box_points();
@@ -299,24 +326,27 @@ fn step(cmd: &str, rest: &str) -> f64 {
                 }
                 said("then".into());
                 if let Some(t) = &trail {
-                    std::fs::write(format!("{t}.now"), &*v.text()).unwrap();
+                    std::fs::write(format!("{t}.now"), v.whole().whole()).unwrap();
                 }
                 if rnd(4) == 0 {
-                    let h = (v.frame().size.height - v.visibleRect().size.height).max(0.0);
-                    v.scrollPoint(NSPoint::new(0.0, h * rnd(100) as f64 / 100.0));
+                    let doc = v.enclosingScrollView().and_then(|s| s.documentView()).unwrap();
+                    let h = (doc.frame().size.height - v.visibleRect().size.height).max(0.0);
+                    doc.scrollPoint(NSPoint::new(0.0, h * rnd(100) as f64 / 100.0));
                     v.cacheDisplayInRect_toBitmapImageRep(v.visibleRect(), &rep);
                 }
-                v.point_of(rnd(len + 1));
-                v.spoken(NSRange::new(0, len));
+                let own = v.storage().length();
+                v.point_of(rnd(own + 1));
+                v.spoken(NSRange::new(0, own));
+                assert!(v.agrees(), "the view shows what the text says");
             }
             while v.step(false) {
                 if let Some(t) = &trail {
-                    std::fs::write(format!("{t}.now"), &*v.text()).unwrap();
+                    std::fs::write(format!("{t}.now"), v.whole().whole()).unwrap();
                     let s = NSTextInputClient::selectedRange(&***v);
                     std::fs::write(format!("{t}.sel"), format!("{} {}", s.location, s.length)).unwrap();
                 }
             }
-            println!("fuzz {rest}: back to the start = {}", v.text() == start);
+            println!("fuzz {rest}: back to the start = {}", v.whole() == start);
         }
         "find" => {
             let i = NSMenuItem::new(mtm);
@@ -445,7 +475,7 @@ fn step(cmd: &str, rest: &str) -> f64 {
         }
         "settings" => crate::settings::show(mtm),
         "save" => println!("saved {}", p.save()),
-        "text" => println!("{:?}", v.text()),
+        "text" => println!("{:?}", v.whole().whole()),
         "at" => {
             let s = NSTextInputClient::selectedRange(&***v);
             let u: Vec<u16> = v.text().encode_utf16().collect();
@@ -457,7 +487,7 @@ fn step(cmd: &str, rest: &str) -> f64 {
             );
         }
         "state" => println!("{} edited={} editable={}", p.state(), w.isDocumentEdited(), v.isEditable()),
-        "same" => println!("same as {rest}: {}", std::fs::read(rest).unwrap() == v.text().as_bytes()),
+        "same" => println!("same as {rest}: {}", std::fs::read(rest).unwrap() == v.whole().whole().as_bytes()),
         "id" => println!("window {}", w.windowNumber()),
         "shot" => {
             w.displayIfNeeded();

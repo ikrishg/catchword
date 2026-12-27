@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// A part has at least this many bytes, if the text is that long.
-pub const PART: usize = 32 << 10;
+pub const PART: usize = 16 << 10;
 /// From here on a part is cut inside its last block.
 const MOST: usize = 64 << 10;
 
@@ -76,6 +76,8 @@ pub struct Part {
     pub units: usize,
     inside: Open,
     facts: Option<Arc<Facts>>,
+    /// How many headings, so that counting them is quick.
+    heads: usize,
     /// Never used again for another part, or for this one after a change.
     id: u64,
 }
@@ -83,7 +85,12 @@ pub struct Part {
 impl Part {
     fn new(text: &Text, r: Range<usize>, inside: Open) -> Part {
         static N: AtomicU64 = AtomicU64::new(0);
-        Part { len: r.len(), units: text.unit_of(r.end) - text.unit_of(r.start), inside, facts: None, id: N.fetch_add(1, Ordering::Relaxed) }
+        Part { len: r.len(), units: text.unit_of(r.end) - text.unit_of(r.start), inside, facts: None, heads: 0, id: N.fetch_add(1, Ordering::Relaxed) }
+    }
+
+    fn know(&mut self, f: Option<Arc<Facts>>) {
+        self.heads = f.as_ref().map_or(0, |f| f.headings.len());
+        self.facts = f;
     }
 
     pub fn lead(&self) -> &str {
@@ -741,7 +748,7 @@ impl Book {
             }
             Done::Facts(mut f) => {
                 for p in self.parts.iter_mut().filter(|p| p.facts.is_none()) {
-                    p.facts = f.remove(&p.id);
+                    p.know(f.remove(&p.id));
                 }
             }
         }
@@ -761,7 +768,8 @@ impl Book {
         let mut at = 0;
         for p in &mut self.parts {
             if at < r.end && at + p.len > r.start && p.facts.is_none() {
-                p.facts = Some(Arc::new(facts(&self.text.string(at..at + p.len), p.inside.as_ref().map_or("", |i| &i.lead), self.extras)));
+                let f = facts(&self.text.string(at..at + p.len), p.lead(), self.extras);
+                p.know(Some(Arc::new(f)));
             }
             at += p.len;
         }
@@ -812,16 +820,18 @@ impl Book {
     }
 
     pub fn head_count(&self) -> usize {
-        self.each().map(|(_, f)| f.headings.len()).sum()
+        self.parts.iter().map(|p| p.heads).sum()
     }
 
     pub fn head(&self, n: usize) -> Option<Head> {
-        let mut left = n;
-        for (at, f) in self.each() {
-            if let Some((u, level, text)) = f.headings.get(left) {
+        let (mut left, mut at) = (n, 0);
+        for p in &self.parts {
+            if left < p.heads {
+                let (u, level, text) = p.facts.as_ref()?.headings.get(left)?;
                 return Some(Head { at: at + u, level: *level, text: self.said(text) });
             }
-            left -= f.headings.len();
+            left -= p.heads;
+            at += p.units;
         }
         None
     }
@@ -832,7 +842,15 @@ impl Book {
 
     /// How many headings start before a unit.
     pub fn heads_before(&self, unit: usize) -> usize {
-        self.each().take_while(|(at, _)| *at < unit).map(|(at, f)| f.headings.partition_point(|h| at + h.0 < unit)).sum()
+        let (mut n, mut at) = (0, 0);
+        for p in &self.parts {
+            if at + p.units > unit {
+                return n + p.facts.as_ref().map_or(0, |f| f.headings.partition_point(|h| at + h.0 < unit));
+            }
+            n += p.heads;
+            at += p.units;
+        }
+        n
     }
 
     /// Where the text of a footnote is.
@@ -893,7 +911,8 @@ impl Book {
         let (i, start) = self.part_at(byte);
         let (mut a, mut z) = (start, start + self.parts.get(i).map_or(0, |p| p.len));
         let (mut lo, mut hi) = (i, i + 1);
-        while z - a < size && (lo > 0 || hi < self.parts.len()) {
+        let least = size / 4;
+        while z - a < size && (lo > 0 || hi < self.parts.len()) || lo > 0 && byte - a < least || hi < self.parts.len() && z - byte < least {
             if hi < self.parts.len() && (lo == 0 || z - byte.min(z) <= byte - a) {
                 z += self.parts[hi].len;
                 hi += 1;

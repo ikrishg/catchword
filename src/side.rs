@@ -375,7 +375,7 @@ impl Side {
             }
             Show::Outline => {
                 let Some(p) = i.page.upgrade() else { return };
-                let parsed = p.view.parsed();
+                let heads = p.view.heads();
                 // Each heading goes under the last one that is above its level.
                 let mut stack: Vec<(u8, Vec<Retained<Node>>, Option<Retained<Node>>)> = vec![(0, Vec::new(), None)];
                 let close = |stack: &mut Vec<(u8, Vec<Retained<Node>>, Option<Retained<Node>>)>| {
@@ -383,7 +383,7 @@ impl Side {
                         let _ = n.ivars().kids.set(kids);
                     }
                 };
-                for (k, h) in parsed.headings.iter().enumerate() {
+                for (k, h) in heads.iter().enumerate() {
                     while stack.last().is_some_and(|s| s.0 >= h.level) {
                         close(&mut stack);
                     }
@@ -425,7 +425,10 @@ impl Side {
         let Some(p) = i.page.upgrade() else { return };
         let here = p.view.around().0;
         let path = p.path();
-        let row = (0..i.list.numberOfRows()).find(|r| {
+        let all = i.list.numberOfRows();
+        // With everything open, a heading's row has its number. A long file has very many.
+        let guess = here.map(|h| h as isize).filter(|r| i.show.get() == Show::Outline && *r < all);
+        let row = guess.into_iter().chain(if all > 5000 && i.show.get() == Show::Outline { 0..0 } else { 0..all }).find(|r| {
             let n = i.list.itemAtRow(*r);
             n.as_ref().and_then(|n| n.downcast_ref::<Node>()).is_some_and(|n| match i.show.get() {
                 Show::Outline => n.ivars().at.is_some() && n.ivars().at == here,

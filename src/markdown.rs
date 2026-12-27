@@ -211,14 +211,21 @@ pub struct Parsed {
     pub starts: Vec<usize>,
     pub tables: Vec<Table>,
     pub headings: Vec<Heading>,
+    /// The headings of the whole file, where this is a part of one with a contents list.
+    pub toc: Option<Vec<Heading>>,
 }
 
 impl Parsed {
     /// The headings for a table of contents: all but a title that stands alone
     /// at the top, which would only name the page it is on.
     pub fn contents(&self) -> std::ops::Range<usize> {
-        let title = self.headings.first().is_some_and(|h| h.level == 1) && self.headings.len() > 1 && self.headings[1..].iter().all(|h| h.level > 1);
-        usize::from(title)..self.headings.len()
+        let all = self.toc.as_ref().unwrap_or(&self.headings);
+        let title = all.first().is_some_and(|h| h.level == 1) && all.len() > 1 && all[1..].iter().all(|h| h.level > 1);
+        usize::from(title)..all.len()
+    }
+
+    pub fn list(&self) -> &[Heading] {
+        &self.toc.as_ref().unwrap_or(&self.headings)[self.contents()]
     }
 
     /// The lines that are drawn as one thing with this one, or only itself.
@@ -1279,7 +1286,7 @@ fn finish(text: &str, raw: Vec<Raw>, tables: Vec<Table>, headings: Vec<Heading>)
         starts.push(at);
         at += len + (l.next - l.end);
     }
-    Parsed { lines, starts, tables, headings }
+    Parsed { lines, starts, tables, headings, toc: None }
 }
 
 /// The source of a picture at another size, in per cent of its own.

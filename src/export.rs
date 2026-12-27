@@ -53,7 +53,7 @@ fn key(s: &'static CFString) -> &'static NSString {
 impl Page {
     fn heading_title(&self) -> String {
         let name = self.path().file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        html::title(&self.view.parsed(), &name)
+        self.view.head(0).map_or(name, |h| h.text)
     }
 
     /// Pages as they would be printed, with links and bookmarks.
@@ -144,7 +144,7 @@ impl Page {
 
     pub fn html(&self, to: &Path, styled: bool) -> io::Result<()> {
         self.view.finish_composing();
-        let text = self.view.text();
+        let text = self.view.whole().whole();
         let own = self.path();
         let dir = own.parent().unwrap_or(Path::new("/")).to_owned();
         let there = to.parent().unwrap_or(Path::new("/")).to_owned();
@@ -278,7 +278,7 @@ impl Page {
             return app::alert("Pandoc isn’t on this Mac.", "Catchword uses it for this format. It is free, from pandoc.org.");
         };
         self.view.finish_composing();
-        let (text, title, web) = (self.view.text().to_string(), self.heading_title(), self.view.core().web.get());
+        let (text, title, web) = (self.view.whole().whole(), self.heading_title(), self.view.core().web.get());
         let dir = self.path().parent().unwrap_or(Path::new("/")).to_owned();
         let (to, me) = (to.to_owned(), app::Tag::of(self));
         self.note(&format!("Making the {} file…", f.0));
