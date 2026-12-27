@@ -300,6 +300,7 @@ fn step(cmd: &str, rest: &str) -> f64 {
                 c"moveRight:",
                 c"tickLine:",
                 c"deleteWordBackward:",
+                c"deleteToBeginningOfLine:",
                 c"moveWordLeft:",
                 c"moveToEndOfDocument:",
             ];

@@ -156,6 +156,29 @@ pub fn styled_at(p: &Parsed, at: usize) -> Range<usize> {
     }
 }
 
+/// What Command-Delete takes away with the cursor at `at`: back to the start
+/// of its line on screen, `from`, but never into the line before, its list
+/// mark or quote, or the cell before. At the start of a line only the line
+/// break goes, and nothing where a mark or a cell begins.
+pub fn to_line_start(p: &Parsed, at: usize, from: usize, source: bool) -> Option<Range<usize>> {
+    let i = p.line_at(at);
+    let (l, s) = (p.lines.get(i)?, p.starts[i]);
+    let rel = at.checked_sub(s)?;
+    let edge = s + match l.cells.iter().find(|c| c.outer.end >= rel) {
+        _ if source => 0,
+        Some(c) if c.inner.start <= rel => c.inner.start,
+        Some(_) => return None,
+        None if l.cells.is_empty() => l.prefix.min(rel),
+        None => return None,
+    };
+    let start = if from < at { from.max(edge) } else { edge };
+    if start < at {
+        return Some(start..at);
+    }
+    let bare = source || l.cells.is_empty() && l.prefix == 0;
+    (rel == 0 && bare && i > 0).then(|| s - (p.lines[i - 1].full - p.lines[i - 1].len)..s)
+}
+
 /// Runs that touch each other, around a place, if any of them is styled.
 fn styled(l: &Line, rel: usize) -> Option<Range<usize>> {
     let k = l.runs.iter().position(|r| r.range.start <= rel && rel <= r.range.end && r.flags != MARK)?;
@@ -762,6 +785,45 @@ mod tests {
         } else {
             format!("{}^{}^{}", cut(0..c.select.start), cut(c.select.clone()), cut(c.select.end..u.len()))
         }
+    }
+
+    /// Command-Delete at `^`, where the line on screen starts at `from` (or the line's start).
+    fn cut_line(src: &str, from: Option<usize>, source: bool) -> String {
+        let at = len(src.split('^').next().unwrap());
+        let text = src.replace('^', "");
+        let p = parse(&text);
+        let from = from.unwrap_or(p.starts[p.line_at(at)]);
+        let Some(r) = to_line_start(&p, at, from, source) else { return "none".into() };
+        let mut u: Vec<u16> = text.encode_utf16().collect();
+        u.splice(r.clone(), []);
+        let u2 = String::from_utf16(&u).unwrap();
+        let k = String::from_utf16(&u[..r.start]).unwrap().len();
+        format!("{}^{}", &u2[..k], &u2[k..])
+    }
+
+    #[test]
+    fn command_delete_keeps_to_its_line() {
+        let long = "first line with **bold** and `code` and [a link](http://example.com/long/path) text\n";
+        assert_eq!(cut_line(&format!("{long}sec^ond line"), None, false), format!("{long}^ond line"));
+        // At the start of a line only the line break goes.
+        assert_eq!(cut_line(&format!("{long}^second"), None, false), format!("{}^second", long.trim_end()));
+        assert_eq!(cut_line("a **b**\r\n^c", None, false), "a **b**^c");
+        assert_eq!(cut_line("^a", None, false), "none");
+        // Never into the line before, wherever the Mac thinks the line starts.
+        assert_eq!(cut_line("a **b**\nc^d", Some(2), false), "a **b**\n^d");
+        // A wrapped line: back to where it starts on screen.
+        assert_eq!(cut_line("one two three", Some(4), false), "one ^");
+        assert_eq!(cut_line("one two three^", Some(4), false), "one ^");
+        // A list mark stays, and at the start of an item nothing goes.
+        assert_eq!(cut_line("- a\n- it^em", None, false), "- a\n- ^em");
+        assert_eq!(cut_line("- a\n- ^item", None, false), "none");
+        assert_eq!(cut_line("> - [ ] do ^it", None, false), "> - [ ] ^it");
+        // In a table, the cell before stays.
+        assert_eq!(cut_line("| a | b^c |\n|---|---|", None, false), "| a | ^c |\n|---|---|");
+        assert_eq!(cut_line("| a | ^bc |\n|---|---|", None, false), "none");
+        // Source: every character shows.
+        assert_eq!(cut_line("x\n- it^em", None, true), "x\n^em");
+        assert_eq!(cut_line("x\n^- item", None, true), "x^- item");
     }
 
     const BOLD: Cmd = Cmd::Wrap("**", "**");
