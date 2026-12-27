@@ -139,6 +139,13 @@ fn contents(p: &Parsed, names: &[String]) -> String {
     out + "</nav>\n"
 }
 
+/// A few words that a browser would put on two lines when the cell beside them
+/// is long, though the page has room for them.
+fn short(cell: &[Event]) -> bool {
+    let words: String = cell.iter().filter_map(|e| if let Event::Text(t) | Event::Code(t) = e { Some(&**t) } else { None }).collect();
+    words.chars().count() <= 16 && words.contains([' ', '-'])
+}
+
 pub fn body(text: &str, extras: Extras, hooks: &Hooks) -> String {
     let p = parse_with(text, extras);
     let names = slugs(&p.headings);
@@ -155,6 +162,8 @@ pub fn body(text: &str, extras: Extras, hooks: &Hooks) -> String {
     // How deep in blocks the reader is, and whether the outermost one of them
     // runs from right to left, as its first line does in the window.
     let (mut deep, mut rtl) = (0usize, false);
+    // Where the words of the table cell being read begin.
+    let mut cell = 0;
     let line = |byte: usize| calm[..byte].matches('\n').count();
     for (e, at) in Parser::new_ext(&calm, o).into_offset_iter() {
         let mut closes = false;
@@ -252,6 +261,17 @@ pub fn body(text: &str, extras: Extras, hooks: &Hooks) -> String {
                     Some(m) => Event::InlineHtml(m.into()),
                     None => Event::Code(format!("$${t}$$").into()),
                 });
+            }
+            Event::Start(Tag::TableCell) => {
+                out.push(e);
+                cell = out.len();
+            }
+            Event::End(TagEnd::TableCell) => {
+                if short(&out[cell..]) {
+                    out.insert(cell, raw("<span class=\"short\">".into()));
+                    out.push(raw("</span>".into()));
+                }
+                out.push(e);
             }
             e => out.push(e),
         }
@@ -357,6 +377,10 @@ mod tests {
             "<div dir=\"rtl\">\n<h1 id=\"שלום\">שלום</h1>\n</div>\n<div dir=\"rtl\">\n<blockquote class=\"alert tip\">\n<p class=\"alert-title\">Tip</p>\n<p>עולם</p>\n</blockquote>\n</div>\n<p>x</p>\n"
         );
         assert_eq!(h("- א\n\n  ```\n  b\n  ```"), "<div dir=\"rtl\">\n<ul>\n<li>\n<p>א</p>\n<pre dir=\"ltr\"><code>b\n</code></pre>\n</li>\n</ul>\n</div>\n");
+        assert_eq!(
+            h("|a|b|\n|-|-|\n|alpha 1|a sentence far too long to hold on one line|"),
+            "<table><thead><tr><th>a</th><th>b</th></tr></thead><tbody>\n<tr><td><span class=\"short\">alpha 1</span></td><td>a sentence far too long to hold on one line</td></tr>\n</tbody></table>\n"
+        );
         let hooks = Hooks { picture: &|s| Some(format!("new/{s}")), ..PLAIN };
         assert_eq!(body("![a](b.png) <img src=\"c.png\">", Extras::default(), &hooks), "<p><img src=\"new/b.png\" alt=\"a\" /> <img src=\"new/c.png\"></p>\n");
     }
