@@ -793,6 +793,11 @@ impl TextView {
         if r.is_empty() || !cut {
             self.reach(r.start..r.start);
             self.choose(r.start, if r.len() < 16_000 { r.end } else { r.start });
+            if self.core().wide.get().is_some() {
+                // Still more than the view holds: where it begins, and not the
+                // part of it that is in the view.
+                self.choose(r.start, r.start);
+            }
             return false;
         }
         self.change(r, "", None)

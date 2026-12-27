@@ -202,7 +202,11 @@ impl TextView {
     /// A link around the selection, to the address on the pasteboard if there
     /// is one.
     pub fn make_link(&self) {
-        self.gather(false);
+        // The words go into the link, so all of them must be in the view.
+        if !self.gather_whole() {
+            NSBeep();
+            return;
+        }
         let s = self.selected();
         let words = self.slice(s.location..s.location + s.length);
         let url = |t: &str| {
