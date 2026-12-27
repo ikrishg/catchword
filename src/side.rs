@@ -103,6 +103,8 @@ pub struct Ivars {
     page: Weak<Page>,
     list: Retained<NSOutlineView>,
     field: Retained<NSSearchField>,
+    /// Under the field when a search has found nothing.
+    none: Retained<NSTextField>,
     roots: RefCell<Vec<Retained<Node>>>,
     show: Cell<Show>,
     /// A search that has been overtaken stops when this moves on.
@@ -270,7 +272,8 @@ impl Side {
     pub fn new(mtm: MainThreadMarker, page: Weak<Page>, frame: NSRect) -> Retained<Side> {
         let list = NSOutlineView::new(mtm);
         let field = NSSearchField::new(mtm);
-        let s = Side::alloc(mtm).set_ivars(Ivars { page, list: list.clone(), field: field.clone(), roots: RefCell::default(), show: Cell::new(Show::Files), turn: Arc::default() });
+        let none = NSTextField::labelWithString(ns_string!("No results"), mtm);
+        let s = Side::alloc(mtm).set_ivars(Ivars { page, list: list.clone(), field: field.clone(), none: none.clone(), roots: RefCell::default(), show: Cell::new(Show::Files), turn: Arc::default() });
         // SAFETY: the designated initialiser.
         let s: Retained<Side> = unsafe { msg_send![super(s), initWithFrame: frame] };
         let col = NSTableColumn::initWithIdentifier(NSTableColumn::alloc(mtm), ns_string!("name"));
@@ -329,6 +332,11 @@ impl Side {
         scroll.setDrawsBackground(false);
         scroll.setDocumentView(Some(&list));
         s.addSubview(&scroll);
+        none.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        none.setFrame(NSRect::new(NSPoint::new(14.0, h - 62.0), NSSize::new(w - 28.0, 17.0)));
+        none.setAutoresizingMask(R::ViewWidthSizable | R::ViewMinYMargin);
+        none.setHidden(true);
+        s.addSubview(&none);
         list.sizeLastColumnToFit();
         s
     }
@@ -342,6 +350,7 @@ impl Side {
         i.show.set(what);
         i.turn.fetch_add(1, Ordering::Relaxed);
         i.field.setHidden(what != Show::Search);
+        i.none.setHidden(true);
         let b = self.bounds().size;
         if let Some(sc) = i.list.enclosingScrollView() {
             let top = if what == Show::Search { 42.0 } else { 0.0 };
@@ -499,6 +508,7 @@ impl Side {
         let (Some(root), false) = (app::folder(), words.trim().is_empty()) else {
             i.roots.borrow_mut().clear();
             i.list.reloadData();
+            i.none.setHidden(true);
             return;
         };
         let (count, page) = (i.turn.clone(), i.page.upgrade().map_or(0, |p| p.id));
@@ -544,7 +554,8 @@ impl Side {
                 let _ = n.ivars().kids.set(kids);
                 n
             })
-            .collect();
+            .collect::<Vec<_>>();
+        i.none.setHidden(!nodes.is_empty());
         i.roots.replace(nodes);
         i.list.reloadData();
         // SAFETY: nothing stands for every item.
