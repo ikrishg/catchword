@@ -585,7 +585,11 @@ impl Page {
 
     fn insert_pictures(&self, files: &[PathBuf], at: usize) {
         let at = if self.view.core().wide.get().is_some() {
-            self.view.gather(false);
+            // In place of the selection if it is all in the view, else where
+            // it begins, with nothing taken out.
+            if !self.view.gather_whole() {
+                self.view.gather(false);
+            }
             self.view.selected().location
         } else {
             at
