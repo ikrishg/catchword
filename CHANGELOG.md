@@ -22,6 +22,7 @@
 - Tab with several list items selected indents them all, instead of replacing them with a tab; in a quote the indent goes after the `>`
 - Return on an empty list item leaves a blank line, so the next paragraph is not part of the list; in a nested list it goes out one level
 - Return on an empty line at the end of a quote leaves the quote
+- Backspace at the start of a heading makes it a paragraph, instead of showing its `#`s
 
 ## 1.0.0
 
