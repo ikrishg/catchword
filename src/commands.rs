@@ -208,7 +208,20 @@ impl TextView {
             return;
         }
         let s = self.selected();
-        let words = self.slice(s.location..s.location + s.length);
+        let at = s.location..s.location + s.length;
+        match catchword::edit::link_at(&self.text(), &self.parsed(), at.clone()) {
+            Some(Ok(r)) => {
+                self.engage();
+                self.put_cursor(NSRange::new(r.start, r.len()));
+                return;
+            }
+            Some(Err(())) => {
+                NSBeep();
+                return;
+            }
+            None => {}
+        }
+        let words = self.slice(at);
         let url = |t: &str| {
             let t = t.trim();
             (["https://", "http://", "mailto:"].iter().any(|h| t.starts_with(h)) && !t.contains(char::is_whitespace)).then(|| t.to_owned())
