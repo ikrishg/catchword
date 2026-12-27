@@ -115,16 +115,18 @@ define_class!(
             self.ivars().view.load().is_some_and(|v| v.isEditable())
         }
 
+        /// Replace All asks for every match in turn: they are kept and made
+        /// at once when it is done, or each one would read the whole text again.
         #[unsafe(method(replaceCharactersInRange:withString:))]
         fn replace(&self, r: NSRange, s: &NSString) {
-            if let Some(v) = self.ivars().view.load() {
-                v.write(r.location..r.location + r.length, &plain(s));
-            }
+            self.ivars().waiting.borrow_mut().push((r.location..r.location + r.length, plain(s)));
         }
 
         #[unsafe(method(didReplaceCharacters))]
         fn replaced(&self) {
+            let waiting = std::mem::take(&mut *self.ivars().waiting.borrow_mut());
             if let Some(v) = self.ivars().view.load() {
+                v.write_all(waiting);
                 let at = v.chosen();
                 v.renew(at.start);
                 v.told();
@@ -172,6 +174,8 @@ define_class!(
 pub struct Asked {
     view: Weak<TextView>,
     text: RefCell<Retained<Words>>,
+    /// Replacements asked for and not yet made, in the order they were.
+    waiting: RefCell<Vec<(Range<usize>, String)>>,
 }
 
 /// The text a search reads, and the piece it is at, as UTF-16.
@@ -248,6 +252,30 @@ impl Words {
         // SAFETY: a plain initialiser of the superclass.
         unsafe { msg_send![super(w), init] }
     }
+}
+
+/// The replacements the find bar asked for, by where they are in the text as
+/// it was before any of them, from the start on. The bar asks from the end
+/// back, so that each place is still right; from the start on, each place is
+/// after the ones before it were made. None if they overlap.
+fn in_order(mut asked: Vec<(Range<usize>, String)>) -> Option<Vec<(Range<usize>, String)>> {
+    if asked.windows(2).all(|w| w[1].0.end <= w[0].0.start) {
+        asked.reverse();
+        return Some(asked);
+    }
+    let mut moved = 0isize;
+    let mut end = 0;
+    for (r, s) in &mut asked {
+        let start = r.start as isize - moved;
+        if start < end as isize {
+            return None;
+        }
+        let grown = units(s) as isize - r.len() as isize;
+        *r = start as usize..(start as usize + r.len());
+        end = r.end;
+        moved += grown;
+    }
+    Some(asked)
 }
 
 fn to_ns(r: Range<usize>) -> NSRange {
@@ -356,7 +384,7 @@ impl TextView {
             && let Some(scroll) = self.enclosingScrollView()
         {
             let client: Retained<Finder> = {
-                let c = Finder::alloc(mtm).set_ivars(Asked { view: Weak::from_retained(&self.retain_self()), text: RefCell::new(Words::new(Text::default())) });
+                let c = Finder::alloc(mtm).set_ivars(Asked { view: Weak::from_retained(&self.retain_self()), text: RefCell::new(Words::new(Text::default())), waiting: RefCell::default() });
                 // SAFETY: a plain initialiser of the superclass.
                 unsafe { msg_send![super(c), init] }
             };
@@ -679,6 +707,45 @@ impl TextView {
             core.note_step(e, r);
         }
         self.noted();
+    }
+
+    /// Makes the replacements the find bar asked for, as one change and one
+    /// step to undo. The text is read and written once, however many there are.
+    fn write_all(&self, asked: Vec<(Range<usize>, String)>) {
+        let Some(first) = asked.first().map(|(r, _)| r.clone()) else { return };
+        match in_order(asked.clone()) {
+            Some(list) => self.write_list(&list, first),
+            // Each as it was asked for, as before.
+            None => asked.iter().for_each(|(r, s)| self.write(r.clone(), s)),
+        }
+    }
+
+    fn write_list(&self, list: &[(Range<usize>, String)], sel: Range<usize>) {
+        let (Some(a), Some(z)) = (list.first().map(|e| e.0.start), list.last().map(|e| e.0.end)) else { return };
+        let core = self.core();
+        let made = core.book.borrow_mut().as_mut().map(|b| {
+            let old = b.text.slice(a..z);
+            let mut new = Vec::with_capacity(old.len());
+            let mut at = a;
+            for (r, s) in list {
+                new.extend_from_slice(&old[at - a..r.start - a]);
+                new.extend(s.encode_utf16());
+                at = r.end;
+            }
+            new.extend_from_slice(&old[at - a..]);
+            // A match that splits a character could not be put back whole.
+            let (Ok(text), true) = (String::from_utf16(&new), String::from_utf16(&old).is_ok()) else { return false };
+            let bytes = b.text.byte_of(a)..b.text.byte_of(z);
+            b.change(bytes, text.as_bytes());
+            core.note_step(Edit { at: a, old, new }, sel);
+            true
+        });
+        match made {
+            Some(true) => self.noted(),
+            // One at a time, from the end back, each made whole as before.
+            Some(false) => list.iter().rev().for_each(|(r, s)| self.write(r.clone(), s)),
+            None => {}
+        }
     }
 
     /// The find bar must ask for the text again.
