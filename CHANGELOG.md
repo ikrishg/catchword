@@ -9,6 +9,7 @@
 - A long file name is cut off before the outline button
 - A message at the foot of a narrow window is read whole, on more than one line
 - The page starts below the Find and Replace bar, and no longer shows through it
+- Tables keep to the text column; only one whose words cannot fit there uses the margins
 
 ## 1.0.0
 

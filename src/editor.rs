@@ -745,15 +745,17 @@ impl Core {
                 }
                 let gap = if self.narrow.get() { s * 0.55 } else { s * 1.5 };
                 let gaps = gap * (natural.len().max(1) - 1) as f64;
-                let want: f64 = natural.iter().sum::<f64>() + gaps;
                 let mut x0 = left + indent;
-                let mut room = column - indent;
-                if want > room {
-                    // Wide tables may use the right margin, then the left one.
+                let fits = column - indent;
+                let mut room = fits;
+                // A table keeps to the column, as code does. Only one that could
+                // not without cutting words may use the right margin, then the left.
+                let floor: f64 = least.iter().sum::<f64>() + gaps;
+                if floor > room {
                     let edge = if self.narrow.get() { s * 0.9 } else { s * 1.6 };
                     let right = (width - edge - x0).max(room);
                     let all = (width - 2.0 * edge).max(room);
-                    room = want.min(all);
+                    room = floor.min(all);
                     if room > right {
                         x0 = (width - edge - room).max(edge.min(x0));
                     }
@@ -770,7 +772,7 @@ impl Core {
                 if rtl {
                     // The first column stands on the right.
                     let wide: f64 = w.iter().sum::<f64>() + gaps;
-                    let from = if want > column - indent { x0 } else { left + column - indent - wide };
+                    let from = if wide > fits { x0 } else { left + column - indent - wide };
                     for (x, w) in x.iter_mut().zip(&w) {
                         *x = (from + wide - (*x - x0) - w).round();
                     }
