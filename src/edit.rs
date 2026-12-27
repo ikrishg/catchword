@@ -143,6 +143,87 @@ impl Text<'_> {
     }
 }
 
+/// The address to choose where Link is asked for on a link already there, as
+/// links cannot hold one another: an empty range in it where there is none to
+/// show. None where a new link may be made, and Err where neither will do.
+pub fn link_at(text: &str, p: &Parsed, sel: Range<usize>) -> Option<Result<Range<usize>, ()>> {
+    use pulldown_cmark::{Event, LinkType, Options, Parser, Tag};
+    let byte = |unit: usize| {
+        let mut n = 0;
+        text.char_indices()
+            .find(|(_, c)| {
+                let here = n;
+                n += c.len_utf16();
+                here >= unit
+            })
+            .map_or(text.len(), |x| x.0)
+    };
+    let unit = |byte: usize| len(&text[..byte]);
+    let (a, z) = (byte(sel.start), byte(sel.end));
+    // Within it, or holding some of it.
+    let meets = |r: &Range<usize>| a < r.end && r.start < z.max(a + 1) && !(a == z && a == r.start);
+    let o = Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_FOOTNOTES | Options::ENABLE_GFM | Options::ENABLE_MATH;
+    let mut events = Parser::new_ext(text, o).into_offset_iter();
+    while let Some((e, r)) = events.next() {
+        let (kind, image) = match e {
+            Event::Start(Tag::Link { link_type, .. }) => (link_type, false),
+            Event::Start(Tag::Image { link_type, .. }) => (link_type, true),
+            Event::FootnoteReference(_) if meets(&r) => return Some(Err(())),
+            _ => continue,
+        };
+        // A picture can be the words of a link, when all of it is chosen.
+        if !meets(&r) || image && a <= r.start && r.end <= z {
+            continue;
+        }
+        return Some(match kind {
+            LinkType::Inline => {
+                // Past the words, which may hold brackets of their own.
+                let mut words = r.start + if image { 2 } else { 1 };
+                for (_, inner) in events.by_ref().take_while(|x| x.1.start < r.end && x.1 != r) {
+                    words = words.max(inner.end);
+                }
+                address(&text[..r.end], words).map(|x| unit(x.start)..unit(x.end)).ok_or(())
+            }
+            LinkType::Autolink | LinkType::Email => Ok(unit(r.start + 1)..unit(r.end - 1)),
+            _ => Err(()),
+        });
+    }
+    // Addresses that are links with no marks, and links written in HTML.
+    let i = p.line_at(sel.start);
+    let (l, s) = (p.lines.get(i)?, p.starts[i]);
+    let from = sel.start.checked_sub(s)?;
+    let to = sel.end - s;
+    let run = l.runs.iter().find(|r| r.flags & LINK != 0 && r.flags & (MARK | SUP) == 0 && r.range.start < from && to.max(from) < r.range.end)?;
+    let range = s + run.range.start..s + run.range.end;
+    let said = &text[byte(range.start)..byte(range.end)];
+    Some(if said.contains("://") || said.starts_with("www.") || said.contains('@') { Ok(range) } else { Err(()) })
+}
+
+/// Where the address stands in `[words](address "title")`, `words` being at or
+/// before the end of the words.
+fn address(link: &str, words: usize) -> Option<Range<usize>> {
+    let mut at = words + link.get(words..)?.find("](")? + 2;
+    at += link[at..].len() - link[at..].trim_start_matches(|c: char| c.is_whitespace() || c == '>').len();
+    if let Some(r) = link[at..].strip_prefix('<') {
+        return Some(at + 1..at + 1 + r.find('>')?);
+    }
+    let (mut deep, mut escaped) = (0, false);
+    let end = link[at..].char_indices().find(|&(_, c)| {
+        if std::mem::take(&mut escaped) {
+            return false;
+        }
+        match c {
+            '\\' => escaped = true,
+            '(' => deep += 1,
+            ')' if deep == 0 => return true,
+            ')' => deep -= 1,
+            _ => return c.is_whitespace(),
+        }
+        false
+    })?;
+    Some(at..at + end.0)
+}
+
 /// The word at a place, or an empty range.
 pub fn word_at(text: &str, p: &Parsed, at: usize) -> Range<usize> {
     Text { u: text.encode_utf16().collect(), p, nl: "\n" }.word(at)
@@ -1584,6 +1665,45 @@ mod tests {
         assert_eq!(go("$$\na^\n$$\n", code), "none");
         // A block that is partly chosen is taken whole, inside a longer fence.
         assert_eq!(go("^x\n```\na^\n```\n", code), "````\n^x\n```\na\n```^\n````\n");
+    }
+
+    #[test]
+    fn a_link_is_never_put_inside_a_link() {
+        // `^` the cursor or the ends of the selection; the answer marked the same way.
+        let at = |src: &str| {
+            let parts: Vec<&str> = src.split('^').collect();
+            let a = len(parts[0]);
+            let z = if parts.len() == 3 { a + len(parts[1]) } else { a };
+            let text = parts.concat();
+            match link_at(&text, &parse(&text), a..z) {
+                None => "free".to_owned(),
+                Some(Err(())) => "no".to_owned(),
+                Some(Ok(r)) => {
+                    let u: Vec<u16> = text.encode_utf16().collect();
+                    let cut = |r: Range<usize>| String::from_utf16(&u[r]).unwrap();
+                    format!("{}^{}^{}", cut(0..r.start), cut(r.clone()), cut(r.end..u.len()))
+                }
+            }
+        };
+        assert_eq!(at("[^a](u) x\n"), "[a](^u^) x\n");
+        assert_eq!(at("[a^](u)"), "[a](^u^)");
+        assert_eq!(at("[a](u^)"), "[a](^u^)");
+        assert_eq!(at("^[a](u) x^"), "[a](^u^) x");
+        assert_eq!(at("x [a^ b](u) y"), "x [a b](^u^) y");
+        assert_eq!(at("x ^y [a^](u)"), "x y [a](^u^)");
+        assert_eq!(at("😀\r\n\r\n- > [**é^**](h(1) \"t\")\r\n"), "😀\r\n\r\n- > [**é**](^h(1)^ \"t\")\r\n");
+        assert_eq!(at("| [a^](<u v>) |\n|---|"), "| [a](<^u v^>) |\n|---|");
+        assert_eq!(at("[a^]()"), "[a](^^)");
+        assert_eq!(at("[^](u)"), "[](^u^)");
+        assert_eq!(at("![a^](p.png)"), "![a](^p.png^)");
+        assert_eq!(at("[![a^](p.png)](u)"), "[![a](p.png)](^u^)");
+        assert_eq!(at("<https://a.^b>"), "<^https://a.b^>");
+        assert_eq!(at("see https://a.^b now"), "see ^https://a.b^ now");
+        assert_eq!(at("[a^][r]\n\n[r]: u\n"), "no");
+        assert_eq!(at("x[^^1]\n\n[^1]: n\n"), "no");
+        for free in ["^[a](u)", "[a](u)^", "[a](u) ^x", "^![a](p.png)^", "see ^https://a.b^", "^see https://a.b^", "`[a^](u)`", "```\n[a^](u)\n```", "^", "a^"] {
+            assert_eq!(at(free), "free", "{free}");
+        }
     }
 
     #[test]
