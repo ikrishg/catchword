@@ -425,12 +425,7 @@ fn nest(t: &Text, sel: Range<usize>, back: bool) -> Option<Change> {
         if !(item || l.depth > 0 && l.kind != Kind::Blank) {
             return s;
         }
-        let mut q = 0;
-        for _ in 0..l.quote {
-            let Some(r) = s[q..].trim_start_matches([' ', '\t']).strip_prefix('>') else { break };
-            q = s.len() - r.strip_prefix(' ').unwrap_or(r).len();
-        }
-        let (q, rest) = s.split_at(q);
+        let (q, rest) = s.split_at(past_quote(&s, l.quote));
         if !back {
             return format!("{q}{}{rest}", " ".repeat(n));
         }
@@ -438,6 +433,76 @@ fn nest(t: &Text, sel: Range<usize>, back: bool) -> Option<Change> {
         let rest = if have == 0 { rest.strip_prefix('\t').unwrap_or(rest) } else { &rest[have..] };
         format!("{q}{rest}")
     }))
+}
+
+/// Bytes taken by the `>` marks at the start of a line.
+fn past_quote(s: &str, quote: u8) -> usize {
+    let mut q = 0;
+    for _ in 0..quote {
+        let Some(r) = s[q..].trim_start_matches([' ', '\t']).strip_prefix('>') else { break };
+        q = s.len() - r.strip_prefix(' ').unwrap_or(r).len();
+    }
+    q
+}
+
+/// What the line after an item starts with: the same mark, the next number,
+/// an empty box.
+pub fn next_mark(prefix: &str, marker: &Marker) -> String {
+    let mut p = prefix.to_owned();
+    match marker {
+        Marker::Task { at, .. } => p.replace_range(*at..*at + 1, " "),
+        Marker::Number(n) => {
+            let k: u64 = n.trim_end_matches(['.', ')']).parse().unwrap_or(0);
+            let new = format!("{}{}", k + 1, n.chars().next_back().unwrap_or('.'));
+            p = p.replacen(n.as_str(), &new, 1);
+        }
+        Marker::Note(_) => p.clear(),
+        Marker::Bullet => {}
+    }
+    p
+}
+
+/// A line left empty on purpose, with a blank line on any side where the
+/// neighbour would otherwise take it in. `bare` is what the blank lines hold.
+fn set_apart(t: &Text, i: usize, start: &str, bare: &str, above: bool) -> Change {
+    let (at, l) = (t.p.starts[i], &t.p.lines[i]);
+    let nl = t.nl;
+    let below = t.p.lines.get(i + 1).is_some_and(|n| n.kind != Kind::Blank);
+    let head = if above { format!("{bare}{nl}{start}") } else { start.to_owned() };
+    let cursor = at + len(&head);
+    let new = if below && above { format!("{head}{nl}{bare}") } else { head };
+    Change { range: at..at + l.len, new, select: cursor..cursor }
+}
+
+/// Return on an empty item: it goes out one level, and at the top the list
+/// ends, with a blank line so that what is typed next is not part of it.
+pub fn end_item(text: &str, p: &Parsed, i: usize) -> Change {
+    let t = Text { u: text.encode_utf16().collect(), p, nl: if text.contains("\r\n") { "\r\n" } else { "\n" } };
+    let l = &p.lines[i];
+    let line = t.line(i);
+    let q = &line[..past_quote(&line, l.quote)];
+    let indent = |s: &str, quote: u8| s[past_quote(s, quote)..].bytes().take_while(|b| matches!(b, b' ' | b'\t')).count();
+    let mine = indent(&line, l.quote);
+    if matches!(l.marker, Some(Marker::Note(_))) {
+        return set_apart(&t, i, q, q.trim_end(), false);
+    }
+    for j in (0..i).rev() {
+        let o = &p.lines[j];
+        if o.quote != l.quote || (o.depth == 0 && o.kind != Kind::Blank) {
+            break;
+        }
+        let s = t.line(j);
+        if let Some(m) = &o.marker
+            && indent(&s, o.quote) < mine
+        {
+            let new = next_mark(&t.get(p.starts[j]..p.starts[j] + o.prefix), m);
+            let at = p.starts[i];
+            let cursor = at + len(&new);
+            return Change { range: at..at + l.len, new, select: cursor..cursor };
+        }
+    }
+    let above = i > 0 && p.lines[i - 1].kind != Kind::Blank;
+    set_apart(&t, i, q, q.trim_end(), above)
 }
 
 fn wrap(t: &Text, sel: Range<usize>, a: &str, z: &str) -> Option<Change> {
@@ -919,6 +984,33 @@ mod tests {
         assert_eq!(go("1. a\n2. ^b^", IN), "1. a\n   2. ^b^");
         assert_eq!(go("^plain\ntext^", IN), "none");
         assert_eq!(go("```\n- ^a^\n```", IN), "none");
+    }
+
+    fn ended(src: &str) -> String {
+        let at = len(src.split('^').next().unwrap());
+        let text = src.replace('^', "");
+        let p = parse(&text);
+        let c = end_item(&text, &p, p.line_at(at));
+        let mut u: Vec<u16> = text.encode_utf16().collect();
+        u.splice(c.range, c.new.encode_utf16());
+        u.insert(c.select.start, u16::from(b'^'));
+        String::from_utf16(&u).unwrap()
+    }
+
+    #[test]
+    fn an_empty_item_ends_apart_from_the_list() {
+        assert_eq!(ended("- a\n- ^"), "- a\n\n^");
+        assert_eq!(ended("- a\r\n- ^"), "- a\r\n\r\n^");
+        assert_eq!(ended("1) a\n2) ^\n"), "1) a\n\n^\n");
+        assert_eq!(ended("- [x] a\n- [ ] ^"), "- [x] a\n\n^");
+        assert_eq!(ended("> - a\n> - ^"), "> - a\n>\n> ^");
+        assert_eq!(ended("- a\n- ^\n- c"), "- a\n\n^\n\n- c");
+        assert_eq!(ended("- a\n\n- ^"), "- a\n\n^");
+        assert_eq!(ended("- ^"), "^");
+        // Nested: one level out.
+        assert_eq!(ended("- a\n  - b\n  - ^"), "- a\n  - b\n- ^");
+        assert_eq!(ended("1. a\n   - b\n   - ^"), "1. a\n   - b\n2. ^");
+        assert_eq!(ended("> - a\n>   - b\n>   - ^"), "> - a\n>   - b\n> - ^");
     }
 
     #[test]

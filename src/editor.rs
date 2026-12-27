@@ -3587,31 +3587,27 @@ impl TextView {
         let units: Vec<u16> = self.text().encode_utf16().skip(at).take(l.prefix).collect();
         let prefix = String::from_utf16_lossy(&units);
         if l.marker.is_some() && l.prefix >= l.len {
-            // An empty item: the list ends here.
-            self.edit(NSRange::new(at, l.len), "", None);
+            // An empty item: out a level, or the list ends here.
+            self.make_change(catchword::edit::end_item(&self.text(), &p, i));
             return;
         }
         let quoted = l.quote > 0 && l.marker.is_none();
         let next = match &l.marker {
             _ if rel < l.prefix => String::new(),
-            Some(Marker::Task { at, .. }) => {
-                let mut p = prefix;
-                p.replace_range(*at..*at + 1, " ");
-                p
-            }
-            Some(Marker::Number(n)) => {
-                let k: u64 = n.trim_end_matches(['.', ')']).parse().unwrap_or(0);
-                let new = format!("{}{}", k + 1, n.chars().next_back().unwrap_or('.'));
-                prefix.replacen(n.as_str(), &new, 1)
-            }
-            Some(Marker::Note(_)) => String::new(),
-            Some(Marker::Bullet) => prefix,
+            Some(m) => catchword::edit::next_mark(&prefix, m),
             None if quoted => prefix,
             None if matches!(l.kind, Kind::Code { .. }) || l.depth > 0 => prefix,
             None => String::new(),
         };
         self.edit(sel, &format!("{nl}{next}"), None);
         self.scrollRangeToVisible(self.sel());
+    }
+
+    fn make_change(&self, c: catchword::edit::Change) {
+        if self.edit(NSRange::new(c.range.start, c.range.len()), &c.new, None) {
+            self.setSelectedRange(NSRange::new(c.select.start, c.select.len()));
+            self.scrollRangeToVisible(self.sel());
+        }
     }
 
     /// Backspace at the start of an item or heading takes its mark away.
