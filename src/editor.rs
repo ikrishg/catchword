@@ -1964,6 +1964,7 @@ define_class!(
 
         #[unsafe(method(setMarkedText:selectedRange:replacementRange:))]
         fn mark(&self, s: &AnyObject, sel: NSRange, r: NSRange) {
+            let r = self.own_place(r);
             if !self.composing() {
                 self.gather(true);
             }
@@ -2049,6 +2050,7 @@ define_class!(
 
         #[unsafe(method(insertText:replacementRange:))]
         fn insert_text(&self, s: &AnyObject, r: NSRange) {
+            let r = self.own_place(r);
             let plain_text = s.downcast_ref::<NSString>().map(plain).or_else(|| s.downcast_ref::<NSAttributedString>().map(|a| plain(&a.string())));
             // A bracket or a quote can go around the selection, which must
             // then stay; anything else takes its place.
@@ -2450,6 +2452,14 @@ impl TextView {
 
     pub fn is_source(&self) -> bool {
         self.ivars().source.get()
+    }
+
+    /// Where an input method asks to put its text. With the selection out of
+    /// the view it asks about the part in the view, which is not the part the
+    /// text goes to: then the text takes the place of the selection.
+    fn own_place(&self, r: NSRange) -> NSRange {
+        let far = self.is_long() && !self.composing() && self.ivars().wide.get().is_some();
+        if far && r.location != NSNotFound as usize { NSRange::new(NSNotFound as usize, 0) } else { r }
     }
 
     /// Puts pasted text in place of the selection.
