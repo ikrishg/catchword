@@ -29,6 +29,7 @@
 - Link on a link chooses its address, instead of putting a second link inside it
 - Quote and the callouts, used inside a code block, quote the whole block and leave the code as it is
 - Delete Word on a bold, italic, code or linked word takes the marks too, instead of leaving `****` behind
+- Changing the kind of a nested list keeps its nesting and numbers each level from 1
 
 ## 1.0.0
 
