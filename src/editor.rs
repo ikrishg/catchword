@@ -1187,6 +1187,15 @@ impl Layout {
         (from..).take_while(|g| self.isValidGlyphIndex(*g)).find(shows).or_else(|| (0..from).rev().find(shows))
     }
 
+    /// The first character of the line on screen that a character is on.
+    fn line_start(&self, ch: usize) -> usize {
+        let Some(g) = self.glyph(ch) else { return 0 };
+        let mut r = NSRange::new(0, 0);
+        // SAFETY: `r` is a valid place for the range.
+        unsafe { self.lineFragmentRectForGlyphAtIndex_effectiveRange(g, &mut r) };
+        self.characterIndexForGlyphAtIndex(r.location)
+    }
+
     fn frag(&self, ch: usize) -> NSRect {
         if ch >= self.length() {
             return self.extraLineFragmentRect();
@@ -2292,6 +2301,23 @@ define_class!(
             if !self.unmark() && !self.unpair() {
                 // SAFETY: the same call, passed on.
                 unsafe { msg_send![super(self), deleteBackward: s] }
+            }
+        }
+
+        /// Command-Delete. The Mac finds the start of the line from the
+        /// layout, where hidden marks have no place, and took words of the
+        /// line before with it.
+        #[unsafe(method(deleteToBeginningOfLine:))]
+        fn delete_to_line_start(&self, s: Option<&AnyObject>) {
+            let sel = self.sel();
+            if sel.length > 0 || self.composing() {
+                // SAFETY: the same call, passed on.
+                return unsafe { msg_send![super(self), deleteToBeginningOfLine: s] };
+            }
+            let at = sel.location;
+            let from = if at > 0 { self.layout().line_start(at - 1) } else { 0 };
+            if let Some(r) = catchword::edit::to_line_start(&self.ivars().parsed(), at, from, self.ivars().source.get()) {
+                self.edit(NSRange::new(r.start, r.len()), "", None);
             }
         }
 
