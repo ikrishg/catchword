@@ -3591,6 +3591,10 @@ impl TextView {
             self.make_change(catchword::edit::end_item(&self.text(), &p, i));
             return;
         }
+        if let Some(c) = catchword::edit::end_quote(&self.text(), &p, i) {
+            self.make_change(c);
+            return;
+        }
         let quoted = l.quote > 0 && l.marker.is_none();
         let next = match &l.marker {
             _ if rel < l.prefix => String::new(),
