@@ -6,6 +6,7 @@
 - Printing and PDF export of a file with many tables no longer take minutes
 - Word count of a long file is worked out in the background, and leaves out the number of characters
 - A picture exported in dark appearance draws its diagrams dark, as the window does
+- A long file name is cut off before the outline button
 
 ## 1.0.0
 
