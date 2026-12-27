@@ -774,6 +774,7 @@ impl Page {
         page.window.makeFirstResponder(Some(&page.view));
         page.arrange();
         page.read_soon();
+        page.doc.borrow().changed(&page.view.whole());
         Ok(page)
     }
 
@@ -1044,6 +1045,8 @@ impl Page {
         match r {
             Ok(Saved::Written | Saved::Unchanged) => {
                 self.since.set(None);
+                // The full comparison is made now, and not after the next key.
+                self.doc.borrow().changed(&text);
                 self.window.setDocumentEdited(false);
                 self.foot.mine.setHidden(true);
                 true

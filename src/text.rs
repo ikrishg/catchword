@@ -258,6 +258,13 @@ impl Text {
         self.string(0..self.len)
     }
 
+    /// The piece a unit is in, and which units those are.
+    pub fn piece_at(&self, unit: usize) -> (Cow<'_, str>, Range<usize>) {
+        let Some((i, from)) = self.find(unit, |p| p.units) else { return (Cow::Borrowed(""), 0..0) };
+        let p = &self.pieces[i];
+        (String::from_utf8_lossy(p.bytes()), from..from + p.units)
+    }
+
     /// A stretch given in UTF-16 units, as those.
     pub fn slice(&self, r: Range<usize>) -> Vec<u16> {
         let r = r.start.min(self.units)..r.end.min(self.units);
