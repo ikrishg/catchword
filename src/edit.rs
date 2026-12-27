@@ -235,6 +235,160 @@ fn bare_heading(s: &str) -> (usize, String) {
     (0, s.to_owned())
 }
 
+/// The lines of the code or maths block that line `i` is in, fences and all.
+fn block(p: &Parsed, i: usize) -> Option<Range<usize>> {
+    let joins = |a: usize, b: usize| {
+        matches!(
+            (p.lines[a].kind, p.lines[b].kind),
+            (Kind::Fence { open: true }, Kind::Code { .. } | Kind::Fence { open: false }) | (Kind::Code { .. }, Kind::Code { first: false, .. } | Kind::Fence { open: false })
+        )
+    };
+    if !matches!(p.lines.get(i)?.kind, Kind::Code { .. } | Kind::Fence { .. }) {
+        return None;
+    }
+    let (mut a, mut z) = (i, i + 1);
+    while a > 0 && joins(a - 1, a) {
+        a -= 1;
+    }
+    while z < p.lines.len() && joins(z - 1, z) {
+        z += 1;
+    }
+    Some(a..z)
+}
+
+/// Lines widened so that no code or maths block is cut in two.
+fn whole_blocks(p: &Parsed, ls: Range<usize>) -> Range<usize> {
+    block(p, ls.start).map_or(ls.start, |b| b.start)..block(p, ls.end - 1).map_or(ls.end, |b| b.end)
+}
+
+/// Code Block and Maths Block: take the fences away from a block the selection
+/// is in, or put them around the lines it touches.
+fn fence(t: &Text, sel: Range<usize>, f: &str) -> Option<Change> {
+    let math = f == "$$";
+    let ls = t.lines(&sel);
+    let said = |i: usize| t.get(t.p.starts[i] + t.p.lines[i].prefix.min(t.p.lines[i].len)..t.p.starts[i] + t.p.lines[i].len).trim().to_owned();
+    if let Some(b) = block(t.p, ls.start).filter(|b| ls.end <= b.end) {
+        let head = said(b.start);
+        let ours = if math { head.starts_with("$$") || head.trim_start_matches(['`', '~']).trim_start().to_ascii_lowercase().starts_with("math") } else { !head.starts_with("$$") };
+        // A fence of the other kind would only become part of what is shown.
+        return if ours { unfence(t, sel, b) } else { None };
+    }
+    if math {
+        let one = said(ls.start);
+        if ls.len() == 1 && one.len() >= 4 && one.starts_with("$$") && one.ends_with("$$") {
+            return Some(t.each(&sel, ls, |_, s| s.replacen("$$", "", 2)));
+        }
+        // Maths with a blank line in it, or none yet, is not read as a block,
+        // but its two marks are still there to take away.
+        let mark = |i: usize| t.p.lines.get(i).is_some_and(|_| said(i) == "$$");
+        if ls.len() > 1 && mark(ls.start) && mark(ls.end - 1) {
+            return unfence(t, sel, ls);
+        }
+        if ls.start > 0 && mark(ls.start - 1) && mark(ls.end) {
+            return unfence(t, sel, ls.start - 1..ls.end + 1);
+        }
+        if ls.clone().any(|i| matches!(t.p.lines[i].kind, Kind::Code { .. } | Kind::Fence { .. })) {
+            return None;
+        }
+    }
+    let ls = whole_blocks(t.p, ls);
+    // Longer than any fence inside, so that it is this one that holds them.
+    let inner = ls.clone().map(|i| said(i).bytes().take_while(|b| *b == b'`').count()).max().unwrap_or(0);
+    let f = if !math && inner >= 3 { "`".repeat(inner + 1) } else { f.to_owned() };
+    let r = t.span(&ls);
+    let body = t.get(r.clone());
+    let nl = t.nl;
+    let close = f.trim_end_matches(char::is_alphabetic);
+    let new = format!("{f}{nl}{body}{nl}{close}");
+    let at = r.start + len(&f) + nl.len();
+    // An empty block of code asks for its language first.
+    let select = if body.is_empty() && !math { r.start + len(&f)..r.start + len(&f) } else { at..at + len(&body) };
+    Some(Change { range: r, new, select })
+}
+
+/// The block on lines `b` without what made it one: its fences, or the indent
+/// of a block that has none.
+fn unfence(t: &Text, sel: Range<usize>, b: Range<usize>) -> Option<Change> {
+    let first = t.line(b.start);
+    let at = ["```", "~~~", "$$"].iter().filter_map(|m| first.find(m)).min();
+    // Each line that stays, and how far its words have moved.
+    let mut kept: Vec<(usize, String, isize)> = b.clone().map(|i| (i, t.line(i), 0)).collect();
+    if let Some(at) = at {
+        let (head, rest) = first.split_at(at);
+        let z = b.end - 1;
+        let close = t.line(z);
+        let alone = |s: &str| {
+            let s = s.trim_start_matches(['>', ' ', '\t']);
+            s.starts_with("$$") && s[2..].trim().is_empty() || (s.starts_with("```") || s.starts_with("~~~")) && s.trim_end().trim_start_matches(['`', '~']).is_empty()
+        };
+        if z > b.start && (matches!(t.p.lines[z].kind, Kind::Fence { open: false }) || alone(&close)) {
+            kept.pop();
+        } else if rest.starts_with("$$")
+            && let Some(x) = kept.last_mut().filter(|_| z > b.start)
+            && let Some(cut) = x.1.trim_end().strip_suffix("$$")
+        {
+            x.1 = cut.trim_end().to_owned();
+        }
+        // The words of a `$$ x` line stay; a fence alone on its line goes.
+        if let Some(words) = rest.strip_prefix("$$").map(str::trim_start).filter(|w| !w.is_empty()) {
+            let made = format!("{head}{words}");
+            kept[0].2 = len(&made) as isize - len(&first) as isize;
+            kept[0].1 = made;
+        } else {
+            kept.remove(0);
+            // A list mark or the like before the fence moves to the next line.
+            if !head.trim_matches(['>', ' ', '\t']).is_empty() {
+                match kept.first_mut() {
+                    Some(k) => {
+                        let made = format!("{head}{}", k.1.trim_start_matches(['>', ' ', '\t']));
+                        k.2 = len(&made) as isize - len(&k.1) as isize;
+                        k.1 = made;
+                    }
+                    None => kept.push((b.start, head.trim_end().to_owned(), 0)),
+                }
+            }
+        }
+    } else {
+        for (i, s, by) in &mut kept {
+            let q = past_quote(s, t.p.lines[*i].quote);
+            let rest = &s[q..];
+            let have = rest.bytes().take(4).take_while(|b| *b == b' ').count();
+            let cut = if have == 0 && rest.starts_with('\t') { 1 } else { have };
+            s.replace_range(q..q + cut, "");
+            *by = -(cut as isize);
+        }
+    }
+    let range = t.span(&b);
+    let mut new = String::new();
+    let mut to = Vec::new();
+    for (n, (i, s, by)) in kept.iter().enumerate() {
+        to.push((*i, range.start + len(&new), len(s), *by));
+        new.push_str(s);
+        if n + 1 < kept.len() {
+            new.push_str(&t.get(t.p.starts[*i] + t.p.lines[*i].len..t.p.starts[*i] + t.p.lines[*i].full));
+        }
+    }
+    if new == t.get(range.clone()) {
+        return None;
+    }
+    let (end, grown) = (range.start + len(&new), len(&new) as isize - range.len() as isize);
+    let map = |s: usize| {
+        if s < range.start {
+            return s;
+        }
+        if s > range.end {
+            return (s as isize + grown) as usize;
+        }
+        let i = t.p.line_at(s);
+        match to.iter().find(|x| x.0 >= i) {
+            Some(&(j, at, n, by)) if j == i => at + ((s - t.p.starts[i]) as isize + by).clamp(0, n as isize) as usize,
+            Some(x) => x.1,
+            None => end,
+        }
+    };
+    Some(Change { select: map(sel.start)..map(sel.end), range: range.clone(), new })
+}
+
 pub fn run(text: &str, p: &Parsed, sel: Range<usize>, cmd: Cmd) -> Option<Change> {
     let t = Text { u: text.encode_utf16().collect(), p, nl: if text.contains("\r\n") { "\r\n" } else { "\n" } };
     if p.lines.is_empty() {
@@ -258,18 +412,7 @@ pub fn run(text: &str, p: &Parsed, sel: Range<usize>, cmd: Cmd) -> Option<Change
             }))
         }
         Cmd::List(kind) => list(&t, sel, kind),
-        Cmd::Fence(f) => {
-            let ls = t.lines(&sel);
-            let r = t.span(&ls);
-            let body = t.get(r.clone());
-            let nl = t.nl;
-            let close = f.trim_end_matches(char::is_alphabetic);
-            let new = format!("{f}{nl}{body}{nl}{close}");
-            let at = r.start + len(f) + nl.len();
-            // An empty block of code asks for its language first.
-            let select = if body.is_empty() && f == "```" { r.start + 3..r.start + 3 } else { at..at + len(&body) };
-            Some(Change { range: r, new, select })
-        }
+        Cmd::Fence(f) => fence(&t, sel, f),
         Cmd::Insert(s) => {
             let i = p.line_at(sel.end);
             let nl = t.nl;
@@ -1415,6 +1558,35 @@ mod tests {
     }
 
     #[test]
+    fn code_and_maths_blocks_go_on_and_off() {
+        let (code, math) = (Cmd::Fence("```"), Cmd::Fence("$$"));
+        assert_eq!(go("^aa\nbb^\n", code), "```\n^aa\nbb^\n```\n");
+        assert_eq!(go("```\n^aa\nbb^\n```\n", code), "^aa\nbb^\n");
+        assert_eq!(go("```rust\na^a\n```\n", code), "a^a\n");
+        assert_eq!(go("``^`\naa\n```", code), "^aa");
+        assert_eq!(go("~~~\naa\n~~~^\n", code), "aa^\n");
+        assert_eq!(go("x\r\n\r\n```\r\n😀^\r\n\r\nb\r\n```\r\ny\r\n", code), "x\r\n\r\n😀^\r\n\r\nb\r\ny\r\n");
+        assert_eq!(go("```\na^a\n", code), "a^a\n");
+        assert_eq!(go("> ```\n> a^\n> ```\n", code), "> a^\n");
+        assert_eq!(go("- ```\n  a^\n  ```\n- b\n", code), "- a^\n- b\n");
+        assert_eq!(go("1. x\n\n   ```\n   a^\n   ```\n", code), "1. x\n\n   a^\n");
+        assert_eq!(go("x\n\n    a^a\n    b\n", code), "x\n\na^a\nb\n");
+        assert_eq!(go("^", code), "```^\n\n```");
+        assert_eq!(go("```\n^\n```", code), "^");
+        assert_eq!(go("$$\n^aa\nbb^\n$$\n", math), "^aa\nbb^\n");
+        assert_eq!(go("$$ a\nb^ $$\n", math), "a\nb^\n");
+        assert_eq!(go("$$a^$$\n", math), "a^\n");
+        assert_eq!(go("```math\na^\n```\n", math), "a^\n");
+        assert_eq!(go("$$\n^\n$$", math), "^");
+        assert_eq!(go("$$\n^a\n\nb^\n$$\n", math), "^a\n\nb^\n");
+        // The other kind of fence would only be shown as text.
+        assert_eq!(go("```\na^\n```\n", math), "none");
+        assert_eq!(go("$$\na^\n$$\n", code), "none");
+        // A block that is partly chosen is taken whole, inside a longer fence.
+        assert_eq!(go("^x\n```\na^\n```\n", code), "````\n^x\n```\na\n```^\n````\n");
+    }
+
+    #[test]
     fn commands_hold_anywhere() {
         let text = "# é **a** ==b==\n\n> [!TIP]\n> - [ ] 👩🏽‍💻 `c`\n\n1. x[^1]\n   - नमस्ते\n\n| a | b |\n|---|---|\n| [ ] | *c* <br> |\n\nT\n===\n```rust\nfn a()\n```\n[^1]: n\n\n---\n";
         for text in [text.to_owned(), text.replace('\n', "\r\n")] {
@@ -1433,6 +1605,7 @@ mod tests {
                 Cmd::List(List::Number),
                 Cmd::List(List::Task),
                 Cmd::Fence("```"),
+                Cmd::Fence("$$"),
                 Cmd::Insert("---"),
                 Cmd::Alert(1),
                 Cmd::Footnote,

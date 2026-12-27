@@ -25,6 +25,7 @@
 - Backspace at the start of a heading makes it a paragraph, instead of showing its `#`s
 - Control-Return writes a Markdown line break (`<br>` in a table or heading) instead of an invisible U+2028; Backspace just after it takes the whole break away
 - Curly quotes, dashes and dots leave HTML, comments, addresses, link titles, maths and front matter as typed
+- Code Block and Maths Block inside such a block take its fences away, instead of adding a second pair
 
 ## 1.0.0
 
