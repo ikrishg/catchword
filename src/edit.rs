@@ -64,6 +64,15 @@ struct Text<'a> {
     nl: &'static str,
 }
 
+fn touched(p: &Parsed, sel: &Range<usize>) -> Range<usize> {
+    let a = p.line_at(sel.start);
+    let mut z = p.line_at(sel.end);
+    if z > a && sel.end == p.starts[z] {
+        z -= 1;
+    }
+    a..z + 1
+}
+
 fn len(s: &str) -> usize {
     s.encode_utf16().count()
 }
@@ -76,12 +85,7 @@ impl Text<'_> {
     /// Lines a selection touches. One that ends at the start of a line does
     /// not touch it.
     fn lines(&self, sel: &Range<usize>) -> Range<usize> {
-        let a = self.p.line_at(sel.start);
-        let mut z = self.p.line_at(sel.end);
-        if z > a && sel.end == self.p.starts[z] {
-            z -= 1;
-        }
-        a..z + 1
+        touched(self.p, sel)
     }
 
     fn span(&self, l: &Range<usize>) -> Range<usize> {
@@ -414,15 +418,21 @@ pub fn run(text: &str, p: &Parsed, sel: Range<usize>, cmd: Cmd) -> Option<Change
 /// them, by the width of the first one's mark. The spaces go after any `>`.
 fn nest(t: &Text, sel: Range<usize>, back: bool) -> Option<Change> {
     let ls = t.lines(&sel);
-    let n = ls.clone().find_map(|i| match &t.p.lines[i].marker {
-        Some(Marker::Number(n)) => Some(n.len() + 1),
-        Some(Marker::Bullet | Marker::Task { .. }) => Some(2),
-        _ => None,
-    })?;
+    let n = nest_width(t.p, &sel)?;
+    let is_item = |i: usize| matches!(t.p.lines[i].marker, Some(Marker::Bullet | Marker::Number(_) | Marker::Task { .. }));
+    let indent = |i: usize| {
+        let s = t.line(i);
+        s[past_quote(&s, t.p.lines[i].quote)..].bytes().take_while(|b| matches!(b, b' ' | b'\t')).count()
+    };
+    // A line under an item goes out only if the item it belongs to can.
+    let held = |i: usize| {
+        let mine = indent(i);
+        (0..i).rev().find(|j| is_item(*j) && t.p.lines[*j].quote == t.p.lines[i].quote && indent(*j) < mine).is_none_or(|j| indent(j) == 0)
+    };
     Some(t.each(&sel, ls, |i, s| {
         let l = &t.p.lines[i];
-        let item = matches!(l.marker, Some(Marker::Bullet | Marker::Number(_) | Marker::Task { .. }));
-        if !(item || l.depth > 0 && l.kind != Kind::Blank) {
+        let item = is_item(i);
+        if !(item || l.depth > 0 && l.kind != Kind::Blank) || back && !item && held(i) {
             return s;
         }
         let (q, rest) = s.split_at(past_quote(&s, l.quote));
@@ -433,6 +443,16 @@ fn nest(t: &Text, sel: Range<usize>, back: bool) -> Option<Change> {
         let rest = if have == 0 { rest.strip_prefix('\t').unwrap_or(rest) } else { &rest[have..] };
         format!("{q}{rest}")
     }))
+}
+
+/// How far Tab moves the list items a selection touches: the width of the
+/// first one's mark. None where it touches no item.
+pub fn nest_width(p: &Parsed, sel: &Range<usize>) -> Option<usize> {
+    touched(p, sel).find_map(|i| match &p.lines[i].marker {
+        Some(Marker::Number(n)) => Some(n.len() + 1),
+        Some(Marker::Bullet | Marker::Task { .. }) => Some(2),
+        _ => None,
+    })
 }
 
 /// Bytes taken by the `>` marks at the start of a line.
@@ -549,20 +569,21 @@ pub fn line_break(text: &str, p: &Parsed, sel: Range<usize>) -> Option<Change> {
     let t = Text { u: text.encode_utf16().collect(), p, nl: if text.contains("\r\n") { "\r\n" } else { "\n" } };
     let (at, line) = (p.starts[i], t.line(i));
     let before = t.get(at..sel.start);
-    let made = |new: String| {
+    let made = |new: &str| {
+        let new = new.to_owned();
         let n = sel.start + len(&new);
         Some(Change { range: sel.clone(), new, select: n..n })
     };
     if !l.cells.is_empty() {
         let inside = |x: usize| x.checked_sub(at).and_then(|x| l.cells.iter().position(|c| c.outer.start <= x && x <= c.outer.end));
         return match inside(sel.start) {
-            Some(c) if inside(sel.end) == Some(c) && l.kind != Kind::Row(RowKind::Delimiter) => made("<br>".into()),
+            Some(c) if inside(sel.end) == Some(c) && l.kind != Kind::Row(RowKind::Delimiter) => made("<br>"),
             _ => None,
         };
     }
     let words = before.len() > l.prefix && !before[l.prefix..].trim_matches(['#', ' ', '\t']).is_empty();
     if matches!(l.kind, Kind::Heading(_)) {
-        return if words && p.line_at(sel.end) == i { made("<br>".into()) } else { None };
+        return if words && p.line_at(sel.end) == i { made("<br>") } else { None };
     }
     // What the next line starts with to stay in the same quote and item.
     let q = past_quote(&line, l.quote);
@@ -573,14 +594,52 @@ pub fn line_break(text: &str, p: &Parsed, sel: Range<usize>) -> Option<Change> {
         None => line[..l.prefix.min(line.len())].to_owned(),
     };
     // Not where a backslash would be read as itself, or is there already.
-    let plain = !matches!(l.kind, Kind::Para) || !words || before.matches('`').count() % 2 == 1 || before.bytes().rev().take_while(|b| *b == b'\\').count() % 2 == 1;
-    made(format!("{}{}{cont}", if plain { "" } else { "\\" }, t.nl))
+    let after = t.get(sel.end..p.starts[p.line_at(sel.end)] + p.lines[p.line_at(sel.end)].len);
+    let ends_word = after.chars().next().is_none_or(char::is_whitespace);
+    let plain = !matches!(l.kind, Kind::Para)
+        || !words
+        || before.matches('`').count() % 2 == 1
+        || before.bytes().rev().take_while(|b| *b == b'\\').count() % 2 == 1
+        || read_by_program(text, p, sel.start, true, ends_word);
+    let new = format!("{}{}{cont}", if plain { "" } else { "\\" }, t.nl);
+    // Spaces left at the start of the next line would be hidden, with the
+    // cursor before them: what was typed there would take the break apart.
+    let spaces = if plain { 0 } else { after.len() - after.trim_start_matches([' ', '\t']).len() };
+    let n = sel.start + len(&new);
+    Some(Change { range: sel.start..sel.end + spaces, new, select: n..n })
+}
+
+/// Backspace where a line begins, after a line that ends in the backslash of a
+/// line break: the backslash goes with the line ending, or it would be left to
+/// show, or to act on what it is joined to. `at` is the cursor.
+pub fn unbreak(text: &str, p: &Parsed, at: usize) -> Option<Change> {
+    let i = p.line_at(at);
+    let (l, up) = (p.lines.get(i)?, p.lines.get(i.checked_sub(1)?)?);
+    let rel = at - p.starts[i];
+    let start = rel == l.prefix || l.kind == Kind::Blank && rel == l.len;
+    if !start || l.marker.is_some() || l.quote != up.quote || !matches!(l.kind, Kind::Para | Kind::Blank) || up.kind != Kind::Para {
+        return None;
+    }
+    let t = Text { u: text.encode_utf16().collect(), p, nl: "\n" };
+    let line = t.line(i - 1);
+    let slash = p.starts[i - 1] + up.len.checked_sub(1)?;
+    // The paragraph so far: a span of code may run over several lines.
+    let first = (0..i - 1).rev().take_while(|j| p.lines[*j].kind != Kind::Blank).last().unwrap_or(i - 1);
+    let code = t.get(p.starts[first]..slash).matches('`').count() % 2 == 1;
+    let odd = line.bytes().rev().take_while(|b| *b == b'\\').count() % 2 == 1;
+    (odd && !code && !read_by_program(text, p, slash, true, true)).then(|| Change { range: slash..at, new: String::new(), select: slash..slash })
 }
 
 /// Whether what is typed at `at` must go in as it is, because it is read by a
 /// program and not as words: front matter, HTML and its comments, addresses,
 /// link titles and maths. (Code is seen to by the caller.)
 pub fn verbatim(text: &str, p: &Parsed, at: usize, math: bool) -> bool {
+    read_by_program(text, p, at, math, false)
+}
+
+/// `verbatim`, where `ends_word` says that no more of the word follows: an
+/// address that is finished there does not take in a line break.
+fn read_by_program(text: &str, p: &Parsed, at: usize, math: bool, ends_word: bool) -> bool {
     let i = p.line_at(at);
     let Some(l) = p.lines.get(i) else { return false };
     if matches!(l.kind, Kind::Meta | Kind::Html) {
@@ -597,7 +656,7 @@ pub fn verbatim(text: &str, p: &Parsed, at: usize, math: bool) -> bool {
         !r.contains('>') && r.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?'))
     });
     let word = line.rsplit(char::is_whitespace).next().unwrap_or_default();
-    let address = word.contains("://") || word.starts_with("www.") || word.contains("(www.") || word.contains("mailto:");
+    let address = !ends_word && (word.contains("://") || word.starts_with("www.") || word.contains("(www.") || word.contains("mailto:"));
     // Inside the brackets after a link's words: the address and the title.
     let link = line.rfind("](").is_some_and(|a| {
         let mut open = 1;
@@ -1098,6 +1157,62 @@ mod tests {
         assert_eq!(go("a^b\n", Cmd::Footnote), "a[^1]b\n\n[^1]: ^\n".replacen("[^1]b", "[@1]b", 1).replace("[^1]:", "[@1]:").replace("[@", "[^"));
     }
 
+    fn made(src: &str, f: impl Fn(&str, &Parsed, usize) -> Option<Change>) -> String {
+        let at = len(src.split('^').next().unwrap());
+        let text = src.replace('^', "");
+        let p = parse(&text);
+        let Some(c) = f(&text, &p, at) else { return "none".into() };
+        let mut u: Vec<u16> = text.encode_utf16().collect();
+        u.splice(c.range, c.new.encode_utf16());
+        u.insert(c.select.start, u16::from(b'^'));
+        String::from_utf16(&u).unwrap()
+    }
+
+    #[test]
+    fn a_line_break_takes_the_spaces_after_it() {
+        let go = |s| made(s, |t, p, at| line_break(t, p, at..at));
+        assert_eq!(go("one^ two"), "one\\\n^two");
+        assert_eq!(go("- one^ \t two"), "- one\\\n  ^two");
+        assert_eq!(go("> one^  two\r\n"), "> one\\\r\n> ^two\r\n");
+        assert_eq!(go("`a^  b`"), "`a\n^  b`");
+    }
+
+    #[test]
+    fn a_line_break_puts_no_backslash_into_what_a_program_reads() {
+        let go = |s| made(s, |t, p, at| line_break(t, p, at..at));
+        assert_eq!(go("see http://a.b/^cd"), "see http://a.b/\n^cd");
+        assert_eq!(go("see <http://a.b/^cd>"), "see <http://a.b/\n^cd>");
+        assert_eq!(go("[x](http://a.b^)"), "[x](http://a.b\n^)");
+        assert_eq!(go("$a +^ b$"), "$a +\n^ b$");
+        assert_eq!(go("$$x^ y$$"), "$$x\n^ y$$");
+        // Where the address is finished, the break is a break.
+        assert_eq!(go("see http://a.b^"), "see http://a.b\\\n^");
+        assert_eq!(go("[x](http://a.b)^"), "[x](http://a.b)\\\n^");
+    }
+
+    #[test]
+    fn backspace_takes_a_line_break_whole() {
+        let go = |s| made(s, unbreak);
+        assert_eq!(go("one\\\n^two"), "one^two");
+        assert_eq!(go("one\\\r\n^*two*"), "one^*two*");
+        assert_eq!(go("one\\\n^"), "one^");
+        assert_eq!(go("- one\\\n  ^two"), "- one^two");
+        assert_eq!(go("- one\\\n  ^"), "- one^");
+        assert_eq!(go("> one\\\n> ^two"), "> one^two");
+        assert_eq!(go("see http://a.b\\\n^two"), "see http://a.b^two");
+        assert_eq!(go("a\\\\\\\n^b"), "a\\\\^b");
+        for kept in ["a\\\\\n^b", "one\n^two", "one\\\nt^wo", "```\na\\\n^b\n```", "    a\\\n    ^b", "`a\\\n^b`", "$$\na \\\n^b\n$$", "a\\\n- ^b"] {
+            assert_eq!(go(kept), "none", "{kept:?}");
+        }
+    }
+
+    #[test]
+    fn a_selection_that_ends_where_an_item_starts_does_not_touch_it() {
+        let p = parse("text\n- a\n");
+        assert_eq!(nest_width(&p, &(0..5)), None);
+        assert_eq!(nest_width(&p, &(0..6)), Some(2));
+    }
+
     #[test]
     fn tab_nests_every_chosen_item() {
         const IN: Cmd = Cmd::Nest(false);
@@ -1111,6 +1226,10 @@ mod tests {
         assert_eq!(go("1. a\n2. ^b^", IN), "1. a\n   2. ^b^");
         assert_eq!(go("^plain\ntext^", IN), "none");
         assert_eq!(go("```\n- ^a^\n```", IN), "none");
+        // What is under an item that cannot go out stays under it.
+        assert_eq!(go("- ^a\n\n  para^\n", OUT), "- ^a\n\n  para^\n");
+        assert_eq!(go("- ^a\n  - b\n    more\n\n  para^\n", OUT), "- ^a\n- b\n  more\n\n  para^\n");
+        assert_eq!(go("> - ^a\n>\n>   para^", OUT), "> - ^a\n>\n>   para^");
     }
 
     fn ended(src: &str) -> String {

@@ -3646,6 +3646,10 @@ impl TextView {
             self.make_change(c);
             return true;
         }
+        if let Some(c) = catchword::edit::unbreak(&self.text(), &p, at + rel) {
+            self.make_change(c);
+            return true;
+        }
         if rel != l.prefix || l.prefix == 0 {
             return false;
         }
@@ -3692,9 +3696,8 @@ impl TextView {
     fn nest(&self, back: bool) -> bool {
         let p = self.ivars().parsed();
         let s = self.sel();
-        let (a, z) = (p.line_at(s.location), p.line_at(s.location + s.length));
         // Nothing to move: the key keeps its usual work, without a beep.
-        p.lines[a..=z].iter().any(|l| matches!(l.marker, Some(Marker::Bullet | Marker::Number(_) | Marker::Task { .. }))) && {
+        catchword::edit::nest_width(&p, &(s.location..s.location + s.length)).is_some() && {
             self.command(catchword::edit::Cmd::Nest(back), if back { "Outdent" } else { "Indent" });
             true
         }
