@@ -43,6 +43,7 @@ pub struct Page {
     /// Opened from the sidebar and not changed since.
     pub passing: Cell<bool>,
     fade: Retained<Fade>,
+    low: Retained<Fade>,
     delegate: RefCell<Option<Retained<WindowDelegate>>>,
     _text: Retained<TextDelegate>,
     pub doc: RefCell<Doc>,
@@ -711,6 +712,7 @@ impl Page {
         outline.setContentTintColor(Some(&c.soft));
         outline.setToolTip(Some(ns_string!("Outline")));
 
+        let low = Fade::new(mtm, false, NSRect::new(NSPoint::new(0.0, FOOT), NSSize::new(b.size.width, 18.0)));
         let page = Rc::new_cyclic(|me: &Weak<Page>| {
             let host: Weak<dyn Host> = me.clone();
             let (view, text) = TextView::new(mtm, size, host);
@@ -725,6 +727,7 @@ impl Page {
                 grip: Grip::new(mtm, me.clone()),
                 passing: Cell::new(false),
                 fade: Fade::new(mtm, true, NSRect::new(NSPoint::new(0.0, b.size.height - 18.0), NSSize::new(b.size.width, 18.0))),
+                low: low.clone(),
                 delegate: RefCell::new(None),
                 _text: text,
                 doc: RefCell::new(doc),
@@ -773,7 +776,6 @@ impl Page {
             content.addSubview(v);
         }
         content.addSubview(&page.foot.note);
-        let low = Fade::new(mtm, false, NSRect::new(NSPoint::new(0.0, FOOT), NSSize::new(b.size.width, 18.0)));
         low.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewMaxYMargin);
         page.fade.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewMinYMargin);
         content.addSubview(&low);
@@ -1517,23 +1519,52 @@ impl Page {
 
     pub fn arrange(&self) {
         let width = self.main.bounds().size.width;
-        self.view.room_below();
         let (left, measure) = self.view.core().column(self.scroll.contentSize().width);
-        let place = |v: &NSView, x: f64, w: f64, h: f64| v.setFrame(NSRect::new(NSPoint::new(x, ((FOOT - h) / 2.0).round() + 2.0), NSSize::new(w.max(0.0), h)));
-        let mut right = left + measure;
-        for b in [&self.foot.disk, &self.foot.mine] {
-            if !b.isHidden() {
-                b.sizeToFit();
-                let s = b.frame().size;
-                right -= s.width;
-                place(b, right, s.width, s.height);
-                right -= 6.0;
-            }
+        let buttons: Vec<_> = [&self.foot.disk, &self.foot.mine].into_iter().filter(|b| !b.isHidden()).collect();
+        let mut taken = 0.0;
+        let mut tall = 0.0f64;
+        for b in &buttons {
+            b.sizeToFit();
+            taken += b.frame().size.width + 6.0;
+            tall = tall.max(b.frame().size.height);
         }
-        let stuck = self.stuck.get().is_some();
-        let note = if stuck { right - left - 8.0 } else { measure * 0.55 };
-        place(&self.foot.note, left - 2.0, note.max(40.0), 16.0);
-        place(&self.foot.word, left + measure * 0.4, (measure * 0.6).min(width), 20.0);
+        // The message has the line beside the buttons, or the next heading. One
+        // too long for that is read whole, on lines of its own above the buttons.
+        let beside = if self.stuck.get().is_some() {
+            measure - taken - 2.0
+        } else if width < 620.0 {
+            measure
+        } else {
+            measure * 0.55
+        };
+        let note = &self.foot.note;
+        let folds = note.attributedStringValue().size().width + 6.0 > beside;
+        note.setUsesSingleLineMode(!folds);
+        note.setLineBreakMode(if folds { NSLineBreakMode::ByWordWrapping } else { NSLineBreakMode::ByTruncatingTail });
+        note.setMaximumNumberOfLines(if folds { 0 } else { 1 });
+        let (wide, high) = match note.cell() {
+            Some(c) if folds => (measure + 4.0, c.cellSizeForBounds(NSRect::new(NSPoint::ZERO, NSSize::new(measure + 4.0, 200.0))).height.ceil()),
+            _ => (beside, 16.0),
+        };
+        let under = if folds && !buttons.is_empty() { tall + 6.0 } else { 0.0 };
+        let foot = if folds { (high + under + 14.0).max(FOOT) } else { FOOT };
+        let size = self.main.bounds().size;
+        self.scroll.setFrame(NSRect::new(NSPoint::new(0.0, foot), NSSize::new(size.width, size.height - foot)));
+        self.low.setFrameOrigin(NSPoint::new(0.0, foot));
+        self.view.room_below();
+        // The middle of the row of buttons, or of a message that stands alone.
+        let row = if under > 0.0 { 8.0 + tall / 2.0 } else { foot / 2.0 + 2.0 };
+        let place = |v: &NSView, x: f64, w: f64, y: f64, h: f64| v.setFrame(NSRect::new(NSPoint::new(x, (y - h / 2.0).round()), NSSize::new(w.max(0.0), h)));
+        let mut right = left + measure;
+        for b in &buttons {
+            let s = b.frame().size;
+            right -= s.width;
+            place(b, right, s.width, row, s.height);
+            right -= 6.0;
+        }
+        let up = if under > 0.0 { 6.0 + under + high / 2.0 } else { row };
+        place(note, left - 2.0, wide.max(40.0), up, high);
+        place(&self.foot.word, left + measure * 0.4, (measure * 0.6).min(width), foot / 2.0 + 2.0, 20.0);
         self.catchword();
     }
 
