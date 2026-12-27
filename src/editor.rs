@@ -3622,6 +3622,10 @@ impl TextView {
             // Do not eat the pipe between two cells.
             return l.cells.iter().any(|c| c.inner.start == rel);
         }
+        if let Some(c) = catchword::edit::unhead(&self.text(), &p, at + rel) {
+            self.make_change(c);
+            return true;
+        }
         if rel != l.prefix || l.prefix == 0 {
             return false;
         }

@@ -522,6 +522,24 @@ pub fn end_quote(text: &str, p: &Parsed, i: usize) -> Option<Change> {
     Some(set_apart(&t, i, out, out.trim_end(), i > 0 && p.lines[i - 1].quote >= l.quote))
 }
 
+/// Backspace where the words of a heading begin makes it a paragraph. `at` is
+/// the cursor.
+pub fn unhead(text: &str, p: &Parsed, at: usize) -> Option<Change> {
+    let i = p.line_at(at);
+    let l = p.lines.get(i)?;
+    if !matches!(l.kind, Kind::Heading(_)) {
+        return None;
+    }
+    let t = Text { u: text.encode_utf16().collect(), p, nl: "\n" };
+    let (line, start) = (t.line(i), l.prefix);
+    let rest = line.get(start..)?;
+    let (n, body) = bare_heading(rest);
+    // The indent, the #s and the spaces after them.
+    let marks = rest.trim_start_matches(' ').trim_start_matches('#').trim_start_matches([' ', '\t']);
+    let from = p.starts[i] + start;
+    (n > 0 && at == from + rest.len() - marks.len()).then(|| Change { range: from..p.starts[i] + l.len, new: body, select: from..from })
+}
+
 fn wrap(t: &Text, sel: Range<usize>, a: &str, z: &str) -> Option<Change> {
     let (la, lz) = (len(a), len(z));
     let mut r = sel.clone();
@@ -1050,6 +1068,28 @@ mod tests {
         assert_eq!(quit("> a\n> ^\n> b"), "none");
         assert_eq!(quit("> a^"), "none");
         assert_eq!(quit("> ```\n> ^\n> ```"), "none");
+    }
+
+    #[test]
+    fn backspace_takes_a_heading_mark_away() {
+        let back = |src: &str| {
+            let at = len(src.split('^').next().unwrap());
+            let text = src.replace('^', "");
+            let p = parse(&text);
+            let Some(c) = unhead(&text, &p, at) else { return "none".to_owned() };
+            let mut u: Vec<u16> = text.encode_utf16().collect();
+            u.splice(c.range, c.new.encode_utf16());
+            u.insert(c.select.start, u16::from(b'^'));
+            String::from_utf16(&u).unwrap()
+        };
+        assert_eq!(back("## ^a\n"), "^a\n");
+        assert_eq!(back("x\r\n\r\n# ^é b #\r\ny"), "x\r\n\r\n^é b\r\ny");
+        assert_eq!(back("> > ### ^a"), "> > ^a");
+        assert_eq!(back("- # ^a"), "- ^a");
+        assert_eq!(back("## ^"), "^");
+        assert_eq!(back("## a^"), "none");
+        assert_eq!(back("a\n^===\n"), "none");
+        assert_eq!(back("```\n## ^a\n```"), "none");
     }
 
     #[test]
