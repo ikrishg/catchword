@@ -485,6 +485,11 @@ fn put(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
 impl Page {
     /// Goes to a heading by its name in a link, or to a footnote.
     fn go_name(&self, name: &str) {
+        if let Some(at) = name.strip_prefix("fn-").and_then(|n| self.view.far_note(n)) {
+            self.view.reach(at..at);
+            self.view.choose(at, at);
+            return;
+        }
         let p = self.view.parsed();
         if let Some(n) = name.strip_prefix("fn-") {
             if let Some(i) = p.lines.iter().position(|l| matches!(&l.marker, Some(Marker::Note(m)) if m == n)) {
@@ -494,7 +499,7 @@ impl Page {
             }
         }
         let low = name.to_lowercase();
-        match catchword::html::slugs(&p.headings).iter().position(|s| *s == low) {
+        match self.view.slugs().iter().position(|s| *s == low) {
             Some(h) => self.go_to(h),
             None if name.starts_with("fn-") => self.note("That footnote has no text."),
             None => self.note("No heading has that name."),
@@ -538,7 +543,7 @@ impl Page {
         let path = self.path();
         let dir = path.parent().unwrap_or(Path::new("/")).to_owned();
         let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        if let Some(to) = front_matter(&self.view.text(), "typora-copy-images-to") {
+        if let Some(to) = front_matter(&self.view.opening(), "typora-copy-images-to") {
             let to = dir.join(to.replace("${filename}", &stem));
             // The file may name a folder of its own. Elsewhere, only one that exists.
             if !clear(&to).starts_with(clear(&dir)) && !to.is_dir() {
@@ -579,6 +584,12 @@ impl Page {
     }
 
     fn insert_pictures(&self, files: &[PathBuf], at: usize) {
+        let at = if self.view.core().wide.get().is_some() {
+            self.view.gather(false);
+            self.view.selected().location
+        } else {
+            at
+        };
         if files.is_empty() {
             return;
         }
@@ -866,7 +877,7 @@ impl Page {
 
     /// A name for a new file, from its first line.
     pub fn first_words(&self) -> String {
-        let t = self.view.text();
+        let t = self.view.opening();
         let line = t.lines().map(|l| l.trim_start_matches(['#', '-', '*', '>', ' ', '[', ']'])).find(|l| !l.trim().is_empty()).unwrap_or("Untitled");
         let s: String = line.chars().filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '\'' | ',')).take(48).collect();
         format!("{}.md", if s.trim().is_empty() { "Untitled" } else { s.trim() })
@@ -1236,15 +1247,15 @@ impl Page {
 
     /// Puts the window's text in Kept Versions, once for each version.
     fn keep_copy(&self) -> std::io::Result<()> {
-        let text = self.view.text();
-        if !self.doc.borrow().dirty(&text) && self.stuck.get() != Some(Stuck::Missing) {
+        let text = self.view.whole();
+        if !self.doc.borrow().changed(&text) && self.stuck.get() != Some(Stuck::Missing) {
             return Ok(());
         }
         let mut h = std::hash::DefaultHasher::new();
-        std::hash::Hash::hash(&text, &mut h);
+        text.pieces().for_each(|p| std::hash::Hasher::write(&mut h, p));
         let h = std::hash::Hasher::finish(&h);
         if self.kept.get() != Some(h) {
-            self.doc.borrow().keep_text(&text)?;
+            self.doc.borrow().keep_text(&text.whole())?;
             self.kept.set(Some(h));
         }
         Ok(())
@@ -1253,7 +1264,7 @@ impl Page {
     /// The window is going away, asked or not.
     fn last_save(&self) {
         self.view.finish_composing();
-        if self.dropped.get() || (self.is_draft() && !self.view.is_long() && self.view.text().trim().is_empty()) {
+        if self.dropped.get() || (self.is_draft() && self.view.is_blank()) {
             return;
         }
         if !self.save() || self.stuck.get() == Some(Stuck::Missing) {
@@ -1304,7 +1315,7 @@ impl Page {
     pub fn may_close(&self, quitting: bool) -> bool {
         self.view.finish_composing();
         if self.is_draft() && self.stuck.get().is_none() {
-            if !self.view.is_long() && self.view.text().trim().is_empty() {
+            if self.view.is_blank() {
                 let _ = std::fs::remove_file(self.path());
                 return true;
             }
