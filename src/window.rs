@@ -51,6 +51,8 @@ pub struct Page {
     timer: RefCell<Option<Retained<NSTimer>>>,
     /// When the oldest unsaved change was made.
     since: Cell<Option<Instant>>,
+    /// Headings and links of a long file are being collected.
+    reading: Cell<bool>,
     note_timer: RefCell<Option<Retained<NSTimer>>>,
     look_timer: RefCell<Option<Retained<NSTimer>>>,
     next: Cell<Option<usize>>,
@@ -129,6 +131,7 @@ define_class!(
         #[unsafe(method(scrolled:))]
         fn scrolled(&self, _n: &NSNotification) {
             if let Some(p) = self.page() {
+                p.view.follow_page();
                 p.catchword();
             }
         }
@@ -249,6 +252,16 @@ pub fn ask_name(mtm: MainThreadMarker, old: &str, ending: Option<String>) -> Opt
     })
 }
 
+fn some(n: usize, one: &str) -> String {
+    let mut s = n.to_string();
+    let mut i = s.len();
+    while i > 3 {
+        i -= 3;
+        s.insert(i, ',');
+    }
+    format!("{s} {one}{}", if n == 1 { "" } else { "s" })
+}
+
 fn side_width() -> f64 {
     let w = crate::settings::store().doubleForKey(ns_string!("SideWidth"));
     if w < 120.0 { 230.0 } else { w.min(600.0) }
@@ -310,8 +323,9 @@ impl Host for Page {
 
     fn changed(&self) {
         self.passing.set(false);
-        self.window.setDocumentEdited(self.doc.borrow().dirty(&self.view.text()));
-        self.outline.setHidden(self.view.core().parsed.borrow().headings.is_empty());
+        self.read_soon();
+        self.window.setDocumentEdited(self.doc.borrow().changed(&self.view.whole()));
+        self.outline.setHidden(self.view.head_count() == 0);
         self.catchword();
         match self.stuck.get() {
             None => self.save_soon(0.5),
@@ -696,6 +710,7 @@ impl Page {
                 stuck: Cell::new(None),
                 timer: RefCell::new(None),
                 since: Cell::new(None),
+                reading: Cell::new(false),
                 note_timer: RefCell::new(None),
                 look_timer: RefCell::new(None),
                 id: crate::app::next_id(),
@@ -752,12 +767,13 @@ impl Page {
 
         page.name();
         page.settle_folder();
-        page.view.load(&text);
-        page.outline.setHidden(page.view.core().parsed.borrow().headings.is_empty());
+        page.view.load(&text.into());
+        page.outline.setHidden(page.view.head_count() == 0);
         page.show_lock();
         page.start_watch();
         page.window.makeFirstResponder(Some(&page.view));
         page.arrange();
+        page.read_soon();
         Ok(page)
     }
 
@@ -791,7 +807,7 @@ impl Page {
         self.start_watch();
         self.show_lock();
         self.since.set(None);
-        self.window.setDocumentEdited(self.doc.borrow().dirty(&self.view.text()));
+        self.window.setDocumentEdited(self.doc.borrow().changed(&self.view.whole()));
         if !self.is_draft() {
             crate::app::note_recent(&self.path());
         }
@@ -834,7 +850,7 @@ impl Page {
             crate::app::alert("That file is open in another window.", "Close it first, or choose another name.");
             return false;
         }
-        let r = self.doc.borrow_mut().save_as(&self.view.text(), &to);
+        let r = self.doc.borrow_mut().save_as(&self.view.whole().whole(), &to);
         if let Err(e) = r {
             crate::app::alert("The file can’t be saved there.", &format!("{}.", reason(&e)));
             return false;
@@ -857,7 +873,7 @@ impl Page {
 
     pub fn duplicate(&self) {
         self.view.finish_composing();
-        let r = self.doc.borrow().duplicate(&self.view.text(), None);
+        let r = self.doc.borrow().duplicate(&self.view.whole().whole(), None);
         match r {
             Ok(p) => crate::app::open(&p),
             Err(e) => crate::app::alert("The file can’t be duplicated.", &format!("{}.", reason(&e))),
@@ -921,7 +937,7 @@ impl Page {
         v.setAppearance(NSAppearance::appearanceNamed(unsafe { NSAppearanceNameAqua }).as_deref());
         v.setTextContainerInset(NSSize::ZERO);
         v.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(width, 100.0)));
-        v.load(&self.view.text());
+        v.load(&self.view.whole());
         v.fit();
         (v, d)
     }
@@ -1009,7 +1025,7 @@ impl Page {
 
     /// Writes the change to the file. True when nothing is left unsaved.
     pub fn save(&self) -> bool {
-        let text = self.view.text();
+        let text = self.view.whole();
         if self.view.composing() {
             self.save_in(0.5);
             return false;
@@ -1018,13 +1034,13 @@ impl Page {
             self.stuck.set(None);
         }
         if self.stuck.get().is_some() {
-            return !self.doc.borrow().dirty(&text);
+            return !self.doc.borrow().changed(&text);
         }
-        if !self.doc.borrow().dirty(&text) {
+        if !self.doc.borrow().changed(&text) {
             self.since.set(None);
             return true;
         }
-        let r = self.doc.borrow_mut().save(&text);
+        let r = self.doc.borrow_mut().save(&text.whole());
         match r {
             Ok(Saved::Written | Saved::Unchanged) => {
                 self.since.set(None);
@@ -1034,7 +1050,7 @@ impl Page {
             }
             Ok(Saved::DiskChanged | Saved::Missing) => {
                 self.look();
-                let left = self.doc.borrow().dirty(&self.view.text());
+                let left = self.doc.borrow().changed(&self.view.whole());
                 if left && self.stuck.get().is_none() {
                     self.save_in(0.5);
                 }
@@ -1067,8 +1083,8 @@ impl Page {
             }
             return;
         }
-        let text = self.view.text();
-        let r = self.doc.borrow_mut().check(&text);
+        let text = self.view.whole();
+        let r = self.doc.borrow_mut().check(&text.whole());
         match r {
             Ok(Change::None) => {
                 if self.stuck.get().is_some() {
@@ -1078,18 +1094,18 @@ impl Page {
             }
             Ok(Change::Reload(t)) => {
                 self.free();
-                self.view.take(&t);
+                self.view.take(&t.into());
                 self.after_take();
             }
             Ok(Change::Replaced(t)) => {
                 self.free();
-                self.view.take(&t);
+                self.view.take(&t.into());
                 self.after_take();
                 self.note("Another program undid your last change. Your version is in File > Kept Versions.");
             }
             Ok(Change::Merged(t)) => {
                 self.free();
-                self.view.take(&t);
+                self.view.take(&t.into());
                 self.after_take();
                 self.note("Merged with a change from another program.");
                 self.save();
@@ -1102,9 +1118,46 @@ impl Page {
         self.show_lock();
     }
 
+    /// Collects what the rest of a long file says, away from the window.
+    fn read_soon(&self) {
+        if !self.view.is_long() || self.reading.replace(true) {
+            return;
+        }
+        let tag = crate::app::Tag::of(self);
+        later(0.3, move || {
+            if let Some(p) = tag.page() {
+                p.read_ahead();
+            }
+        });
+    }
+
+    fn read_ahead(&self) {
+        let Some(job) = self.view.job() else {
+            self.reading.set(false);
+            self.view.read_again();
+            self.outline.setHidden(self.view.head_count() == 0);
+            self.catchword();
+            if let Some(s) = self.side().filter(|s| s.showing() == Show::Outline) {
+                s.refresh();
+            }
+            return;
+        };
+        let tag = crate::app::Tag::of(self);
+        dispatch2::DispatchQueue::global_queue(dispatch2::GlobalQueueIdentifier::QualityOfService(dispatch2::DispatchQoS::Utility)).exec_async(move || {
+            let d = job.run();
+            dispatch2::DispatchQueue::main().exec_async(move || {
+                if let Some(p) = tag.page() {
+                    p.view.job_done(d);
+                    p.read_ahead();
+                }
+            });
+        });
+    }
+
     fn after_take(&self) {
-        self.window.setDocumentEdited(self.doc.borrow().dirty(&self.view.text()));
-        self.outline.setHidden(self.view.core().parsed.borrow().headings.is_empty());
+        self.read_soon();
+        self.window.setDocumentEdited(self.doc.borrow().changed(&self.view.whole()));
+        self.outline.setHidden(self.view.head_count() == 0);
         self.catchword();
     }
 
@@ -1139,7 +1192,7 @@ impl Page {
         self.foot.mine.setHidden(false);
         self.foot.disk.setHidden(s != Stuck::Conflict);
         self.show(why);
-        self.window.setDocumentEdited(self.doc.borrow().dirty(&self.view.text()) || s == Stuck::Missing);
+        self.window.setDocumentEdited(self.doc.borrow().changed(&self.view.whole()) || s == Stuck::Missing);
         if new {
             if !said {
                 self.view.announce(why);
@@ -1197,7 +1250,7 @@ impl Page {
     /// The window is going away, asked or not.
     fn last_save(&self) {
         self.view.finish_composing();
-        if self.dropped.get() || (self.is_draft() && self.view.text().trim().is_empty()) {
+        if self.dropped.get() || (self.is_draft() && !self.view.is_long() && self.view.text().trim().is_empty()) {
             return;
         }
         if !self.save() || self.stuck.get() == Some(Stuck::Missing) {
@@ -1212,7 +1265,7 @@ impl Page {
             self.save();
             return;
         }
-        let r = self.doc.borrow_mut().keep_mine(&self.view.text());
+        let r = self.doc.borrow_mut().keep_mine(&self.view.whole().whole());
         match r {
             Ok(Saved::Written | Saved::Unchanged) => {
                 self.free();
@@ -1229,11 +1282,11 @@ impl Page {
 
     fn use_disk(&self) {
         self.view.finish_composing();
-        let r = self.doc.borrow_mut().use_disk(&self.view.text());
+        let r = self.doc.borrow_mut().use_disk(&self.view.whole().whole());
         match r {
             Ok(Some(t)) => {
                 self.free();
-                self.view.take(&t);
+                self.view.take(&t.into());
                 self.after_take();
                 self.since.set(None);
                 self.note("Your version is in File > Kept Versions.");
@@ -1248,7 +1301,7 @@ impl Page {
     pub fn may_close(&self, quitting: bool) -> bool {
         self.view.finish_composing();
         if self.is_draft() && self.stuck.get().is_none() {
-            if self.view.text().trim().is_empty() {
+            if !self.view.is_long() && self.view.text().trim().is_empty() {
                 let _ = std::fs::remove_file(self.path());
                 return true;
             }
@@ -1268,7 +1321,7 @@ impl Page {
         if quitting && self.stuck.get() == Some(Stuck::Missing) {
             let _ = self.keep_copy();
         }
-        if self.save() || !self.doc.borrow().dirty(&self.view.text()) {
+        if self.save() || !self.doc.borrow().changed(&self.view.whole()) {
             return true;
         }
         let a = NSAlert::new(self.view.mtm());
@@ -1305,7 +1358,7 @@ impl Page {
 
     pub fn drop_draft(&self) -> bool {
         // The copy comes first; without it nothing is removed.
-        if self.doc.borrow().keep_text(&self.view.text()).is_err() {
+        if self.doc.borrow().keep_text(&self.view.whole().whole()).is_err() {
             self.note("No copy could be made, so the file stays.");
             return false;
         }
@@ -1342,22 +1395,43 @@ impl Page {
         }
     }
 
+    /// A long file is counted away from the window, and by its words and lines.
+    fn count_long(&self) {
+        let (text, sel) = (self.view.whole(), self.view.chosen());
+        let all = sel.is_empty();
+        let extras = crate::settings::extras();
+        let tag = crate::app::Tag::of(self);
+        self.note("Counting…");
+        dispatch2::DispatchQueue::global_queue(dispatch2::GlobalQueueIdentifier::QualityOfService(dispatch2::DispatchQoS::UserInitiated)).exec_async(move || {
+            let r = if all { 0..text.len() } else { text.byte_of(sel.start)..text.byte_of(sel.end) };
+            let (mut n, mut at) = (0, 0);
+            let part = text.part(r);
+            for p in catchword::book::Book::new(part.clone(), extras).parts() {
+                let s = part.string(at..at + p.len);
+                at += p.len;
+                n += words(&s, &catchword::markdown::parse_part(&s, p.lead(), extras));
+            }
+            let mut s = format!("{}, {}", some(n, "word"), some(part.lines() + 1, "line"));
+            if n >= 240 {
+                s.push_str(&format!(", {} to read", some((n + 120) / 240, "minute")));
+            }
+            dispatch2::DispatchQueue::main().exec_async(move || {
+                if let Some(p) = tag.page() {
+                    p.note(&if all { s } else { format!("Selected: {s}") });
+                }
+            });
+        });
+    }
+
     pub fn count(&self) {
+        if self.view.is_long() {
+            return self.count_long();
+        }
         let core = self.view.core();
         let (text, sel) = (core.text.borrow().clone(), self.view.selected());
         let all = sel.length == 0;
         let shown = self.view.shown(if all { NSRange::new(0, text.encode_utf16().count()) } else { sel });
         let n = if all { words(&text, &core.parsed.borrow()) } else { words_in(&shown) };
-        let thousands = |n: usize| {
-            let mut s = n.to_string();
-            let mut i = s.len();
-            while i > 3 {
-                i -= 3;
-                s.insert(i, ',');
-            }
-            s
-        };
-        let some = |n: usize, one: &str| format!("{} {one}{}", thousands(n), if n == 1 { "" } else { "s" });
         let letters = shown.chars().filter(|c| !matches!(c, '\n' | '\r')).count();
         let lines = shown.trim_end().lines().count();
         // As many words a minute as most people read.
@@ -1386,7 +1460,7 @@ impl Page {
             word.setHidden(true);
             return;
         };
-        let Some(text) = self.view.core().parsed.borrow().headings.get(h).map(|h| h.text.clone()) else { return };
+        let Some(text) = self.view.head(h).map(|h| h.text) else { return };
         let c = colors();
         let f = font(13.0, crate::theme::Face { italic: true, ..TEXT });
         let style = NSMutableParagraphStyle::new();
@@ -1505,27 +1579,29 @@ impl Page {
     }
 
     pub fn go_to(&self, h: usize) {
-        let line = self.view.core().parsed.borrow().headings.get(h).map(|h| h.line);
-        if let Some(l) = line {
-            self.view.go_to(l);
-        }
+        self.view.go_to(h);
         self.window.makeFirstResponder(Some(&self.view));
     }
 
     /// The headings, as a menu: type to find, arrows to move, Return to go.
     pub fn show_outline(&self) {
         let mtm = self.view.mtm();
-        let p = self.view.core().parsed.borrow().clone();
-        if p.headings.is_empty() {
+        let heads = self.view.heads();
+        if heads.is_empty() {
             self.note("This file has no headings.");
+            return;
+        }
+        if heads.len() > 2000 {
+            // More than a menu can show.
+            self.show_side(Show::Outline, false);
             return;
         }
         let menu = NSMenu::new(mtm);
         menu.setAutoenablesItems(false);
-        let least = p.headings.iter().map(|h| h.level).min().unwrap_or(1);
+        let least = heads.iter().map(|h| h.level).min().unwrap_or(1);
         let here = self.view.around().0;
         let d = self.delegate.borrow();
-        for (i, h) in p.headings.iter().enumerate() {
+        for (i, h) in heads.iter().enumerate() {
             let mut t: String = h.text.chars().take(70).collect();
             if t.trim().is_empty() {
                 t = "Untitled".into();

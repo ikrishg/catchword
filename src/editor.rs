@@ -4,10 +4,14 @@
 
 use crate::commands::{Copy, table_menu};
 use crate::draw;
+use crate::long::{Here, Search, WHOLE};
 use crate::pictures::{self, Place, State};
 use crate::theme::{self, Face, MONO, TEXT, colors, font, no_width};
+use catchword::book::Book;
 use catchword::code::{COMMENT, STRING, WORD};
+use catchword::markdown::parse_part;
 use catchword::markdown::*;
+use catchword::text::Text;
 use catchword::undo::{Edit, Log};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
@@ -109,10 +113,23 @@ pub struct Core {
     widths: RefCell<HashMap<(bool, bool, u16), f64>>,
     host: RefCell<Option<Weak<dyn Host>>>,
     direct: Cell<bool>,
+    /// The whole of a long text, and what of it is in the view: see long.rs.
+    pub book: RefCell<Option<Book>>,
+    pub here: RefCell<Here>,
+    /// A selection that is not all in the view: where it was begun, and its other end.
+    pub wide: Cell<Option<(usize, usize)>>,
+    /// The view takes on another part. That is not a change of the text.
+    pub shifting: Cell<bool>,
+    /// Height of one unit of text.
+    pub rate: Cell<f64>,
+    /// How far the part in the view is laid out, and whether that goes on.
+    pub filled: Cell<usize>,
+    pub filling: Cell<bool>,
+    pub search: RefCell<Option<Search>>,
     pub focus: Cell<bool>,
     pub typewriter: Cell<bool>,
     /// Where the line of text being filled starts, and its width.
-    filling: Cell<(usize, f64)>,
+    fill: Cell<(usize, f64)>,
     /// The folder pictures are looked for in, and whether the web may be asked.
     pub folder: RefCell<std::path::PathBuf>,
     pub web: Cell<bool>,
@@ -187,22 +204,69 @@ impl Core {
     fn record(&self, st: &NSTextStorage, text: &str, r: NSRange, delta: isize) {
         let was = self.text.borrow().clone();
         let cut = |t: &str, from: usize, n: usize| -> Vec<u16> { t.encode_utf16().skip(from).take(n).collect() };
-        let e = Edit { at: r.location, old: cut(&was, r.location, (r.length as isize - delta).max(0) as usize), new: cut(text, r.location, r.length) };
+        let from = self.here.borrow().unit;
+        let e = Edit { at: r.location + from, old: cut(&was, r.location, (r.length as isize - delta).max(0) as usize), new: cut(text, r.location, r.length) };
         let mut log = self.log.borrow_mut();
         let first = !log.is_open();
         let mtm = MainThreadMarker::new();
         // SAFETY: the layout managers of a storage are what AppKit says they are.
         let view = mtm.and_then(|m| st.layoutManagers().iter().find_map(|l| unsafe { l.firstTextView(m) }));
-        let (sel, composing) = view.map_or((e.at..e.at, false), |v| {
+        let (sel, composing) = view.map_or((r.location..r.location, false), |v| {
             let s = NSTextInputClient::selectedRange(&*v);
             (s.location..s.location + s.length, NSTextInputClient::hasMarkedText(&*v))
         });
-        log.record(e, sel, composing, Instant::now());
+        log.record(e, sel.start + from..sel.end + from, composing, Instant::now());
         drop(log);
         // All that one command changes is one step.
         if first && let Some(h) = self.host() {
             h.step();
         }
+    }
+
+    /// A change that was not made in the view.
+    pub fn note_step(&self, e: Edit, sel: Range<usize>) {
+        let first = !self.log.borrow().is_open();
+        self.log.borrow_mut().record(e, sel, false, Instant::now());
+        if first && let Some(h) = self.host() {
+            h.step();
+        }
+    }
+
+    pub fn name_step(&self, name: &str) {
+        self.log.borrow_mut().name(name);
+    }
+
+    pub fn moved_steps(&self, changes: &[(Range<usize>, usize)]) {
+        self.log.borrow_mut().outside(changes);
+    }
+
+    pub fn forget_styles(&self) {
+        self.styled.take();
+        self.edited.set(None);
+        self.active.set(None);
+    }
+
+    /// A change of the text is under way.
+    pub fn styling(&self) -> bool {
+        self.styled.borrow().is_some()
+    }
+
+    pub fn restyle_from(&self, old: Rc<Parsed>) {
+        self.styled.borrow_mut().get_or_insert((old, self.active.get()));
+    }
+
+    /// `count` lines from `old` on are now those from `new` on.
+    pub fn shifted(&self, old: usize, new: usize, count: usize, all: usize) {
+        self.row.take();
+        let tables: Vec<Geo> = self
+            .tables
+            .borrow()
+            .iter()
+            .filter(|g| g.lines.start >= old && g.lines.end <= old + count)
+            .map(|g| Geo { lines: g.lines.start - old + new..g.lines.end - old + new, ..g.clone() })
+            .collect();
+        *self.tables.borrow_mut() = Rc::new(tables);
+        self.active.set(self.active.get().and_then(|a| a.checked_sub(old)).filter(|a| *a < count).map(|a| a + new).filter(|a| *a < all));
     }
 
     /// A mark at `ci` ends a cell, or is a `<br>`. The last pipe of a row has
@@ -348,7 +412,7 @@ impl Core {
         match l.kind {
             _ if l.part == Part::First && !active => look(1.0, TEXT, 1.58, 0.0, 0.0),
             _ if l.part != Part::None && !active => sliver,
-            Kind::Toc if !active => look(1.0, TEXT, TOC_ROW * self.parsed().contents().len().max(1) as f64, 0.0, 0.0),
+            Kind::Toc if !active => look(1.0, TEXT, TOC_ROW * self.parsed().list().len().max(1) as f64, 0.0, 0.0),
             Kind::Blank if l.tight => look(1.0, TEXT, 0.42, 0.0, 0.0),
             Kind::Blank => look(1.0, TEXT, 0.95, 0.0, 0.0),
             Kind::Heading(1) => look(1.72, bold, 2.15, 0.3, 0.0),
@@ -781,7 +845,7 @@ impl Core {
     fn may_break(&self, st: &NSTextStorage, ci: usize) -> bool {
         let p = self.parsed();
         let i = p.line_at(ci);
-        let (from, room) = self.filling.get();
+        let (from, room) = self.fill.get();
         let (Some(l), false) = (p.lines.get(i), self.source.get() || self.is_active(i)) else { return true };
         let br = l.objects.iter().filter(|o| o.what == What::Break).map(|o| p.starts[i] + o.range.start).find(|b| *b >= ci);
         let Some(br) = br.filter(|b| from < *b && from >= p.starts[i]) else { return true };
@@ -1012,7 +1076,7 @@ define_class!(
             }
             let core = self.ivars();
             let r = core.place(p, ci, self.size().width);
-            core.filling.set((ci, r.size.width));
+            core.fill.set((ci, r.size.width));
             r
         }
 
@@ -1360,7 +1424,7 @@ impl Layout {
     fn contents(&self, p: &Parsed, r: NSRect) {
         let core = self.ivars();
         let (s, c) = (core.size.get(), colors());
-        let list = &p.headings[p.contents()];
+        let list = p.list();
         let step = r.size.height / list.len().max(1) as f64;
         let least = list.iter().map(|h| h.level).min().unwrap_or(1);
         let style = NSMutableParagraphStyle::new();
@@ -1601,11 +1665,14 @@ define_class!(
                 return;
             }
             let core = self.ivars();
+            if core.shifting.get() {
+                return;
+            }
             // New words take after their neighbours, which may be hidden, and
             // the Mac lays them out before they get a style of their own.
             st.removeAttribute_range(hide_key(), r);
             let text = plain(&st.string());
-            let new = Rc::new(parse_with(&text, crate::settings::extras()));
+            let new = Rc::new(core.read(&text, r, delta));
             if !core.quiet.get() {
                 core.record(st, &text, r, delta);
             }
@@ -1648,8 +1715,10 @@ define_class!(
         #[unsafe(method(textViewDidChangeSelection:))]
         fn selected(&self, n: &NSNotification) {
             if let Some(v) = n.object().and_then(|o| o.downcast::<TextView>().ok()) {
-                v.update_active();
-                v.keep_middle();
+                if !self.ivars().shifting.get() {
+                    self.ivars().wide.set(None);
+                    v.moved_cursor();
+                }
             }
         }
 
@@ -1675,6 +1744,37 @@ pub fn plain(s: &NSString) -> String {
 }
 
 impl Core {
+    /// Reads the text after a change. In a long file that is one part, and the
+    /// change is made in the whole as well.
+    fn read(&self, text: &str, r: NSRange, delta: isize) -> Parsed {
+        let mut book = self.book.borrow_mut();
+        let Some(b) = book.as_mut() else { return parse_with(text, crate::settings::extras()) };
+        let was = self.text.borrow().clone();
+        let mut here = self.here.borrow_mut();
+        let byte = |s: &str, unit: usize| {
+            let mut n = 0;
+            for (i, c) in s.char_indices() {
+                if n >= unit {
+                    return i;
+                }
+                n += c.len_utf16();
+            }
+            s.len()
+        };
+        let old = (r.length as isize - delta).max(0) as usize;
+        // Whole characters, should a change have parted one.
+        let a = byte(&was, r.location).min(byte(text, r.location));
+        let back = (was.len() - byte(&was, r.location + old)).min(text.len() - byte(text, r.location + r.length)).min(was.len() - a).min(text.len() - a);
+        b.change(here.byte.start + a..here.byte.start + was.len() - back, &text.as_bytes()[a..text.len() - back]);
+        here.byte.end = here.byte.end - was.len() + text.len();
+        drop(was);
+        let mut p = parse_part(text, &here.lead, crate::settings::extras());
+        if p.lines.iter().any(|l| l.kind == Kind::Toc) {
+            p.toc = Some(b.heads().into_iter().map(|h| catchword::markdown::Heading { level: h.level, line: 0, text: h.text }).collect());
+        }
+        p
+    }
+
     /// Keeps the cursor out of characters that cannot be seen.
     fn snap(&self, old: usize, new: usize) -> usize {
         let p = self.parsed();
@@ -1746,11 +1846,14 @@ define_class!(
             }
             // SAFETY: the same call, passed on.
             let _: () = unsafe { msg_send![super(self), setFrameSize: s] };
+            if self.is_long() && !core.shifting.get() {
+                self.outgrow();
+            }
             if flip {
                 self.restyle();
             }
             // Lines that move while the page gets its new width take the page along.
-            if start && self.visibleRect().origin.y > 0.5 {
+            if start && !self.is_long() && self.visibleRect().origin.y > 0.5 {
                 self.scrollPoint(NSPoint::ZERO);
             }
         }
@@ -1799,6 +1902,9 @@ define_class!(
                 h.allow_web();
                 return;
             }
+            if e.modifierFlags().contains(NSEventModifierFlags::Shift) && self.click_far(at) {
+                return;
+            }
             // Marks appear when the button comes up, so nothing moves under the pointer.
             core.tracking.set(true);
             // SAFETY: the same call, passed on.
@@ -1806,6 +1912,38 @@ define_class!(
             core.tracking.set(false);
             core.engaged.set(true);
             self.update_active();
+            self.follow_page();
+        }
+
+        #[unsafe(method(doCommandBySelector:))]
+        fn do_command(&self, s: objc2::runtime::Sel) {
+            // SAFETY: the same call, passed on.
+            let pass = |s: objc2::runtime::Sel| unsafe { msg_send![super(self), doCommandBySelector: s] };
+            if !self.do_long(s, pass) {
+                pass(s);
+            }
+        }
+
+        #[unsafe(method(selectAll:))]
+        fn select_all(&self, s: Option<&AnyObject>) {
+            if self.is_long() {
+                self.choose(0, self.units());
+                return;
+            }
+            // SAFETY: the same call, passed on.
+            unsafe { msg_send![super(self), selectAll: s] }
+        }
+
+        #[unsafe(method(performTextFinderAction:))]
+        fn find_action(&self, s: Option<&AnyObject>) {
+            if self.is_long()
+                && let (Some(f), Some(a)) = (&*self.ivars().search.borrow(), crate::long::action(s))
+            {
+                f.finder.performAction(a);
+                return;
+            }
+            // SAFETY: the same call, passed on.
+            unsafe { msg_send![super(self), performTextFinderAction: s] }
         }
 
         #[unsafe(method_id(menuForEvent:))]
@@ -1846,6 +1984,7 @@ define_class!(
 
         #[unsafe(method(insertText:replacementRange:))]
         fn insert_text(&self, s: &AnyObject, r: NSRange) {
+            self.gather(true);
             let plain_text = s.downcast_ref::<NSString>().map(plain).or_else(|| s.downcast_ref::<NSAttributedString>().map(|a| plain(&a.string())));
             if let Some(t) = plain_text.filter(|t| !t.is_empty())
                 && r.location == NSNotFound as usize
@@ -1925,7 +2064,9 @@ define_class!(
 
         #[unsafe(method(cut:))]
         fn cut(&self, _s: Option<&AnyObject>) {
-            if self.sel().length > 0 && self.isEditable() {
+            if self.isEditable() && self.copy_far() {
+                self.gather(true);
+            } else if self.sel().length > 0 && self.isEditable() {
                 self.copy_as(Copy::Usual);
                 self.edit(self.sel(), "", Some("Cut"));
             }
@@ -1982,6 +2123,7 @@ define_class!(
                     i.setTitle(&NSString::from_str(format!("{word} {}", next.as_deref().unwrap_or_default()).trim()));
                     next.is_some()
                 }
+                Some(a) if a == sel!(performTextFinderAction:) && self.is_long() => self.ivars().search.borrow().as_ref().is_some_and(|f| f.finder.validateAction(NSTextFinderAction(i.tag()))),
                 Some(a) if a == sel!(copyCode:) => self.code_here().is_some(),
                 Some(a) if [sel!(makeLink:), sel!(newTable:), sel!(frontMatter:), sel!(pastePlain:)].contains(&a) => self.isEditable(),
                 Some(a) if [sel!(selectStyled:), sel!(tickLine:)].contains(&a) => true,
@@ -2199,6 +2341,30 @@ impl TextView {
         (v, d)
     }
 
+    /// Marks the page to be drawn again. The Mac lays out all that is marked, so
+    /// in a long file that is no more than what is on screen or close to it.
+    pub fn redraw(&self) {
+        if !self.is_long() {
+            self.setNeedsDisplay(true);
+        } else if !self.ivars().shifting.get() {
+            let (see, ready) = (self.visibleRect(), NSIntersectionRect(self.preparedContentRect(), self.bounds()));
+            self.setNeedsDisplayInRect(if ready.size.height < 4.0 * see.size.height { NSUnionRect(see, ready) } else { see });
+        }
+    }
+
+    /// The cursor was moved.
+    pub fn moved_cursor(&self) {
+        self.update_active();
+        self.keep_middle();
+    }
+
+    /// The window hears of a change that did not come from the view.
+    pub fn told(&self) {
+        if let Some(h) = self.ivars().host() {
+            h.changed();
+        }
+    }
+
     fn sel(&self) -> NSRange {
         NSTextInputClient::selectedRange(&**self)
     }
@@ -2223,6 +2389,7 @@ impl TextView {
             // As when it is typed: a bare one would start a new cell.
             s = s.replace("\\|", "|").replace('|', "\\|");
         }
+        self.gather(true);
         self.edit(self.sel(), &s, None);
         self.scrollRangeToVisible(self.sel());
     }
@@ -2315,7 +2482,7 @@ impl TextView {
         self.ivars()
     }
 
-    fn storage(&self) -> Retained<NSTextStorage> {
+    pub fn storage(&self) -> Retained<NSTextStorage> {
         // SAFETY: the view was made with a storage and never loses it.
         unsafe { self.textStorage() }.expect("the view has a text storage")
     }
@@ -2338,7 +2505,13 @@ impl TextView {
     }
 
     /// Shows a file for the first time.
-    pub fn load(&self, text: &str) {
+    pub fn load(&self, text: &Text) {
+        if text.len() > WHOLE && self.enclosingScrollView().is_some() {
+            self.begin_long(text.clone());
+            self.ivars().log.borrow_mut().clear();
+            return;
+        }
+        let text = &text.whole();
         self.ivars().quiet.set(true);
         self.storage().replaceCharactersInRange_withString(NSRange::new(0, self.storage().length()), &NSString::from_str(text));
         self.ivars().quiet.set(false);
@@ -2414,6 +2587,11 @@ impl TextView {
             return false;
         }
         let Some((edits, sel)) = core.log.borrow_mut().go(redo) else { return false };
+        if self.is_long() && self.step_far(&edits, &sel) {
+            return true;
+        }
+        let from = core.here.borrow().unit;
+        let (edits, sel) = (edits.into_iter().map(|(r, n)| (r.start - from..r.end - from, n)), sel.start - from..sel.end - from);
         let st = self.storage();
         core.quiet.set(true);
         st.beginEditing();
@@ -2444,7 +2622,18 @@ impl TextView {
 
     /// Takes in a new version of the file, touching only what differs, with
     /// the cursor and the page left where they are.
-    pub fn take(&self, text: &str) {
+    pub fn take(&self, text: &Text) {
+        if self.is_long() {
+            self.take_long(text);
+            return;
+        }
+        if text.len() > WHOLE && self.enclosingScrollView().is_some() {
+            let old = self.text();
+            self.begin_long(Text::from(&*old));
+            self.take_long(text);
+            return;
+        }
+        let text = &text.whole();
         let st = self.storage();
         let edits = catchword::merge::edits(&self.text(), text);
         if edits.is_empty() {
@@ -2475,7 +2664,7 @@ impl TextView {
     }
 
     /// First character in view, and how far its line is from the top edge.
-    fn top(&self) -> (usize, f64) {
+    pub fn top(&self) -> (usize, f64) {
         let (lm, r) = (self.layout(), self.visibleRect());
         let inset = self.textContainerOrigin().y;
         let Some(tc) = lm.container() else { return (0, 0.0) };
@@ -2501,7 +2690,7 @@ impl TextView {
         }
     }
 
-    fn show_at(&self, ch: usize, offset: f64) {
+    pub fn show_at(&self, ch: usize, offset: f64) {
         let lm = self.layout();
         if lm.length() == 0 {
             return;
@@ -2550,7 +2739,7 @@ impl TextView {
                 let l = &p.lines[i];
                 if l.kind == Kind::Toc && at < p.starts[i] + l.len {
                     out.extend("Contents: ".encode_utf16());
-                    out.extend(p.headings[p.contents()].iter().map(|h| h.text.as_str()).collect::<Vec<_>>().join(", ").encode_utf16());
+                    out.extend(p.list().iter().map(|h| h.text.as_str()).collect::<Vec<_>>().join(", ").encode_utf16());
                     at = stop;
                     continue;
                 }
@@ -2600,7 +2789,7 @@ impl TextView {
         }
         let st = self.storage();
         // The contents list changes with the headings, wherever it is.
-        let contents: Vec<usize> = if old.headings.iter().map(|h| (h.level, &h.text)).eq(p.headings.iter().map(|h| (h.level, &h.text))) {
+        let contents: Vec<usize> = if old.list().iter().map(|h| (h.level, &h.text)).eq(p.list().iter().map(|h| (h.level, &h.text))) {
             Vec::new()
         } else {
             (0..b.len()).filter(|i| b[*i].kind == Kind::Toc && !dirty.contains(i)).collect()
@@ -2626,17 +2815,29 @@ impl TextView {
     }
 
     fn relayout(&self, p: &Parsed, lines: Range<usize>) {
+        self.invalidate(p, lines);
+        self.redraw();
+    }
+
+    fn invalidate(&self, p: &Parsed, lines: Range<usize>) {
         self.ivars().row.take();
         let a = p.starts[lines.start];
         let z = p.starts.get(lines.end).copied().unwrap_or(self.storage().length());
         // SAFETY: a null range pointer is allowed.
         unsafe { self.layout().invalidateLayoutForCharacterRange_actualCharacterRange(NSRange::new(a, z - a), std::ptr::null_mut()) };
-        self.setNeedsDisplay(true);
     }
 
     /// Reads the text again: after a change of what counts as Markdown.
     pub fn reread(&self) {
         let core = self.ivars();
+        if self.is_long() {
+            let (at, offset) = self.top();
+            let (at, ends) = (at + core.here.borrow().unit, self.chosen());
+            self.begin_long(self.whole());
+            self.go_unit(at, offset);
+            self.choose(ends.start, ends.end);
+            return;
+        }
         let new = Rc::new(parse_with(&core.text.borrow().clone(), crate::settings::extras()));
         *core.parsed.borrow_mut() = new;
         self.restyle();
@@ -2644,8 +2845,14 @@ impl TextView {
 
     /// Styles every line again: after a change of size or of view.
     pub fn restyle(&self) {
-        let core = self.ivars();
         let (top, offset) = self.top();
+        self.style_all();
+        self.show_at(top, offset);
+        self.learn_rate();
+    }
+
+    pub fn style_all(&self) {
+        let core = self.ivars();
         core.styles.borrow_mut().clear();
         core.widths.borrow_mut().clear();
         core.row.take();
@@ -2662,8 +2869,88 @@ impl TextView {
             core.style_line(&st, &p, i, core.is_active(i));
         }
         st.endEditing();
-        self.show_at(top, offset);
-        self.setNeedsDisplay(true);
+        self.redraw();
+    }
+
+    /// Styles the lines that `which` names, after the view took on more text.
+    pub fn style_some(&self, p: &Parsed, which: impl Fn(usize) -> bool) {
+        let core = self.ivars();
+        core.styled.take();
+        core.edited.set(None);
+        let old = core.tables.borrow().clone();
+        core.measure_tables(self.frame().size.width);
+        let st = self.storage();
+        st.beginEditing();
+        for i in (0..p.lines.len()).filter(|i| which(*i)) {
+            core.style_line(&st, p, i, core.is_active(i));
+        }
+        st.endEditing();
+        // Only a table that was there before and has other columns now.
+        for g in core.tables.borrow().iter() {
+            if old.iter().any(|o| o.lines == g.lines && (o.x != g.x || o.w != g.w)) {
+                self.invalidate(p, g.lines.clone());
+            }
+        }
+    }
+
+    pub fn layout_quietly(&self) {
+        self.layout().setBackgroundLayoutEnabled(false);
+    }
+
+    /// The first character that has no place yet.
+    pub fn hole(&self) -> usize {
+        self.layout().firstUnlaidCharacterIndex()
+    }
+
+    /// Lays out a stretch now, so that nothing in it moves later.
+    pub fn lay_out(&self, r: Range<usize>) {
+        self.layout().ensureLayoutForCharacterRange(NSRange::new(r.start, r.len()));
+    }
+
+    /// Where a line starts, in the view.
+    pub fn line_y(&self, ch: usize) -> f64 {
+        let n = self.storage().length();
+        if n == 0 { 0.0 } else { self.layout().frag(ch.min(n - 1)).origin.y + self.textContainerOrigin().y }
+    }
+
+    /// What of the text is on screen.
+    pub fn in_view(&self) -> Range<usize> {
+        let (lm, mut r) = (self.layout(), self.visibleRect());
+        let Some(tc) = lm.container() else { return 0..0 };
+        r.origin.y -= self.textContainerOrigin().y;
+        let g = lm.glyphRangeForBoundingRectWithoutAdditionalLayout_inTextContainer(r, &tc);
+        // SAFETY: a null range pointer is allowed.
+        let c = unsafe { lm.characterRangeForGlyphRange_actualGlyphRange(g, std::ptr::null_mut()) };
+        let from = self.ivars().here.borrow().unit;
+        from + c.location..from + c.location + c.length
+    }
+
+    /// The glyphs of a stretch of the whole text, if the view has it.
+    fn glyphs(&self, r: Range<usize>) -> Option<NSRange> {
+        let (from, n) = (self.ivars().here.borrow().unit, self.storage().length());
+        let (a, z) = (r.start.max(from), r.end.min(from + n));
+        // SAFETY: a null range pointer is allowed.
+        (a < z).then(|| unsafe { self.layout().glyphRangeForCharacterRange_actualCharacterRange(NSRange::new(a - from, z - a), std::ptr::null_mut()) })
+    }
+
+    pub fn rects(&self, r: Range<usize>) -> Vec<NSRect> {
+        let (lm, o) = (self.layout(), self.textContainerOrigin());
+        let (Some(g), Some(tc)) = (self.glyphs(r), lm.container()) else { return Vec::new() };
+        let out: Rc<RefCell<Vec<NSRect>>> = Rc::default();
+        let sink = out.clone();
+        let b = block2::RcBlock::new(move |mut r: NSRect, _: NonNull<objc2::runtime::Bool>| {
+            r.origin.x += o.x;
+            r.origin.y += o.y;
+            sink.borrow_mut().push(r);
+        });
+        lm.enumerateEnclosingRectsForGlyphRange_withinSelectedGlyphRange_inTextContainer_usingBlock(g, NSRange::new(NSNotFound as usize, 0), &tc, &b);
+        out.take()
+    }
+
+    pub fn draw_range(&self, r: Range<usize>) {
+        if let Some(g) = self.glyphs(r) {
+            self.layout().drawGlyphsForGlyphRange_atPoint(g, self.textContainerOrigin());
+        }
     }
 
     fn wanted_active(&self, sel: NSRange) -> Option<usize> {
@@ -2702,7 +2989,7 @@ impl TextView {
             }
         }
         st.endEditing();
-        self.setNeedsDisplay(true);
+        self.redraw();
     }
 
     /// Focus: everything but the paragraph with the cursor steps back.
@@ -2740,7 +3027,7 @@ impl TextView {
 
     pub fn set_focus(&self, on: bool) {
         self.ivars().focus.set(on);
-        self.setNeedsDisplay(true);
+        self.redraw();
     }
 
     /// Typewriter: the line with the cursor stays in the middle.
@@ -2764,7 +3051,7 @@ impl TextView {
     fn keep_middle(&self) {
         let core = self.ivars();
         if core.focus.get() {
-            self.setNeedsDisplay(true);
+            self.redraw();
         }
         if !core.typewriter.get() || core.tracking.get() || core.styled.borrow().is_some() || self.sel().length > 0 {
             return;
@@ -2796,7 +3083,7 @@ impl TextView {
     /// The first key press starts from what is on screen, not from the top.
     fn start_here(&self) {
         let r = self.visibleRect();
-        if r.origin.y > 1.0 && self.sel() == NSRange::new(0, 0) {
+        if (r.origin.y > 1.0 || self.ivars().here.borrow().unit > 0) && self.chosen() == (0..0) {
             self.setSelectedRange(NSRange::new(self.top().0, 0));
         }
         self.update_active();
@@ -2804,6 +3091,18 @@ impl TextView {
 
     /// A change by the app on the person's behalf. It can be undone.
     pub fn edit(&self, r: NSRange, new: &str, name: Option<&str>) -> bool {
+        if new.len() >= WHOLE && self.isEditable() && self.enclosingScrollView().is_some() {
+            // Too much for the view to hold.
+            let at = r.location + self.ivars().here.borrow().unit;
+            if !self.is_long() {
+                self.begin_long(self.whole());
+            }
+            return self.change(at..at + r.length, new, name);
+        }
+        self.edit_here(r, new, name)
+    }
+
+    pub fn edit_here(&self, r: NSRange, new: &str, name: Option<&str>) -> bool {
         let s = NSString::from_str(new);
         // SAFETY: the range lies in the text.
         if !self.isEditable() || !self.shouldChangeTextInRange_replacementString(r, Some(&s)) {
@@ -2886,14 +3185,14 @@ impl TextView {
             }
             self.show_at(top, offset);
         }
-        self.setNeedsDisplay(true);
+        self.redraw();
     }
 
     /// The heading named in the table of contents at a point.
     fn contents_at(&self, at: NSPoint) -> Option<usize> {
         let core = self.ivars();
         let (lm, o, p) = (self.layout(), self.textContainerOrigin(), core.parsed());
-        if core.source.get() || lm.length() == 0 || p.contents().is_empty() {
+        if core.source.get() || lm.length() == 0 || p.list().is_empty() {
             return None;
         }
         let q = NSPoint::new(at.x - o.x, at.y - o.y);
@@ -2907,9 +3206,10 @@ impl TextView {
         let n = (row >= 0.0).then_some(row as usize).map(|n| n + list.start).filter(|n| list.contains(n))?;
         // Beside the words, a click puts the cursor in the line instead.
         let s = core.size.get();
-        let least = p.headings[list].iter().map(|h| h.level).min().unwrap_or(1);
-        let x = core.column(self.frame().size.width).0 + f64::from(p.headings[n].level - least) * s * 1.3;
-        let w = theme::text_width(&NSString::from_str(&p.headings[n].text), &font(s * 0.94, TEXT));
+        let h = &p.list()[n - list.start];
+        let least = p.list().iter().map(|h| h.level).min().unwrap_or(1);
+        let x = core.column(self.frame().size.width).0 + f64::from(h.level - least) * s * 1.3;
+        let w = theme::text_width(&NSString::from_str(&h.text), &font(s * 0.94, TEXT));
         (q.x > x - s * 0.5 && q.x < x + w + s * 0.5).then_some(n)
     }
 
@@ -3008,7 +3308,7 @@ impl TextView {
         unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(1.0 / 60.0, true, &step) };
     }
 
-    fn retain_self(&self) -> Retained<TextView> {
+    pub fn retain_self(&self) -> Retained<TextView> {
         // SAFETY: `self` is a live object, so retaining it is sound.
         unsafe { Retained::retain(self as *const Self as *mut Self) }.expect("not null")
     }
@@ -3254,7 +3554,18 @@ impl TextView {
 
     /// Shows a line and selects words in it.
     pub fn go_line(&self, line: usize, words: &str) {
-        let p = self.parsed();
+        let (p, mut line) = (self.parsed(), line);
+        let there = self.ivars().book.borrow().as_ref().map(|b| b.text.line_start(line).map(|at| b.text.unit_of(at)));
+        let p = match there {
+            Some(None) => return,
+            Some(Some(unit)) => {
+                self.go_unit(unit, self.visibleRect().size.height * 0.3);
+                let p = self.parsed();
+                line = p.line_at(unit - self.ivars().here.borrow().unit);
+                p
+            }
+            None => p,
+        };
         let Some(at) = p.starts.get(line).copied() else { return };
         let t: String = String::from_utf16_lossy(&self.text().encode_utf16().skip(at).take(p.lines[line].len).collect::<Vec<_>>());
         let n = |s: &str| s.encode_utf16().count();
@@ -3268,14 +3579,18 @@ impl TextView {
     }
 
     /// Puts a heading at the top of the window.
-    pub fn go_to(&self, line: usize) {
-        let p = self.ivars().parsed();
-        let Some(at) = p.starts.get(line) else { return };
-        self.show_at(*at, self.ivars().size.get());
+    pub fn go_to(&self, h: usize) {
+        if let Some(h) = self.head(h) {
+            self.go_unit(h.at, self.ivars().size.get());
+        }
     }
 
     /// The headings above the top edge and below the bottom edge.
     pub fn around(&self) -> (Option<usize>, Option<usize>) {
+        self.around_all(self.around_here())
+    }
+
+    fn around_here(&self) -> (Option<usize>, Option<usize>) {
         let (lm, p) = (self.layout(), self.ivars().parsed());
         let Some(tc) = lm.container() else { return (None, None) };
         if p.headings.is_empty() || lm.length() == 0 {

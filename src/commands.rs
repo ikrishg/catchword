@@ -157,6 +157,11 @@ impl TextView {
         }
         self.finish_composing();
         self.engage();
+        if self.is_long()
+            && let Some(done) = self.command_far(cmd, name)
+        {
+            return done;
+        }
         let s = self.selected();
         match run(&self.text(), &self.parsed(), s.location..s.location + s.length, cmd) {
             Some(c) => self.apply(c, name),
@@ -193,6 +198,7 @@ impl TextView {
     /// A link around the selection, to the address on the pasteboard if there
     /// is one.
     pub fn make_link(&self) {
+        self.gather(false);
         let s = self.selected();
         let words = self.slice(s.location..s.location + s.length);
         let url = |t: &str| {
@@ -217,6 +223,10 @@ impl TextView {
     }
 
     pub fn front_matter(&self) {
+        if self.is_long() {
+            self.go_unit(0, 1e6);
+            self.choose(0, 0);
+        }
         let t = self.text();
         if t.starts_with("---") || t.starts_with("+++") {
             self.setSelectedRange(NSRange::new(t.find('\n').map_or(0, |i| i + 1), 0));
@@ -375,6 +385,9 @@ impl TextView {
     }
 
     pub fn copy_as(&self, how: Copy) {
+        if self.copy_far() {
+            return;
+        }
         let r = self.selected();
         if let Copy::Code = how {
             if let Some(c) = self.code_here() {
