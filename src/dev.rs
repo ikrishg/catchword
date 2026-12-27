@@ -3,6 +3,7 @@
 
 use crate::app::{self, pages};
 use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
 use objc2_app_kit::*;
 use objc2_foundation::*;
 use std::cell::RefCell;
@@ -11,6 +12,7 @@ use std::path::Path;
 use std::time::Instant;
 
 thread_local! {
+    static HOW: std::cell::Cell<(bool, i64)> = const { std::cell::Cell::new((true, 0)) };
     static STEPS: RefCell<VecDeque<String>> = const { RefCell::new(VecDeque::new()) };
 }
 
@@ -35,8 +37,43 @@ fn tell_exceptions() {
     unsafe { objc_setExceptionPreprocessor(tell) };
 }
 
+/// The find pasteboard of a test build: the words to find are shared by all
+/// apps, and a test must not change what the person last looked for.
+pub const FIND: &str = "catchword-dev-find";
+
+/// Every find pasteboard asked for in this process, the find bar's own
+/// included, is the test build's.
+fn own_find_board() {
+    use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
+    use std::sync::OnceLock;
+    unsafe extern "C" {
+        fn class_getClassMethod(c: *const AnyClass, s: Sel) -> *mut std::ffi::c_void;
+        fn method_setImplementation(m: *mut std::ffi::c_void, i: Imp) -> Option<Imp>;
+    }
+    type Named = unsafe extern "C-unwind" fn(*const AnyClass, Sel, *const NSString) -> *mut AnyObject;
+    static OLD: OnceLock<Named> = OnceLock::new();
+    unsafe extern "C-unwind" fn named(c: *const AnyClass, s: Sel, name: *const NSString) -> *mut AnyObject {
+        // SAFETY: the name is an NSString or nil, as the method is declared.
+        let find = unsafe { name.as_ref() }.is_some_and(|n| n.isEqualToString(unsafe { NSPasteboardNameFind }));
+        let ours = NSString::from_str(FIND);
+        let name = if find { Retained::as_ptr(&ours) } else { name };
+        // SAFETY: the old implementation, called as it was before.
+        unsafe { OLD.get().unwrap()(c, s, name) }
+    }
+    let sel = objc2::sel!(pasteboardWithName:);
+    // SAFETY: the method exists on NSPasteboard, and the new one has its type.
+    unsafe {
+        let m = class_getClassMethod(<NSPasteboard as objc2::ClassType>::class(), sel);
+        assert!(!m.is_null());
+        let new: Imp = std::mem::transmute::<Named, Imp>(named);
+        let old = method_setImplementation(m, new).unwrap();
+        OLD.set(std::mem::transmute::<Imp, Named>(old)).ok();
+    }
+}
+
 pub fn start() -> bool {
     tell_exceptions();
+    own_find_board();
     let Ok(f) = std::env::var("CATCHWORD_SCRIPT") else { return false };
     let s = std::fs::read_to_string(f).expect("script");
     NSApplication::sharedApplication(objc2::MainThreadMarker::new().unwrap()).setActivationPolicy(NSApplicationActivationPolicy::Accessory);
@@ -195,11 +232,10 @@ fn step(cmd: &str, rest: &str) -> f64 {
             v.keyDown(&e.unwrap());
         }
         "do" => send(objc2::runtime::Sel::register(&std::ffi::CString::new(rest).unwrap())),
-        "undo" => {
-            v.step(false);
-        }
-        "redo" => {
-            v.step(true);
+        "undo" | "redo" => {
+            let t = Instant::now();
+            v.step(cmd == "redo");
+            println!("{cmd} in {:.1?}", t.elapsed());
         }
         "select" => {
             let (a, k) = (n()[0] as usize, n()[1] as usize);
@@ -403,16 +439,36 @@ fn step(cmd: &str, rest: &str) -> f64 {
         "find" => {
             let i = NSMenuItem::new(mtm);
             i.setTag(n()[0] as isize);
+            let t = Instant::now();
             // SAFETY: the sender has a tag, which is all that is read from it.
             unsafe { v.performTextFinderAction(Some(&i)) };
+            println!("find {} in {:.1?}: {:?} of {}", n()[0], t.elapsed(), v.chosen(), v.units());
+        }
+        "findhow" => {
+            // "case" to match case, and how a match lies in words: contains,
+            // starts, word or ends.
+            let w: Vec<&str> = rest.split_whitespace().collect();
+            let how = ["contains", "starts", "word", "ends"].iter().position(|x| w.contains(x)).unwrap_or(0);
+            HOW.set((!w.contains(&"case"), how as i64));
         }
         "findfor" => {
-            // The words to find are shared by all apps, so they are put back.
-            // SAFETY: the names are constants exported by AppKit.
-            let (b, kind) = unsafe { (NSPasteboard::pasteboardWithName(NSPasteboardNameFind), NSPasteboardTypeString) };
-            let old = b.stringForType(kind);
+            // The test build's own find pasteboard: see `own_find_board`.
+            // SAFETY: the name is a constant exported by AppKit.
+            let (b, kind) = (NSPasteboard::pasteboardWithName(&NSString::from_str(FIND)), unsafe { NSPasteboardTypeString });
             b.clearContents();
-            b.setString_forType(&NSString::from_str(rest), kind);
+            b.setString_forType(&NSString::from_str(&rest.replace("\\n", "\n")), kind);
+            let (ignore, how) = HOW.get();
+            // SAFETY: the keys are constants exported by AppKit.
+            unsafe {
+                let d = NSDictionary::<NSString, AnyObject>::from_retained_objects(
+                    &[NSFindPanelCaseInsensitiveSearch, NSFindPanelSubstringMatch],
+                    &[
+                        Retained::into_super(Retained::into_super(Retained::into_super(NSNumber::new_bool(ignore)))),
+                        Retained::into_super(Retained::into_super(Retained::into_super(NSNumber::new_i64(how)))),
+                    ],
+                );
+                b.setPropertyList_forType(&d, NSFindPanelSearchOptionsPboardType);
+            }
             let act = |tag: isize| {
                 let i = NSMenuItem::new(mtm);
                 i.setTag(tag);
@@ -424,10 +480,37 @@ fn step(cmd: &str, rest: &str) -> f64 {
             act(1);
             act(2);
             act(2);
-            b.clearContents();
-            if let Some(o) = old {
-                b.setString_forType(&o, kind);
+        }
+        "bar" => {
+            fn walk(v: &NSView, depth: usize) {
+                let t = v.downcast_ref::<NSTextField>().map(|t| t.stringValue().to_string());
+                println!("{}{} {:?}", "  ".repeat(depth), v.class().name().to_string_lossy(), t);
+                for s in v.subviews().iter() {
+                    walk(&s, depth + 1);
+                }
             }
+            if let Some(b) = v.enclosingScrollView().and_then(|s| s.findBarView(mtm)) {
+                walk(&b, 0);
+            }
+        }
+        "replacewith" => {
+            // The second text field of the find bar is what matches become.
+            fn fields(v: &NSView, out: &mut Vec<Retained<NSTextField>>) {
+                if let Ok(t) = objc2::Message::retain(v).downcast::<NSTextField>()
+                    && t.isEditable()
+                {
+                    out.push(t);
+                }
+                for s in v.subviews().iter() {
+                    fields(&s, out);
+                }
+            }
+            let mut f = Vec::new();
+            if let Some(b) = v.enclosingScrollView().and_then(|s| s.findBarView(mtm)) {
+                fields(&b, &mut f);
+            }
+            let r = f.get(1).expect("no replace field");
+            r.setStringValue(&NSString::from_str(&rest.replace("\\n", "\n")));
         }
         "menu" => {
             // Any menu command, by its action.
@@ -550,6 +633,7 @@ fn step(cmd: &str, rest: &str) -> f64 {
         }
         "settings" => crate::settings::show(mtm),
         "save" => println!("saved {}", p.save()),
+        "dump" => std::fs::write(rest, v.whole().whole()).unwrap(),
         "text" => println!("{:?}", v.whole().whole()),
         "paste" => {
             let none = None::<&objc2::runtime::AnyObject>;
