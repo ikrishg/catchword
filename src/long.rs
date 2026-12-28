@@ -772,7 +772,7 @@ impl TextView {
             for e in steps(list, &old, a) {
                 core.note_step(e, sel.clone());
             }
-            core.name_step("Replace All");
+            core.name_step(if list.len() > 1 { "Replace All" } else { "Replace" });
             true
         });
         match made {

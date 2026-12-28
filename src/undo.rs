@@ -67,6 +67,15 @@ impl Log {
         self.open = false;
     }
 
+    /// A command of its own comes next: typing before it is not joined by it.
+    pub fn split(&mut self) {
+        self.open = false;
+        if let Some(s) = self.done.last_mut() {
+            s.when = s.when.checked_sub(PAUSE).unwrap_or(s.when);
+            s.composing = false;
+        }
+    }
+
     pub fn is_open(&self) -> bool {
         self.open
     }
@@ -178,6 +187,35 @@ pub fn moved(at: usize, r: &Range<usize>, len: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn at_once() -> (Log, Instant) {
+        (Log::default(), Instant::now() + PAUSE)
+    }
+
+    fn put(at: usize, old: &str, new: &str) -> Edit {
+        Edit { at, old: old.encode_utf16().collect(), new: new.encode_utf16().collect() }
+    }
+
+    #[test]
+    fn a_command_after_a_delete_is_a_step_of_its_own() {
+        let (mut l, now) = at_once();
+        l.record(put(3, " ", ""), 3..3, false, now);
+        l.split();
+        l.record(put(0, "foo", ""), 0..3, false, now);
+        l.name("Replace All");
+        assert_eq!(l.done.len(), 2);
+        assert_eq!(l.next(false), Some("Replace All"));
+        assert_eq!(l.done[0].name, "");
+    }
+
+    #[test]
+    fn a_command_after_composing_is_a_step_of_its_own() {
+        let (mut l, now) = at_once();
+        l.record(put(3, "", "k"), 3..3, true, now);
+        l.split();
+        l.record(put(0, "foo", ""), 0..3, true, now);
+        assert_eq!(l.done.len(), 2);
+    }
 
     #[test]
     fn a_place_in_a_change_stays_in_it() {
