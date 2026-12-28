@@ -131,7 +131,7 @@ pub struct Ivars {
     /// Under the field when a search has found nothing.
     none: Retained<NSTextField>,
     /// Files, Outline and Search, along the top.
-    parts: Vec<Retained<NSButton>>,
+    parts: Retained<NSSegmentedControl>,
     roots: RefCell<Vec<Retained<Node>>>,
     show: Cell<Show>,
     /// A search that has been overtaken stops when this moves on.
@@ -207,6 +207,11 @@ define_class!(
                 Show::Files => (NSFont::systemFontOfSize(12.5), false),
             };
             t.setFont(Some(&font));
+            // A folded heading ends in an ellipsis, as there is no arrow to show it.
+            // SAFETY: the item came from this list.
+            if show == Show::Outline && n.is_some_and(|n| n.kids.get().is_some_and(|k| !k.is_empty())) && !unsafe { _o.isItemExpanded(Some(item)) } {
+                t.setStringValue(&NSString::from_str(&format!("{} …", n.map_or("", |n| &n.title))));
+            }
             let c = colors();
             t.setTextColor(Some(if soft { &c.soft } else { &c.ink }));
             // Held in the middle of the row at any height and width.
@@ -215,6 +220,18 @@ define_class!(
             t.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewMinYMargin | NSAutoresizingMaskOptions::ViewMaxYMargin);
             holder.addSubview(&t);
             Some(holder)
+        }
+
+        /// Left and Right arrow still fold and open a heading; its row is drawn
+        /// again so the mark of a folded one shows.
+        #[unsafe(method(outlineViewItemDidCollapse:))]
+        fn folded(&self, n: &NSNotification) {
+            self.redraw_item(n);
+        }
+
+        #[unsafe(method(outlineViewItemDidExpand:))]
+        fn opened(&self, n: &NSNotification) {
+            self.redraw_item(n);
         }
 
         /// Headings sit indented by level, with no arrows beside them.
@@ -241,8 +258,8 @@ define_class!(
     impl Side {
         #[unsafe(method(part:))]
         fn part(&self, s: Option<&AnyObject>) {
-            let tag = s.and_then(|s| s.downcast_ref::<NSButton>()).map_or(0, |b| b.tag());
-            if let (Some(p), Some((what, _))) = (self.ivars().page.upgrade(), PARTS.get(tag as usize)) {
+            let k = s.and_then(|s| s.downcast_ref::<NSSegmentedControl>()).map_or(0, |b| b.selectedSegment());
+            if let (Some(p), Some((what, _))) = (self.ivars().page.upgrade(), PARTS.get(k as usize)) {
                 p.show_side(*what, false);
             }
         }
@@ -323,13 +340,6 @@ define_class!(
             c.line.setFill();
             NSRectFill(NSRect::new(NSPoint::ZERO, NSSize::new(1.0, b.size.height)));
             NSRectFill(NSRect::new(NSPoint::new(1.0, b.size.height - BAR), NSSize::new(b.size.width - 1.0, 1.0)));
-            // The part in front is underlined in the accent.
-            let now = self.ivars().show.get();
-            if let Some(t) = PARTS.iter().position(|p| p.0 == now).and_then(|k| self.ivars().parts.get(k)) {
-                let f = t.frame();
-                c.red.setFill();
-                NSRectFill(NSRect::new(NSPoint::new(f.origin.x + 6.0, b.size.height - BAR), NSSize::new((f.size.width - 12.0).max(0.0), 2.0)));
-            }
         }
 
         #[unsafe(method(keyDown:))]
@@ -350,17 +360,13 @@ impl Side {
         let list = NSOutlineView::new(mtm);
         let field = NSSearchField::new(mtm);
         let none = NSTextField::labelWithString(ns_string!("No results"), mtm);
-        let parts: Vec<Retained<NSButton>> = PARTS
-            .iter()
-            .enumerate()
-            .map(|(k, (_, t))| {
-                // SAFETY: the target is set once the view exists.
-                let b = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str(t), None, Some(sel!(part:)), mtm) };
-                b.setBordered(false);
-                b.setTag(k as isize);
-                b
-            })
-            .collect();
+        let labels: Vec<Retained<NSString>> = PARTS.iter().map(|(_, t)| NSString::from_str(t)).collect();
+        // SAFETY: the target is set once the view exists.
+        let parts = unsafe {
+            NSSegmentedControl::segmentedControlWithLabels_trackingMode_target_action(&NSArray::from_retained_slice(&labels), NSSegmentSwitchTracking::SelectOne, None, Some(sel!(part:)), mtm)
+        };
+        parts.setControlSize(NSControlSize::Small);
+        parts.setSegmentDistribution(NSSegmentDistribution::FillEqually);
         let s = Side::alloc(mtm).set_ivars(Ivars {
             page,
             list: list.clone(),
@@ -421,17 +427,11 @@ impl Side {
         field.setControlSize(NSControlSize::Regular);
         let (w, h) = (frame.size.width, frame.size.height);
         use NSAutoresizingMaskOptions as R;
-        let mut x = 10.0;
-        for b in &parts {
-            // SAFETY: the view implements the action and holds the button.
-            unsafe { b.setTarget(Some(&s)) };
-            b.sizeToFit();
-            let bw = b.frame().size.width + 14.0;
-            b.setFrame(NSRect::new(NSPoint::new(x, h - BAR + 5.0), NSSize::new(bw, BAR - 8.0)));
-            b.setAutoresizingMask(R::ViewMinYMargin);
-            s.addSubview(b);
-            x += bw;
-        }
+        // SAFETY: the view implements the action and holds the control.
+        unsafe { parts.setTarget(Some(&s)) };
+        parts.setFrame(NSRect::new(NSPoint::new(12.0, h - BAR + 6.0), NSSize::new(w - 24.0, BAR - 12.0)));
+        parts.setAutoresizingMask(R::ViewWidthSizable | R::ViewMinYMargin);
+        s.addSubview(&parts);
         field.setFrame(NSRect::new(NSPoint::new(12.0, h - BAR - 32.0), NSSize::new(w - 24.0, 24.0)));
         field.setAutoresizingMask(R::ViewWidthSizable | R::ViewMinYMargin);
         field.setFocusRingType(NSFocusRingType::None);
@@ -486,20 +486,23 @@ impl Side {
         }
     }
 
-    /// The part in front in ink, the others soft, in the theme's colours.
+    fn redraw_item(&self, n: &NSNotification) {
+        if self.ivars().show.get() != Show::Outline {
+            return;
+        }
+        // SAFETY: AppKit gives the item under this key, and it came from this list.
+        unsafe {
+            if let Some(item) = n.userInfo().and_then(|u| u.objectForKey(ns_string!("NSObject"))) {
+                self.ivars().list.reloadItem(Some(&item));
+            }
+        }
+    }
+
+    /// The part in front is the one chosen in the control.
     fn mark_part(&self) {
-        let (i, c) = (self.ivars(), colors());
-        for (b, (what, t)) in i.parts.iter().zip(PARTS) {
-            let on = what == i.show.get();
-            // SAFETY: the weights are constants exported by AppKit.
-            let f = NSFont::systemFontOfSize_weight(12.0, unsafe { if on { NSFontWeightSemibold } else { NSFontWeightRegular } });
-            let ink = if on { &c.ink } else { &c.soft };
-            // SAFETY: each key is given the class AppKit documents for it.
-            let title = unsafe {
-                let a = NSDictionary::<NSAttributedStringKey, AnyObject>::from_slices(&[NSFontAttributeName, NSForegroundColorAttributeName], &[&**f, &***ink]);
-                NSAttributedString::new_with_attributes(&NSString::from_str(t), &a)
-            };
-            b.setAttributedTitle(&title);
+        let i = self.ivars();
+        if let Some(k) = PARTS.iter().position(|p| p.0 == i.show.get()) {
+            i.parts.setSelectedSegment(k as isize);
         }
         self.setNeedsDisplay(true);
     }
