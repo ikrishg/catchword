@@ -129,8 +129,10 @@ define_class!(
 
         #[unsafe(method(windowDidResize:))]
         fn resized(&self, _n: &NSNotification) {
+            // The sidebar is placed again, so a window made narrower with a
+            // wide sidebar still leaves the page its least width.
             if let Some(p) = self.page() {
-                p.arrange();
+                p.split();
             }
         }
     }
@@ -1807,7 +1809,7 @@ impl Page {
 
     /// Gives the sidebar and the page their widths: the page on the left,
     /// the sidebar at the right edge.
-    fn split(&self) {
+    pub(crate) fn split(&self) {
         let Some(b) = self.window.contentView().map(|v| v.bounds().size) else { return };
         let (x, w) = self.side().map_or((b.width, 0.0), |s| {
             let (x, w) = side_place(b.width, side_width());
