@@ -257,7 +257,7 @@ impl Core {
 
     /// What comes next is a step of its own, not part of typing before it.
     pub fn new_step(&self) {
-        self.log.borrow_mut().close();
+        self.log.borrow_mut().split();
     }
 
     pub fn name_step(&self, name: &str) {
