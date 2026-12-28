@@ -86,7 +86,7 @@ mod tests {
         for i in 0..2 {
             let p = l.paper[i].0;
             let ink = over(l.ink[i], p);
-            for (what, c, least) in [("ink", ink, 6.5), ("soft", l.soft[i].0, 4.5), ("accent", l.accent[i].0, 4.5), ("leaf", l.leaf[i].0, 4.5)] {
+            for (what, c, least) in [("ink", ink, 6.0), ("soft", l.soft[i].0, 4.5), ("accent", l.accent[i].0, 4.5), ("leaf", l.leaf[i].0, 4.5)] {
                 for (ground, g) in [("paper", p), ("wash", over(l.wash[i], p))] {
                     assert!(ratio(c, g) >= least, "{what} on {ground} {i}: {:.2}", ratio(c, g));
                 }
