@@ -612,7 +612,10 @@ fn step(cmd: &str, rest: &str) -> f64 {
         "quick" => crate::quick::show(mtm),
         "letters" => println!("{:#?}", crate::quick::test(rest)),
         "theme" => app::set_theme(rest),
-        "focus" => v.set_focus(rest == "on"),
+        "focus" => {
+            p.set_focus(rest == "on");
+            println!("focus {rest}: {}", p.shown());
+        }
         // Any command of the Format menu, by its name.
         "format" => println!("{rest}: {}", v.by_name(rest)),
         "link" => v.make_link(),

@@ -54,6 +54,10 @@ pub struct Page {
     stuck: Cell<Option<Stuck>>,
     /// The foot strip has no room for the next heading.
     crowded: Cell<bool>,
+    /// Focus mode: only the text shows.
+    focus: Cell<bool>,
+    /// Focus mode closed the tab bar, which comes back with it.
+    tabs_hid: Cell<bool>,
     timer: RefCell<Option<Retained<NSTimer>>>,
     /// When the oldest unsaved change was made.
     since: Cell<Option<Instant>>,
@@ -299,6 +303,11 @@ pub fn ask_name(mtm: MainThreadMarker, old: &str, ending: Option<String>) -> Opt
         Some(e) if Path::new(&name).extension().is_none() => format!("{name}.{e}"),
         _ => name,
     })
+}
+
+/// The foot strip goes in Focus mode, unless a conflict or failure waits for an answer.
+fn bare_foot(focus: bool, stuck: bool) -> bool {
+    focus && !stuck
 }
 
 /// What the next heading may take of a foot strip `measure` wide whose message
@@ -782,6 +791,8 @@ impl Page {
                 watch: RefCell::new(None),
                 stuck: Cell::new(None),
                 crowded: Cell::new(false),
+                focus: Cell::new(false),
+                tabs_hid: Cell::new(false),
                 timer: RefCell::new(None),
                 since: Cell::new(None),
                 reading: Cell::new(false),
@@ -1564,10 +1575,13 @@ impl Page {
         self.place_heading();
         word.setAccessibilityLabel(Some(&NSString::from_str(&format!("Next heading: {text}"))));
         let narrow = self.main.frame().size.width < 620.0;
-        word.setHidden(busy && narrow || self.stuck.get().is_some() || self.crowded.get());
+        word.setHidden(busy && narrow || self.stuck.get().is_some() || self.crowded.get() || self.bare());
     }
 
     pub fn arrange(&self) {
+        let bare = self.bare();
+        self.foot.note.setHidden(bare);
+        self.low.setHidden(bare);
         let width = self.main.bounds().size.width;
         let (left, measure) = self.view.core().column(self.scroll.contentSize().width);
         let buttons: Vec<_> = [&self.foot.disk, &self.foot.mine].into_iter().filter(|b| !b.isHidden()).collect();
@@ -1597,7 +1611,13 @@ impl Page {
             _ => ((note.attributedStringValue().size().width + 6.0).min(beside).max(40.0), 16.0),
         };
         let under = if folds && !buttons.is_empty() { tall + 6.0 } else { 0.0 };
-        let foot = if folds { (high + under + 14.0).max(FOOT) } else { FOOT };
+        let foot = if bare {
+            0.0
+        } else if folds {
+            (high + under + 14.0).max(FOOT)
+        } else {
+            FOOT
+        };
         let size = self.main.bounds().size;
         self.scroll.setFrame(NSRect::new(NSPoint::new(0.0, foot), NSSize::new(size.width, size.height - foot)));
         self.low.setFrameOrigin(NSPoint::new(0.0, foot));
@@ -1652,8 +1672,51 @@ impl Page {
         self.side.borrow().clone()
     }
 
+    /// Focus mode leaves only the text: no sidebar, outline button, tab bar or
+    /// foot strip. Nothing is dimmed.
+    pub fn set_focus(&self, on: bool) {
+        self.focus.set(on);
+        if on {
+            self.hide_side();
+        }
+        for a in self.window.titlebarAccessoryViewControllers().iter() {
+            a.setHidden(on);
+        }
+        let tabs = self.window.tabGroup();
+        let shown = tabs.as_ref().is_some_and(|t| t.isTabBarVisible());
+        if on && shown {
+            self.tabs_hid.set(true);
+            self.window.toggleTabBar(None);
+        } else if !on && self.tabs_hid.replace(false) && !shown {
+            self.window.toggleTabBar(None);
+        }
+        self.arrange();
+    }
+
+    /// What shows, for the test script.
+    pub fn shown(&self) -> String {
+        let hidden = self.window.titlebarAccessoryViewControllers().iter().filter(|a| a.isHidden()).count();
+        let tabs = self.window.tabGroup().is_some_and(|t| t.isTabBarVisible());
+        format!(
+            "side={} accessories_hidden={hidden} tab_bar={tabs} foot_note_hidden={} scroll_y={} bare={}",
+            self.side().is_some(),
+            self.foot.note.isHidden(),
+            self.scroll.frame().origin.y,
+            self.bare()
+        )
+    }
+
+    /// Whether the foot strip is left out: in Focus mode, unless it holds a
+    /// message that needs an answer.
+    fn bare(&self) -> bool {
+        bare_foot(self.focus.get(), self.stuck.get().is_some())
+    }
+
     /// Shows the sidebar, or hides it when it shows this already.
     pub fn show_side(&self, what: Show, toggle: bool) {
+        if self.focus.get() {
+            return;
+        }
         if toggle && self.side().is_some_and(|s| s.showing() == what) {
             self.hide_side();
             return;
@@ -1801,6 +1864,14 @@ pub fn explain(e: &std::io::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn focus_leaves_out_the_foot_unless_a_message_waits_for_an_answer() {
+        assert!(bare_foot(true, false));
+        assert!(!bare_foot(true, true));
+        assert!(!bare_foot(false, false));
+        assert!(!bare_foot(false, true));
+    }
 
     #[test]
     fn the_next_heading_never_overlaps_the_message() {

@@ -112,7 +112,7 @@ pub fn open_at(path: &Path, place: Place) {
                 w.setFrameAutosaveName(ns_string!("Page"));
             }
             PAGES.with_borrow_mut(|v| v.push(p.clone()));
-            p.view.set_focus(on("Focus"));
+            p.set_focus(on("Focus"));
             p.arrange();
             match place {
                 Place::Tab => w.setTabbingMode(NSWindowTabbingMode::Preferred),
@@ -671,7 +671,7 @@ define_class!(
         fn focus_mode(&self, _s: Option<&AnyObject>) {
             let yes = !on("Focus");
             settings().setBool_forKey(yes, ns_string!("Focus"));
-            pages().iter().for_each(|p| p.view.set_focus(yes));
+            pages().iter().for_each(|p| p.set_focus(yes));
         }
 
         #[unsafe(method(onTop:))]

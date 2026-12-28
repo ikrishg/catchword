@@ -139,7 +139,6 @@ pub struct Core {
     pub filled: Cell<usize>,
     pub filling: Cell<bool>,
     pub search: RefCell<Option<Search>>,
-    pub focus: Cell<bool>,
     /// Where the line of text being filled starts, and its width.
     fill: Cell<(usize, f64)>,
     /// The folder pictures are looked for in, and whether the web may be asked.
@@ -2001,7 +2000,6 @@ define_class!(
         fn draw(&self, r: NSRect) {
             // SAFETY: the same call, passed on.
             let _: () = unsafe { msg_send![super(self), drawRect: r] };
-            self.veil(r);
         }
 
         #[unsafe(method(beginPageInRect:atPlacement:))]
@@ -2563,9 +2561,6 @@ impl TextView {
     /// The cursor was moved.
     pub fn moved_cursor(&self) {
         self.update_active();
-        if self.ivars().focus.get() {
-            self.redraw();
-        }
     }
 
     /// The window hears of a change that did not come from the view.
@@ -3254,44 +3249,6 @@ impl TextView {
             }
         }
         st.endEditing();
-        self.redraw();
-    }
-
-    /// Focus: everything but the paragraph with the cursor steps back.
-    fn veil(&self, r: NSRect) {
-        let core = self.ivars();
-        if !core.focus.get() || core.paper.get() {
-            return;
-        }
-        let p = core.parsed();
-        let i = p.line_at(self.sel().location);
-        let same = |a: usize, b: usize| {
-            let (x, y) = (&p.lines[a], &p.lines[b]);
-            x.kind != Kind::Blank && y.kind != Kind::Blank && (x.marker.is_none() || a < b) && y.marker.is_none() && matches!(x.kind, Kind::Heading(_)) == matches!(y.kind, Kind::Heading(_))
-        };
-        let (mut a, mut z) = (i, i);
-        while a > 0 && same(a - 1, a) {
-            a -= 1;
-        }
-        while z + 1 < p.lines.len() && same(z, z + 1) {
-            z += 1;
-        }
-        let (lm, o) = (self.layout(), self.textContainerOrigin());
-        let top = lm.frag(p.starts[a]).origin.y + o.y - core.above(a, &p.lines[a]);
-        let last = lm.frag((p.starts[z] + p.lines[z].full.saturating_sub(1)).max(p.starts[z]));
-        let low = last.origin.y + last.size.height + o.y;
-        colors().paper.colorWithAlphaComponent(0.68).setFill();
-        let b = self.bounds().size;
-        for part in [NSRect::new(NSPoint::ZERO, NSSize::new(b.width, top)), NSRect::new(NSPoint::new(0.0, low), NSSize::new(b.width, (b.height - low).max(0.0)))] {
-            let part = NSIntersectionRect(part, r);
-            if part.size.height > 0.0 && part.size.width > 0.0 {
-                fill(part);
-            }
-        }
-    }
-
-    pub fn set_focus(&self, on: bool) {
-        self.ivars().focus.set(on);
         self.redraw();
     }
 
