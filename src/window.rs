@@ -1612,7 +1612,7 @@ impl Page {
             for p in catchword::book::Book::new(part.clone(), extras).parts() {
                 let s = part.string(at..at + p.len);
                 at += p.len;
-                n += words(&s, &catchword::markdown::parse_part(&s, p.lead(), extras));
+                n += words(&s, &catchword::markdown::parse_part(&s, &if at > s.len() && p.lead().is_empty() { "\n".into() } else { p.lead().to_owned() }, extras));
             }
             let mut s = format!("{}, {}", some(n, "word"), some(part.lines() + 1, "line"));
             if n >= 240 {

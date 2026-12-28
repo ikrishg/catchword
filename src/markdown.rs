@@ -650,8 +650,26 @@ pub fn parse_with(text: &str, extras: Extras) -> Parsed {
     let mut headings: Vec<Heading> = Vec::new();
     let b = text.as_bytes();
 
-    let options = options(extras);
-    let calm = if extras.math { masked(text) } else { Cow::Borrowed(text) };
+    let mut options = options(extras);
+    let mut calm = if extras.math { masked(text) } else { Cow::Borrowed(text) };
+    // Front matter is only what stands at the very top. The reader finds a
+    // `---` block anywhere, so when there is one further down, read the text
+    // without front matter and set the top block apart by hand.
+    let mut front: Option<Range<usize>> = None;
+    if calm.contains("\n---") || calm.contains("\n+++") {
+        let starts: Vec<Range<usize>> =
+            Parser::new_ext(&calm, options).into_offset_iter().filter(|(e, _)| matches!(e, Event::Start(Tag::MetadataBlock(_)))).map(|(_, r)| r.start.min(text.len())..r.end.min(text.len())).collect();
+        if starts.iter().any(|r| r.start != 0) {
+            front = starts.into_iter().find(|r| r.start == 0);
+            options -= Options::ENABLE_YAML_STYLE_METADATA_BLOCKS | Options::ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS;
+            if let Some(r) = &front {
+                let blank: String = calm[r.clone()].chars().map(|c| if c == '\n' { '\n' } else { ' ' }).collect();
+                let mut own = calm.into_owned();
+                own.replace_range(r.clone(), &blank);
+                calm = Cow::Owned(own);
+            }
+        }
+    }
     // The reader sees `- [ ]` as a task only once something follows it, so a box
     // typed at the very end of a text would stay a bullet. Give it a line end.
     let calm = if bare_task_at_end(text) { Cow::Owned(format!("{calm}\n")) } else { calm };
@@ -741,6 +759,12 @@ pub fn parse_with(text: &str, extras: Extras) -> Parsed {
         }
         let l = &mut raw[lines.start];
         l.objects = vec![(l.start + l.prefix..l.end, what)];
+    }
+
+    if let Some(r) = &front {
+        for i in cover(&raw, r) {
+            raw[i].kind = Kind::Meta;
+        }
     }
 
     let (mut quote, mut depth) = (0u8, 0u8);
@@ -1592,6 +1616,35 @@ mod tests {
         assert_eq!(small, r#"<img src="f.png" alt="x &amp; y" style="zoom:50%">"#);
         assert!(matches!(&parse(&small).lines[0].objects[0].what, What::Picture(p) if p.zoom == Some(50) && p.alt == "x & y"));
         assert_eq!(front_matter("---\ntypora-root-url: ../x\n---\n", "typora-root-url").as_deref(), Some("../x"));
+    }
+
+    fn kinds(text: &str) -> Vec<Kind> {
+        parse(text).lines.iter().map(|l| l.kind).collect()
+    }
+
+    #[test]
+    fn front_matter_is_only_at_the_top() {
+        let meta = |k: &[Kind]| k.iter().filter(|k| **k == Kind::Meta).count();
+        assert_eq!(meta(&kinds("---\ntitle: a\n---\n\nhi\n")), 3);
+        assert_eq!(meta(&kinds("hi\n\n---\ntitle: a\n---\n")), 0);
+        assert_eq!(meta(&kinds("\n---\ntitle: a\n---\n")), 0);
+        // A block at the top stays front matter when another comes later.
+        let k = kinds("---\ntitle: a\n---\n\nhi\n\n---\nb: c\n---\n");
+        assert_eq!(meta(&k), 3);
+        assert_eq!(k[..3], [Kind::Meta; 3]);
+        assert_eq!(kinds("hi\n\n---\ntitle: a\n---\n")[2], Kind::Rule);
+    }
+
+    #[test]
+    fn a_later_part_has_no_front_matter() {
+        let extras = Extras::default();
+        let text = "---\ntitle: a\n---\nafter\n";
+        let top = parse_part(text, "", extras);
+        assert_eq!(top.lines.iter().filter(|l| l.kind == Kind::Meta).count(), 3);
+        // A part that starts further in is read after a blank line.
+        let later = parse_part(text, "\n", extras);
+        assert_eq!(later.lines.len(), top.lines.len());
+        assert!(later.lines.iter().all(|l| l.kind != Kind::Meta));
     }
 
     #[test]
