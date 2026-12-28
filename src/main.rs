@@ -10,6 +10,7 @@ mod pictures;
 mod quick;
 mod settings;
 mod side;
+mod tabs;
 mod theme;
 mod window;
 

@@ -41,6 +41,8 @@ pub struct Page {
     outline: Retained<NSButton>,
     /// The file's name in the title bar, in the page's own type.
     title: Retained<NSTextField>,
+    /// Catchword's own tab bar and its plus.
+    tabs: crate::tabs::Bar,
     /// The page itself, beside the sidebar.
     main: Retained<NSView>,
     side: RefCell<Option<Retained<Side>>>,
@@ -114,6 +116,7 @@ define_class!(
 
         #[unsafe(method(windowDidBecomeKey:))]
         fn became_key(&self, _n: &NSNotification) {
+            crate::app::retab_soon();
             if let Some(p) = self.page() {
                 p.look();
                 if crate::pictures::look_again() {
@@ -310,18 +313,6 @@ fn side_step(focus: bool, showing: Option<Show>, what: Show, toggle: bool) -> Si
         SideStep::Hide
     } else {
         SideStep::Show
-    }
-}
-
-/// What Focus does to a tab bar: `Some(true)` hides it, `Some(false)` brings
-/// back one that Focus hid, in a group of two or more tabs.
-fn tab_bar(on: bool, shown: bool, tabs: usize, hid: bool) -> Option<bool> {
-    if on && shown {
-        Some(true)
-    } else if !on && hid && !shown && tabs >= 2 {
-        Some(false)
-    } else {
-        None
     }
 }
 
@@ -841,6 +832,7 @@ impl Page {
         title.setSelectable(false);
 
         let low = Fade::new(mtm, false, NSRect::new(NSPoint::new(0.0, FOOT), NSSize::new(b.size.width, 18.0)));
+        let tabs = crate::tabs::Bar::add(mtm, &window);
         let page = Rc::new_cyclic(|me: &Weak<Page>| {
             let host: Weak<dyn Host> = me.clone();
             let (view, text) = TextView::new(mtm, size, host);
@@ -851,6 +843,7 @@ impl Page {
                 foot,
                 outline,
                 title,
+                tabs,
                 main: main.clone(),
                 side: RefCell::new(None),
                 grip: Grip::new(mtm, me.clone()),
@@ -957,6 +950,8 @@ impl Page {
             self.window.setRepresentedURL(Some(&NSURL::fileURLWithPath(&NSString::from_str(&p.to_string_lossy()))));
         }
         self.show_bar();
+        // The other tabs of the group show this name too.
+        crate::app::retab_soon();
     }
 
     /// Marks the page as changed since it was saved, or not, in the close
@@ -1770,25 +1765,22 @@ impl Page {
             self.hide_side();
         }
         for a in self.window.titlebarAccessoryViewControllers().iter() {
-            a.setHidden(on);
+            if !self.tabs.owns(&a) {
+                a.setHidden(on);
+            }
         }
         self.show_bar();
-        // The tab bar belongs to the group of tabs, not to this page, so what
-        // Focus hid is remembered for the whole app.
-        let tabs = self.window.tabGroup();
-        let shown = tabs.as_ref().is_some_and(|t| t.isTabBarVisible());
-        let count = tabs.as_ref().map_or(1, |t| t.windows().len());
-        if let Some(hide) = tab_bar(on, shown, count, crate::app::TABS_HID.get()) {
-            if hide {
-                crate::app::TABS_HID.set(true);
-            }
-            self.window.toggleTabBar(None);
-        }
+        self.retab();
         self.arrange();
         // Only when Focus really turns off, not for each new window.
         if was && !on {
             self.view.scrollRangeToVisible(self.view.selected());
         }
+    }
+
+    /// Brings the tab strip and plus in line with the group of tabs and Focus.
+    pub fn retab(&self) {
+        self.tabs.update(&self.window, self.focus.get());
     }
 
     pub fn focused(&self) -> bool {
@@ -1799,9 +1791,12 @@ impl Page {
     pub fn shown(&self) -> String {
         let hidden = self.window.titlebarAccessoryViewControllers().iter().filter(|a| a.isHidden()).count();
         let tabs = self.window.tabGroup().is_some_and(|t| t.isTabBarVisible());
+        let s = self.tabs.state();
         format!(
-            "side={} accessories_hidden={hidden} tab_bar={tabs} foot_note_hidden={} scroll_y={} bare={}",
+            "side={} accessories_hidden={hidden} tab_bar={tabs} strip={} plus={} foot_note_hidden={} scroll_y={} bare={}",
             self.side().is_some(),
+            s.strip,
+            s.plus,
             self.foot.note.isHidden(),
             self.scroll.frame().origin.y,
             self.bare()
@@ -1964,17 +1959,6 @@ mod tests {
         assert_eq!(side_step(true, None, Show::Outline, true), SideStep::Keep);
         assert_eq!(side_step(true, None, Show::Outline, false), SideStep::Keep);
         assert_eq!(side_step(true, Some(Show::Files), Show::Files, true), SideStep::Keep);
-    }
-
-    #[test]
-    fn focus_off_brings_back_a_tab_bar_it_hid_in_any_group_of_tabs() {
-        assert_eq!(tab_bar(true, true, 3, false), Some(true));
-        assert_eq!(tab_bar(true, false, 3, false), None);
-        // The page that hid the bar was closed: the others still get it back.
-        assert_eq!(tab_bar(false, false, 2, true), Some(false));
-        assert_eq!(tab_bar(false, false, 1, true), None);
-        assert_eq!(tab_bar(false, true, 2, true), None);
-        assert_eq!(tab_bar(false, false, 2, false), None);
     }
 
     #[test]

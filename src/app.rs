@@ -16,8 +16,6 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 thread_local! {
-    /// Focus mode hid the tab bar of some group of tabs.
-    pub static TABS_HID: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static PAGES: RefCell<Vec<Rc<Page>>> = const { RefCell::new(Vec::new()) };
     static QUITTING: Cell<bool> = const { Cell::new(false) };
     /// Files closed since the start, latest last.
@@ -31,9 +29,12 @@ fn mtm() -> MainThreadMarker {
 /// Turns Focus mode on or off in every window.
 pub fn focus_all(on: bool) {
     pages().iter().for_each(|p| p.set_focus(on));
-    if !on {
-        TABS_HID.set(false);
-    }
+}
+
+/// Every window's tab strip, once the Mac has finished moving windows between
+/// groups of tabs.
+pub fn retab_soon() {
+    crate::window::later(0.0, || pages().iter().for_each(|p| p.retab()));
 }
 
 pub fn pages() -> Vec<Rc<Page>> {
@@ -147,6 +148,7 @@ pub fn open_at(path: &Path, place: Place) {
             crate::window::later(0.0, move || {
                 for p in pages() {
                     p.arrange();
+                    p.retab();
                 }
                 if let Some(p) = q.upgrade() {
                     p.arrange();
@@ -339,6 +341,7 @@ pub fn closed(p: &Rc<Page>) {
     }
     if !QUITTING.get() {
         remember();
+        retab_soon();
     }
 }
 
