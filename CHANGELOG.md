@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- After Return at the end of the file the caret is normal size on the new empty line, after a heading or anything else, instead of the Mac's small 12 pt caret until you type (#96)
 - A `---` block that is not at the very top of the file is no longer taken for front matter: it is a rule, text and a key line like any other, without the band or the bold key; in a long file only the first part can have front matter (#114)
 - A table too wide for the window scrolls sideways inside its own frame, with a trackpad or a sideways mouse wheel, and a thin bar under it shows where you are; its columns keep their width (none narrower than 60 points unless its words are) instead of being squeezed or having words broken, and moving the cursor into a cell out of sight scrolls the table to show it (#101)
 - The title bar is in Catchword's own look: the file's name centred in the page's type and soft ink on the paper, a small dot after it while there are unsaved changes, no document icon or line under the bar, the traffic lights and outline button kept; Focus still hides the outline button and the name stays (#99)
