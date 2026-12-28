@@ -1366,6 +1366,39 @@ pub fn front_matter(text: &str, key: &str) -> Option<String> {
     None
 }
 
+/// What a line of front matter is drawn as.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MetaPart {
+    /// The `---` that opens or closes the block: quiet.
+    Fence,
+    /// A line with a key; the key, in UTF-16 units from the line's start, is bold.
+    Key(Range<usize>),
+    /// A value that goes on, a list item, a comment, a blank line.
+    Plain,
+}
+
+/// How one line of front matter, without its ending, is set. Only the look
+/// depends on it; the text is never changed.
+pub fn meta_part(line: &str) -> MetaPart {
+    let t = line.trim_end();
+    if matches!(t, "---" | "...") {
+        return MetaPart::Fence;
+    }
+    let mut at = line.len() - line.trim_start().len();
+    // `- key: value`, a list of maps.
+    while let Some(rest) = line[at..].strip_prefix("- ") {
+        at += 2 + rest.len() - rest.trim_start().len();
+    }
+    let rest = &line[at..];
+    let Some((key, after)) = rest.split_once(':') else { return MetaPart::Plain };
+    let ok = !key.is_empty() && !key.starts_with(['#', '"', '\'']) && !key.contains(char::is_whitespace) && (after.is_empty() || after.starts_with([' ', '\t']));
+    if !ok {
+        return MetaPart::Plain;
+    }
+    let from = line[..at].encode_utf16().count();
+    MetaPart::Key(from..from + key.encode_utf16().count())
+}
+
 /// Words a reader sees: no marks, no link addresses.
 pub fn words(text: &str, parsed: &Parsed) -> usize {
     let mut count = 0;
@@ -1402,6 +1435,24 @@ pub fn words_in(s: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn front_matter_lines_are_set_by_their_part() {
+        use MetaPart::*;
+        assert_eq!(meta_part("---"), Fence);
+        assert_eq!(meta_part("--- "), Fence);
+        assert_eq!(meta_part("title: Hello"), Key(0..5));
+        assert_eq!(meta_part("tags:"), Key(0..4));
+        assert_eq!(meta_part("  nested: 1"), Key(2..8));
+        assert_eq!(meta_part("- name: a"), Key(2..6));
+        assert_eq!(meta_part("é: 1"), Key(0..1));
+        assert_eq!(meta_part("url: http://x.y"), Key(0..3));
+        assert_eq!(meta_part("- plain item"), Plain);
+        assert_eq!(meta_part("# comment: no"), Plain);
+        assert_eq!(meta_part("some words: here"), Plain);
+        assert_eq!(meta_part("http://x.y"), Plain);
+        assert_eq!(meta_part(""), Plain);
+    }
 
     fn shown(src: &str) -> Vec<String> {
         let p = parse(src);

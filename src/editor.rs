@@ -211,7 +211,7 @@ impl Core {
 
     fn indent(&self, l: &Line) -> f64 {
         let s = self.size.get();
-        let code = if matches!(l.kind, Kind::Code { .. } | Kind::Fence { .. }) { 0.9 } else { 0.0 };
+        let code = if matches!(l.kind, Kind::Code { .. } | Kind::Fence { .. } | Kind::Meta) { 0.9 } else { 0.0 };
         s * (f64::from(l.depth.min(12)) * 1.65 + f64::from(l.quote.min(12)) * 1.2 + code)
     }
 
@@ -477,7 +477,8 @@ impl Core {
             Kind::Underline if !active => sliver,
             Kind::Fence { .. } if !active => look(0.4, MONO, 0.6, 0.0, 0.0),
             Kind::Code { .. } | Kind::Fence { .. } => look(0.82, MONO, 1.4, 0.0, 0.0),
-            Kind::Html | Kind::Meta => look(0.82, MONO, 1.45, 0.0, 0.0),
+            Kind::Meta => look(0.9, TEXT, 1.6, 0.0, 0.0),
+            Kind::Html => look(0.82, MONO, 1.45, 0.0, 0.0),
             _ if l.depth > 0 => look(1.0, TEXT, 1.53, 0.0, 0.36),
             _ => look(1.0, TEXT, 1.58, 0.0, 0.0),
         }
@@ -509,7 +510,7 @@ impl Core {
         let k = self.look(l, active);
         let done = matches!(l.marker, Some(Marker::Task { done: true, .. })) || l.cells.iter().any(|c| c.task == Some(true));
         let source = self.source.get();
-        let ink = if !source && (done || matches!(l.kind, Kind::Html | Kind::Meta | Kind::Row(RowKind::Header)) || l.quote > 0 && l.alert == 0) { &c.soft } else { &c.ink };
+        let ink = if !source && (done || matches!(l.kind, Kind::Html | Kind::Row(RowKind::Header)) || l.quote > 0 && l.alert == 0) { &c.soft } else { &c.ink };
         let f = font(k.size, k.face);
         let para = self.paragraph(
             &k,
@@ -527,6 +528,18 @@ impl Core {
             let base =
                 NSDictionary::<NSAttributedStringKey, AnyObject>::from_slices(&[NSFontAttributeName, NSForegroundColorAttributeName, NSParagraphStyleAttributeName], &[&***f, &***ink, &***para]);
             st.setAttributes_range(Some(&base), NSRange::new(at, l.full));
+        }
+        // Front matter stays source: its keys are bold and its `---` quiet, nothing is hidden.
+        if !source && l.kind == Kind::Meta && l.part == Part::None {
+            let text = st.string().substringWithRange(NSRange::new(at, l.len)).to_string();
+            // SAFETY: constant keys exported by AppKit; the ranges lie in this line.
+            unsafe {
+                match meta_part(&text) {
+                    MetaPart::Fence => st.addAttribute_value_range(NSForegroundColorAttributeName, &***c.soft, NSRange::new(at, l.len)),
+                    MetaPart::Key(r) => st.addAttribute_value_range(NSFontAttributeName, &***font(k.size, Face { bold: true, ..k.face }), NSRange::new(at + r.start, r.len())),
+                    MetaPart::Plain => {}
+                }
+            }
         }
         let gone: RefCell<Vec<Range<usize>>> = RefCell::default();
         let hide = |r: Range<usize>, how: isize| {
@@ -1408,6 +1421,15 @@ impl Layout {
                         }
                         _ => (false, false),
                     };
+                    let inset = s * 0.9;
+                    let x = left + core.indent(l) - inset;
+                    c.wash.setFill();
+                    round(rect(x, y0, measure - (x - left), y1 - y0), 6.0, open, close);
+                }
+                Kind::Meta if l.part == Part::None || core.is_active(i) => {
+                    let near = |j: Option<&Line>| j.is_some_and(|n| n.kind == Kind::Meta);
+                    let open = !(i > 0 && near(p.lines.get(i - 1)));
+                    let close = !near(p.lines.get(i + 1));
                     let inset = s * 0.9;
                     let x = left + core.indent(l) - inset;
                     c.wash.setFill();
