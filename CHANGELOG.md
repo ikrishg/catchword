@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- In a paragraph, only the marks of the bold, italic or other span the cursor is in or beside show; a paragraph that starts with `**Rule:**` stays drawn while the cursor is on another word (#85)
 - A task box typed as the last thing in a file (`- [ ]`) turns into a checkbox at once, instead of staying a bullet until you switch to source and back (#86)
 - The Open panel only lets Markdown files (.md, .markdown, .mdown, .mkd, .mdx) be chosen; .txt and other files are greyed out (#100)
 - In the table row with the cursor, only the cell with the cursor shows its marks (`**`, `~~`, `*`); the other cells draw as they do in any other row, without raw marks or text cut off
