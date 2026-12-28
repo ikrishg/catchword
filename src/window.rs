@@ -20,6 +20,9 @@ use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 const FOOT: f64 = 34.0;
+/// Between the message at the foot and the next heading, and the least room worth a heading.
+const FOOT_GAP: f64 = 12.0;
+const FOOT_LEAST: f64 = 60.0;
 
 /// Why the file on disk and the window differ and saving has stopped.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -49,6 +52,8 @@ pub struct Page {
     pub doc: RefCell<Doc>,
     watch: RefCell<Option<Watch>>,
     stuck: Cell<Option<Stuck>>,
+    /// The foot strip has no room for the next heading.
+    crowded: Cell<bool>,
     timer: RefCell<Option<Retained<NSTimer>>>,
     /// When the oldest unsaved change was made.
     since: Cell<Option<Instant>>,
@@ -294,6 +299,13 @@ pub fn ask_name(mtm: MainThreadMarker, old: &str, ending: Option<String>) -> Opt
         Some(e) if Path::new(&name).extension().is_none() => format!("{name}.{e}"),
         _ => name,
     })
+}
+
+/// What the next heading may take of a foot strip `measure` wide whose message
+/// takes `message`, with a gap between them. None when too little is left.
+fn heading_room(measure: f64, message: f64) -> Option<f64> {
+    let room = measure - message - FOOT_GAP;
+    (room >= FOOT_LEAST).then_some(room)
 }
 
 fn some(n: usize, one: &str) -> String {
@@ -769,6 +781,7 @@ impl Page {
                 doc: RefCell::new(doc),
                 watch: RefCell::new(None),
                 stuck: Cell::new(None),
+                crowded: Cell::new(false),
                 timer: RefCell::new(None),
                 since: Cell::new(None),
                 reading: Cell::new(false),
@@ -1548,9 +1561,10 @@ impl Page {
             NSAttributedString::new_with_attributes(&NSString::from_str(&text), &a)
         };
         word.setAttributedTitle(&title);
+        self.place_heading();
         word.setAccessibilityLabel(Some(&NSString::from_str(&format!("Next heading: {text}"))));
         let narrow = self.main.frame().size.width < 620.0;
-        word.setHidden(busy && narrow || self.stuck.get().is_some());
+        word.setHidden(busy && narrow || self.stuck.get().is_some() || self.crowded.get());
     }
 
     pub fn arrange(&self) {
@@ -1580,7 +1594,7 @@ impl Page {
         note.setMaximumNumberOfLines(if folds { 0 } else { 1 });
         let (wide, high) = match note.cell() {
             Some(c) if folds => (measure + 4.0, c.cellSizeForBounds(NSRect::new(NSPoint::ZERO, NSSize::new(measure + 4.0, 200.0))).height.ceil()),
-            _ => (beside, 16.0),
+            _ => ((note.attributedStringValue().size().width + 6.0).min(beside).max(40.0), 16.0),
         };
         let under = if folds && !buttons.is_empty() { tall + 6.0 } else { 0.0 };
         let foot = if folds { (high + under + 14.0).max(FOOT) } else { FOOT };
@@ -1600,8 +1614,25 @@ impl Page {
         }
         let up = if under > 0.0 { 6.0 + under + high / 2.0 } else { row };
         place(note, left - 2.0, wide.max(40.0), up, high);
-        place(&self.foot.word, left + measure * 0.4, (measure * 0.6).min(width), foot / 2.0 + 2.0, 20.0);
+        self.place_heading();
         self.catchword();
+    }
+
+    /// The message keeps its room; the next heading takes what is left of the
+    /// line, cut short with an ellipsis, or is left out when little is.
+    fn place_heading(&self) {
+        let (left, measure) = self.view.core().column(self.scroll.contentSize().width);
+        let note = &self.foot.note;
+        let folds = note.maximumNumberOfLines() == 0;
+        let room = if folds { None } else { heading_room(measure, note.frame().size.width) };
+        self.crowded.set(room.is_none());
+        let word = &self.foot.word;
+        let wide = (word.attributedTitle().size().width + 8.0).min(room.unwrap_or(0.0));
+        let foot = self.low.frame().origin.y;
+        word.setFrame(NSRect::new(NSPoint::new((left + measure - wide).round(), (foot / 2.0 + 2.0 - 10.0).round()), NSSize::new(wide.max(0.0), 20.0)));
+        if room.is_none() {
+            word.setHidden(true);
+        }
     }
 
     /// The Mac lets a long title run on under the button at the end of the title
@@ -1766,4 +1797,28 @@ fn reason(e: &std::io::Error) -> String {
 
 pub fn explain(e: &std::io::Error) -> String {
     reason(e)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_next_heading_never_overlaps_the_message() {
+        for measure in [200.0, 320.0, 640.0, 1000.0] {
+            for message in [0.0, 40.0, 150.0, 300.0, measure * 0.55, measure] {
+                if let Some(room) = heading_room(measure, message) {
+                    assert!(message + FOOT_GAP + room <= measure, "{measure} {message}");
+                    assert!(room >= FOOT_LEAST);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_heading_is_left_out_when_the_message_needs_the_room() {
+        assert_eq!(heading_room(640.0, 100.0), Some(528.0));
+        assert_eq!(heading_room(320.0, 250.0), None);
+        assert_eq!(heading_room(320.0, 320.0), None);
+    }
 }
