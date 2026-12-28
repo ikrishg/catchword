@@ -39,6 +39,8 @@ pub struct Page {
     scroll: Retained<NSScrollView>,
     foot: Foot,
     outline: Retained<NSButton>,
+    /// The file's name in the title bar, in the page's own type.
+    title: Retained<NSTextField>,
     /// The page itself, beside the sidebar.
     main: Retained<NSView>,
     side: RefCell<Option<Retained<Side>>>,
@@ -138,13 +140,6 @@ define_class!(
     }
 
     impl WindowDelegate {
-        #[unsafe(method(titlePlaced:))]
-        fn title_placed(&self, n: &NSNotification) {
-            if let (Some(p), Some(t)) = (self.page(), n.object().and_then(|o| o.downcast::<NSView>().ok())) {
-                p.clear_title(&t);
-            }
-        }
-
         #[unsafe(method(scrolled:))]
         fn scrolled(&self, _n: &NSNotification) {
             if let Some(p) = self.page() {
@@ -330,6 +325,29 @@ fn tab_bar(on: bool, shown: bool, tabs: usize, hid: bool) -> Option<bool> {
     }
 }
 
+/// What the title bar shows besides the traffic lights.
+#[derive(Debug, PartialEq, Eq)]
+struct Bar {
+    /// The file's name, centred.
+    title: bool,
+    /// A small dot after the name while there are unsaved changes.
+    dot: bool,
+    /// The outline button, at the right end.
+    outline: bool,
+}
+
+/// The name always shows, so a page in Focus still says which file it is;
+/// the outline button only when there are headings and Focus is off.
+fn bar(focus: bool, heads: usize, edited: bool) -> Bar {
+    Bar { title: true, dot: edited, outline: !focus && heads > 0 }
+}
+
+/// Room left at each side of the centred title, so it clears the traffic
+/// lights at the left and the outline button at the right.
+const TITLE_SIDE: f64 = 84.0;
+// The traffic lights end near 70 points in; the outline button's holder is 38 wide.
+const _: () = assert!(TITLE_SIDE >= 78.0 && TITLE_SIDE >= 38.0 + 4.0);
+
 /// The foot strip goes in Focus mode, unless a conflict or failure waits for an answer.
 fn bare_foot(focus: bool, stuck: bool) -> bool {
     focus && !stuck
@@ -434,8 +452,7 @@ impl Host for Page {
     fn changed(&self) {
         self.passing.set(false);
         self.read_soon();
-        self.window.setDocumentEdited(self.doc.borrow().changed(&self.view.whole()));
-        self.outline.setHidden(self.view.head_count() == 0);
+        self.set_edited(self.doc.borrow().changed(&self.view.whole()));
         self.catchword();
         match self.stuck.get() {
             None => self.save_soon(0.5),
@@ -769,7 +786,11 @@ impl Page {
             w
         };
         let c = colors();
+        // The title bar is the page's paper, with no line under it; the Mac's
+        // own title and document icon give way to Catchword's (`title` below).
         window.setTitlebarAppearsTransparent(true);
+        window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
+        window.setTitlebarSeparatorStyle(NSTitlebarSeparatorStyle::None);
         window.setBackgroundColor(Some(&c.paper));
         window.setContentMinSize(NSSize::new(340.0, 260.0));
         window.setTabbingIdentifier(ns_string!("page"));
@@ -813,6 +834,11 @@ impl Page {
         outline.setBordered(false);
         outline.setContentTintColor(Some(&c.soft));
         outline.setToolTip(Some(ns_string!("Outline")));
+        let title = NSTextField::labelWithString(ns_string!(""), mtm);
+        title.setAlignment(NSTextAlignment::Center);
+        title.setLineBreakMode(NSLineBreakMode::ByTruncatingMiddle);
+        title.setUsesSingleLineMode(true);
+        title.setSelectable(false);
 
         let low = Fade::new(mtm, false, NSRect::new(NSPoint::new(0.0, FOOT), NSSize::new(b.size.width, 18.0)));
         let page = Rc::new_cyclic(|me: &Weak<Page>| {
@@ -824,6 +850,7 @@ impl Page {
                 scroll,
                 foot,
                 outline,
+                title,
                 main: main.clone(),
                 side: RefCell::new(None),
                 grip: Grip::new(mtm, me.clone()),
@@ -893,21 +920,20 @@ impl Page {
         side.setLayoutAttribute(NSLayoutAttribute::Right);
         page.window.addTitlebarAccessoryViewController(&side);
 
-        page.name();
-        // The title itself, to be told when it is placed.
-        // SAFETY: the views are only read.
-        let bar = page.window.standardWindowButton(NSWindowButton::CloseButton).and_then(|b| unsafe { b.superview() });
-        if let Some(t) = bar.and_then(|b| b.subviews().iter().find_map(|v| v.downcast::<NSTextField>().ok()))
-            && let Some(d) = page.delegate.borrow().as_ref()
-        {
-            t.setPostsFrameChangedNotifications(true);
-            // SAFETY: the observer takes a notification and is removed in `stop`.
-            unsafe { NSNotificationCenter::defaultCenter().addObserver_selector_name_object(d, sel!(titlePlaced:), Some(NSViewFrameDidChangeNotification), Some(&t)) };
-            page.clear_title(&t);
+        // The name goes in the title bar beside the traffic lights, centred
+        // across the whole bar and kept clear of the buttons at each end.
+        // SAFETY: the title bar view is only read, and given one more subview.
+        if let Some(top) = page.window.standardWindowButton(NSWindowButton::CloseButton).and_then(|b| unsafe { b.superview() }) {
+            let r = top.bounds();
+            let h = 18.0;
+            page.title.setFrame(NSRect::new(NSPoint::new(TITLE_SIDE, ((r.size.height - h) / 2.0).round()), NSSize::new((r.size.width - 2.0 * TITLE_SIDE).max(0.0), h)));
+            page.title.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewMinYMargin);
+            top.addSubview(&page.title);
         }
+        page.name();
         page.settle_folder();
         page.view.load(&text.into());
-        page.outline.setHidden(page.view.head_count() == 0);
+        page.show_bar();
         page.show_lock();
         page.start_watch();
         page.window.makeFirstResponder(Some(&page.view));
@@ -926,10 +952,45 @@ impl Page {
         if self.is_draft() {
             self.window.setTitle(&NSString::from_str(&p.file_stem().unwrap_or_default().to_string_lossy()));
             self.window.setRepresentedURL(None);
-            return;
+        } else {
+            self.window.setTitle(&NSString::from_str(&p.file_name().unwrap_or_default().to_string_lossy()));
+            self.window.setRepresentedURL(Some(&NSURL::fileURLWithPath(&NSString::from_str(&p.to_string_lossy()))));
         }
-        self.window.setTitle(&NSString::from_str(&p.file_name().unwrap_or_default().to_string_lossy()));
-        self.window.setRepresentedURL(Some(&NSURL::fileURLWithPath(&NSString::from_str(&p.to_string_lossy()))));
+        self.show_bar();
+    }
+
+    /// Marks the page as changed since it was saved, or not, in the close
+    /// button and in the title.
+    fn set_edited(&self, on: bool) {
+        self.window.setDocumentEdited(on);
+        self.show_bar();
+    }
+
+    /// Shows the title bar's parts as `bar` says: the name in the page's type
+    /// and soft ink, a dot in the second ink after it while edited, and the
+    /// outline button.
+    fn show_bar(&self) {
+        let b = bar(self.focus.get(), self.view.head_count(), self.window.isDocumentEdited());
+        self.outline.setHidden(!b.outline);
+        self.title.setHidden(!b.title);
+        let c = colors();
+        let f = font(13.0, TEXT);
+        let style = NSMutableParagraphStyle::new();
+        style.setAlignment(NSTextAlignment::Center);
+        style.setLineBreakMode(NSLineBreakMode::ByTruncatingMiddle);
+        let name = self.window.title().to_string();
+        let parts: Vec<(String, &NSColor)> = if b.dot { vec![(name, &c.soft), ("\u{2009}\u{2022}".into(), &c.red)] } else { vec![(name, &c.soft)] };
+        let whole = NSMutableAttributedString::new();
+        for (s, color) in parts {
+            // SAFETY: each key is given the class AppKit documents for it.
+            let a = unsafe {
+                NSDictionary::<NSAttributedStringKey, AnyObject>::from_slices(&[NSFontAttributeName, NSForegroundColorAttributeName, NSParagraphStyleAttributeName], &[&***f, &***color, &***style])
+            };
+            // SAFETY: the attributes are a dictionary of string keys.
+            let part = unsafe { NSAttributedString::initWithString_attributes(NSAttributedString::alloc(), &NSString::from_str(&s), Some(&a)) };
+            whole.appendAttributedString(&part);
+        }
+        self.title.setAttributedStringValue(&whole);
     }
 
     /// It has no name of its own yet.
@@ -947,7 +1008,7 @@ impl Page {
         self.start_watch();
         self.show_lock();
         self.since.set(None);
-        self.window.setDocumentEdited(self.doc.borrow().changed(&self.view.whole()));
+        self.set_edited(self.doc.borrow().changed(&self.view.whole()));
         if !self.is_draft() {
             crate::app::note_recent(&self.path());
         }
@@ -1187,7 +1248,7 @@ impl Page {
                 self.since.set(None);
                 // The full comparison is made now, and not after the next key.
                 self.doc.borrow().changed(&text);
-                self.window.setDocumentEdited(false);
+                self.set_edited(false);
                 self.foot.mine.setHidden(true);
                 true
             }
@@ -1278,7 +1339,7 @@ impl Page {
         let Some(job) = self.view.job() else {
             self.reading.set(false);
             self.view.read_again();
-            self.outline.setHidden(self.view.head_count() == 0);
+            self.show_bar();
             self.catchword();
             if let Some(s) = self.side().filter(|s| s.showing() == Show::Outline) {
                 s.refresh();
@@ -1299,8 +1360,7 @@ impl Page {
 
     fn after_take(&self) {
         self.read_soon();
-        self.window.setDocumentEdited(self.doc.borrow().changed(&self.view.whole()));
-        self.outline.setHidden(self.view.head_count() == 0);
+        self.set_edited(self.doc.borrow().changed(&self.view.whole()));
         self.catchword();
     }
 
@@ -1335,7 +1395,7 @@ impl Page {
         self.foot.mine.setHidden(false);
         self.foot.disk.setHidden(s != Stuck::Conflict);
         self.show(why);
-        self.window.setDocumentEdited(self.doc.borrow().changed(&self.view.whole()) || s == Stuck::Missing);
+        self.set_edited(self.doc.borrow().changed(&self.view.whole()) || s == Stuck::Missing);
         if new {
             if !said {
                 self.view.announce(why);
@@ -1412,7 +1472,7 @@ impl Page {
         match r {
             Ok(Saved::Written | Saved::Unchanged) => {
                 self.free();
-                self.window.setDocumentEdited(false);
+                self.set_edited(false);
                 self.start_watch();
                 self.since.set(None);
             }
@@ -1698,20 +1758,6 @@ impl Page {
         }
     }
 
-    /// The Mac lets a long title run on under the button at the end of the title
-    /// bar. It places the title by hand, so the title is cut each time it is.
-    fn clear_title(&self, title: &NSView) {
-        // SAFETY: the views are only read.
-        let (bar, holder) = unsafe { (title.superview(), self.outline.superview()) };
-        let (Some(bar), Some(holder)) = (bar, holder) else { return };
-        let mut f = title.frame();
-        let most = bar.bounds().size.width - holder.frame().size.width - 4.0 - f.origin.x;
-        if f.size.width > most && most > 0.0 {
-            f.size.width = most;
-            title.setFrame(f);
-        }
-    }
-
     pub fn side(&self) -> Option<Retained<Side>> {
         self.side.borrow().clone()
     }
@@ -1726,6 +1772,7 @@ impl Page {
         for a in self.window.titlebarAccessoryViewControllers().iter() {
             a.setHidden(on);
         }
+        self.show_bar();
         // The tab bar belongs to the group of tabs, not to this page, so what
         // Focus hid is remembered for the whole app.
         let tabs = self.window.tabGroup();
@@ -1936,6 +1983,22 @@ mod tests {
         assert!(!bare_foot(true, true));
         assert!(!bare_foot(false, false));
         assert!(!bare_foot(false, true));
+    }
+
+    #[test]
+    fn the_title_bar_names_the_file_and_dots_it_only_while_edited() {
+        assert_eq!(bar(false, 3, false), Bar { title: true, dot: false, outline: true });
+        assert_eq!(bar(false, 3, true), Bar { title: true, dot: true, outline: true });
+        assert!(bar(true, 3, true).title);
+        assert!(bar(true, 3, true).dot);
+    }
+
+    #[test]
+    fn the_outline_button_needs_headings_and_goes_in_focus() {
+        assert!(!bar(false, 0, false).outline);
+        assert!(bar(false, 1, false).outline);
+        assert!(!bar(true, 1, false).outline);
+        assert!(!bar(true, 0, false).outline);
     }
 
     #[test]

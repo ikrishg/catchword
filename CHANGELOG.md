@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The title bar is in Catchword's own look: the file's name centred in the page's type and soft ink on the paper, a small dot after it while there are unsaved changes, no document icon or line under the bar, the traffic lights and outline button kept; Focus still hides the outline button and the name stays (#99)
 - The sidebar sits at the right edge of the window, in the theme's own colours: Files, Outline and Search in a segmented control along its top, the outline in the page's type with each heading level a step smaller and indented, no arrows or boxes (Left and Right arrow still fold and open a heading, and a folded one ends in an ellipsis), and the row in front in the selection colour; drag its left edge to change its width (#97)
 - Two looks only: Rose Pine Dawn in light appearance and Ayu Dark in dark. The Theme menu, the Themes folder and `.theme` files are gone, and a file left in the Themes folder is ignored (#103)
 - Front matter has its own look and stays source text: the body font at a smaller size on a soft band, key names in bold, values in normal ink and the `---` lines quiet; nothing is hidden, and the line with the cursor looks the same (#98)
