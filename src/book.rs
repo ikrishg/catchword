@@ -479,7 +479,7 @@ fn scan(text: &Text, from: usize, inside: Open, mut old: Old, stop: usize, most:
                 start = at;
             }
         }
-        state.line(&s, math, || words(&text.bytes(last.clone())), |c| closes(text, next, c));
+        state.line(&s, math, || words(&text.bytes(last.clone())), |c| at == 0 && closes(text, next, c));
         // A line without an end in sight is cut between two words.
         while next - start > 2 * MOST && next - at > MOST {
             let mut cut = start.max(at) + MOST;
@@ -920,7 +920,12 @@ impl Book {
             }
         }
         let (i, _) = self.part_at(r.start);
-        out + self.parts.get(i).map_or("", Part::lead)
+        out.push_str(self.parts.get(i).map_or("", Part::lead));
+        // Front matter is only at the top, so what starts further down says so.
+        if out.is_empty() && r.start > 0 {
+            out.push('\n');
+        }
+        out
     }
 
     /// The stretch of whole parts around a byte with about `size` bytes, more
@@ -1133,7 +1138,7 @@ mod tests {
                         if st.clean(&t) && x > from && st != State::fresh() && st.blank {
                             st = State::fresh();
                         }
-                        st.line(&t, false, || words(&b.text.bytes(last.clone())), |c| closes(&b.text, n, c));
+                        st.line(&t, false, || words(&b.text.bytes(last.clone())), |c| x == 0 && closes(&b.text, n, c));
                         last = x..n - nl;
                         x = n;
                     }
@@ -1142,6 +1147,28 @@ mod tests {
                 at += p.len;
             }
         }
+    }
+
+    #[test]
+    fn front_matter_is_only_in_the_first_part() {
+        let extras = Extras::default();
+        let block = "---\ntitle: a\n---\n\n";
+        let s = format!("{block}{}", format!("{}\n\n{block}", "words and more\n".repeat(50)).repeat(2000));
+        let b = Book::new((&*s).into(), extras);
+        assert!(b.parts().len() > 3);
+        let meta = |t: &str, lead: &str| parse_part(t, lead, extras).lines.iter().filter(|l| l.kind == Kind::Meta).count();
+        let mut at = 0;
+        for (n, p) in b.parts().iter().enumerate() {
+            let t = &s[at..at + p.len];
+            // Each part is read as it is in a window, so the first alone has front matter.
+            assert_eq!(meta(t, &b.lead(at..at + p.len, t)), if n == 0 { 3 } else { 0 }, "part {n}");
+            at += p.len;
+        }
+        // A later part that begins with a block of its own.
+        let at = s[MOST..].find("\n---\n").map(|i| MOST + i + 1).unwrap();
+        let t = &s[at..at + 40];
+        assert!(t.starts_with("---\n"));
+        assert_eq!(meta(t, &b.lead(at..at + 40, t)), 0);
     }
 
     #[test]

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A `---` block that is not at the very top of the file is no longer taken for front matter: it is a rule, text and a key line like any other, without the band or the bold key; in a long file only the first part can have front matter (#114)
 - A table too wide for the window scrolls sideways inside its own frame, with a trackpad or a sideways mouse wheel, and a thin bar under it shows where you are; its columns keep their width (none narrower than 60 points unless its words are) instead of being squeezed or having words broken, and moving the cursor into a cell out of sight scrolls the table to show it (#101)
 - The title bar is in Catchword's own look: the file's name centred in the page's type and soft ink on the paper, a small dot after it while there are unsaved changes, no document icon or line under the bar, the traffic lights and outline button kept; Focus still hides the outline button and the name stays (#99)
 - The sidebar sits at the right edge of the window, in the theme's own colours: Files, Outline and Search in a segmented control along its top, the outline in the page's type with each heading level a step smaller and indented, no arrows or boxes (Left and Right arrow still fold and open a heading, and a folded one ends in an ellipsis), and the row in front in the selection colour; drag its left edge to change its width (#97)
