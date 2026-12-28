@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The Open panel only lets Markdown files (.md, .markdown, .mdown, .mkd, .mdx) be chosen; .txt and other files are greyed out (#100)
 - In the table row with the cursor, only the cell with the cursor shows its marks (`**`, `~~`, `*`); the other cells draw as they do in any other row, without raw marks or text cut off
 - The word count and the next heading no longer overlap at the foot; the heading is cut short with an ellipsis, or left out when the message needs the room
 - The cursor is the normal size on a blank line after a heading

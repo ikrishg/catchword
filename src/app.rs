@@ -436,6 +436,9 @@ fn choose() {
     let p = NSOpenPanel::openPanel(mtm());
     p.setAllowsMultipleSelection(true);
     p.setCanChooseDirectories(false);
+    let types: Vec<_> = catchword::find::MARKDOWN.iter().map(|e| NSString::from_str(e)).collect();
+    #[allow(deprecated)]
+    p.setAllowedFileTypes(Some(&NSArray::from_retained_slice(&types)));
     if p.runModal() == NSModalResponseOK {
         for u in p.URLs() {
             if let Some(s) = u.path() {

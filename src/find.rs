@@ -8,8 +8,11 @@ use std::time::SystemTime;
 const SKIP: [&str; 6] = ["node_modules", "target", "vendor", "dist", "build", "Pods"];
 const MOST: usize = 20_000;
 
+/// The extensions that count as Markdown: what the Open panel allows, what a folder lists and what a link may open.
+pub const MARKDOWN: [&str; 5] = ["md", "markdown", "mdown", "mkd", "mdx"];
+
 pub fn is_markdown(p: &Path) -> bool {
-    p.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(&*e.to_ascii_lowercase(), "md" | "markdown" | "mdown" | "mkd" | "txt" | "mdx"))
+    p.extension().and_then(|e| e.to_str()).is_some_and(|e| MARKDOWN.contains(&&*e.to_ascii_lowercase()))
 }
 
 /// What a folder shows: folders first, then Markdown files, by name.
@@ -129,6 +132,17 @@ mod tests {
         let long = format!("{}needle", "é ".repeat(60));
         assert!(search(&long, "needle")[0].1.starts_with('…'));
         assert!(search("İstanbul x", "x").len() == 1);
+    }
+
+    #[test]
+    fn only_markdown_counts() {
+        for f in ["a.md", "A.MD", "a.markdown", "a.mdown", "a.mkd", "a.mdx"] {
+            assert!(is_markdown(Path::new(f)), "{f}");
+        }
+        for f in ["a.txt", "a.png", "a.html", "a", ".md.bak"] {
+            assert!(!is_markdown(Path::new(f)), "{f}");
+        }
+        assert!(!MARKDOWN.contains(&"txt"));
     }
 
     #[test]
