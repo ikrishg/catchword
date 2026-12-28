@@ -596,6 +596,23 @@ pub fn parse_part(text: &str, lead: &str, extras: Extras) -> Parsed {
     p
 }
 
+/// Whether the text ends in a list item that holds only a task box.
+fn bare_task_at_end(text: &str) -> bool {
+    let line = text.rsplit('\n').next().unwrap_or_default();
+    let t = line.trim_start_matches([' ', '>']).trim_start();
+    let after = match t.strip_prefix(['-', '*', '+']) {
+        Some(a) => a,
+        None => {
+            let n = t.bytes().take_while(u8::is_ascii_digit).count();
+            match t[n..].strip_prefix(['.', ')']) {
+                Some(a) if n > 0 => a,
+                _ => return false,
+            }
+        }
+    };
+    after.starts_with(' ') && matches!(after.trim_start_matches(' '), "[ ]" | "[x]" | "[X]")
+}
+
 pub fn parse_with(text: &str, extras: Extras) -> Parsed {
     let mut raw = split(text);
     let mut tables = Vec::new();
@@ -604,6 +621,9 @@ pub fn parse_with(text: &str, extras: Extras) -> Parsed {
 
     let options = options(extras);
     let calm = if extras.math { masked(text) } else { Cow::Borrowed(text) };
+    // The reader sees `- [ ]` as a task only once something follows it, so a box
+    // typed at the very end of a text would stay a bullet. Give it a line end.
+    let calm = if bare_task_at_end(text) { Cow::Owned(format!("{calm}\n")) } else { calm };
 
     let line_of = |raw: &[Raw], at: usize| raw.partition_point(|l| l.start <= at).saturating_sub(1);
     // Lines a block covers, without blank lines at the end.
@@ -701,6 +721,7 @@ pub fn parse_with(text: &str, extras: Extras) -> Parsed {
     let mut tags: Vec<(String, Range<usize>, Option<Rc<str>>)> = Vec::new();
 
     for (event, r) in Parser::new_ext(&calm, options).into_offset_iter() {
+        let r = r.start.min(text.len())..r.end.min(text.len());
         // Text inside a link tells where its marks end and begin.
         if matches!(event, Event::Text(_) | Event::Code(_) | Event::InlineHtml(_) | Event::Start(Tag::Strong | Tag::Emphasis | Tag::Strikethrough | Tag::Image { .. })) {
             for o in &mut open {
@@ -1470,6 +1491,24 @@ mod tests {
         assert_eq!(shown("#"), ["#"]);
         assert_eq!(shown("[](x)"), ["[](x)"]);
         assert_eq!(shown("a *b \\* c* d"), ["a b * c d"]);
+    }
+
+    #[test]
+    fn a_task_box_typed_at_the_end_is_a_task() {
+        let task = |done| Some(Marker::Task { at: 3, done });
+        assert_eq!(parse("- [ ]").lines[0].marker, task(false));
+        assert_eq!(parse("- [x]").lines[0].marker, task(true));
+        assert_eq!(parse("- [X]").lines[0].marker, task(true));
+        assert_eq!(parse("- [ ] ").lines[0].marker, task(false));
+        let p = parse("- a\n- [ ]");
+        assert_eq!(p.lines.len(), 2);
+        assert_eq!(p.lines[1].marker, task(false));
+        assert_eq!(p.lines[1].prefix, 5);
+        assert_eq!(parse("> - [ ]").lines[0].marker, Some(Marker::Task { at: 5, done: false }));
+        // Not a box: no list item, or more than a box.
+        assert_eq!(parse("[ ]").lines[0].marker, None);
+        assert_eq!(parse("-[ ]").lines[0].marker, None);
+        assert_eq!(parse("- [ ]x").lines[0].marker, Some(Marker::Bullet));
     }
 
     #[test]
