@@ -1684,7 +1684,7 @@ impl Page {
     /// Focus mode leaves only the text: no sidebar, outline button, tab bar or
     /// foot strip. Nothing is dimmed.
     pub fn set_focus(&self, on: bool) {
-        self.focus.set(on);
+        let was = self.focus.replace(on);
         if on {
             self.hide_side();
         }
@@ -1702,10 +1702,11 @@ impl Page {
             }
             self.window.toggleTabBar(None);
         }
-        if !on {
+        self.arrange();
+        // Only when Focus really turns off, not for each new window.
+        if was && !on {
             self.view.scrollRangeToVisible(self.view.selected());
         }
-        self.arrange();
     }
 
     pub fn focused(&self) -> bool {
