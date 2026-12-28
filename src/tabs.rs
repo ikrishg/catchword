@@ -13,6 +13,8 @@ use std::cell::{Cell, RefCell};
 use std::time::Instant;
 
 pub const HEIGHT: f64 = 28.0;
+/// The holder of the plus in the title bar.
+pub const PLUS_WIDTH: f64 = 28.0;
 
 /// What shows of the tabs.
 #[derive(Debug, PartialEq, Clone, Copy)]
@@ -212,7 +214,7 @@ impl Bar {
         button.setContentTintColor(Some(&colors().soft));
         button.setToolTip(Some(ns_string!("New Tab")));
         button.setFrame(NSRect::new(NSPoint::new(2.0, 2.0), NSSize::new(24.0, 24.0)));
-        let holder = NSView::initWithFrame(NSView::alloc(mtm), NSRect::new(NSPoint::ZERO, NSSize::new(28.0, 28.0)));
+        let holder = NSView::initWithFrame(NSView::alloc(mtm), NSRect::new(NSPoint::ZERO, NSSize::new(PLUS_WIDTH, 28.0)));
         holder.addSubview(&button);
         let plus = NSTitlebarAccessoryViewController::new(mtm);
         plus.setView(&holder);

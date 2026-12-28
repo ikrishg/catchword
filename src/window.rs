@@ -336,8 +336,9 @@ fn bar(focus: bool, heads: usize, edited: bool) -> Bar {
 /// Room left at each side of the centred title, so it clears the traffic
 /// lights at the left and the outline button at the right.
 const TITLE_SIDE: f64 = 84.0;
-// The traffic lights end near 70 points in; the outline button's holder is 38 wide.
-const _: () = assert!(TITLE_SIDE >= 78.0 && TITLE_SIDE >= 38.0 + 4.0);
+// The traffic lights end near 70 points in; the outline button's holder is 38
+// wide and the plus for a new tab beside it 28.
+const _: () = assert!(TITLE_SIDE >= 78.0 && TITLE_SIDE >= 38.0 + crate::tabs::PLUS_WIDTH + 4.0);
 
 /// The foot strip goes in Focus mode, unless a conflict or failure waits for an answer.
 fn bare_foot(focus: bool, stuck: bool) -> bool {
