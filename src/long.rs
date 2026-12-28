@@ -278,6 +278,37 @@ fn in_order(mut asked: Vec<(Range<usize>, String)>) -> Option<Vec<(Range<usize>,
     Some(asked)
 }
 
+/// How much unchanged text may lie inside one recorded edit, in UTF-16 units.
+const GAP: usize = 1 << 12;
+
+/// What undo keeps of the replacements: one edit for each run of matches that
+/// lie near each other, not one for the whole stretch from the first to the
+/// last, so the unchanged text between far apart matches is not copied twice.
+/// Each place is where the edit is when those before it have been made.
+fn steps(list: &[(Range<usize>, String)], old: &[u16], base: usize) -> Vec<Edit> {
+    let mut out: Vec<Edit> = Vec::new();
+    let mut grown = 0isize;
+    let mut i = 0;
+    while i < list.len() {
+        let mut j = i;
+        while j + 1 < list.len() && list[j + 1].0.start - list[j].0.end <= GAP {
+            j += 1;
+        }
+        let (from, to) = (list[i].0.start, list[j].0.end);
+        let (mut new, mut at) = (Vec::new(), from);
+        for (r, s) in &list[i..=j] {
+            new.extend_from_slice(&old[at - base..r.start - base]);
+            new.extend(s.encode_utf16());
+            at = r.end;
+        }
+        out.push(Edit { at: (from as isize + grown) as usize, old: old[from - base..to - base].to_vec(), new });
+        let last = out.last().map_or(0, |e| e.new.len() as isize - e.old.len() as isize);
+        grown += last;
+        i = j + 1;
+    }
+    out
+}
+
 fn to_ns(r: Range<usize>) -> NSRange {
     NSRange::new(r.start, r.len())
 }
@@ -737,7 +768,11 @@ impl TextView {
             let (Ok(text), true) = (String::from_utf16(&new), String::from_utf16(&old).is_ok()) else { return false };
             let bytes = b.text.byte_of(a)..b.text.byte_of(z);
             b.change(bytes, text.as_bytes());
-            core.note_step(Edit { at: a, old, new }, sel);
+            core.new_step();
+            for e in steps(list, &old, a) {
+                core.note_step(e, sel.clone());
+            }
+            core.name_step("Replace All");
             true
         });
         match made {
@@ -1129,4 +1164,40 @@ pub fn action(s: Option<&AnyObject>) -> Option<NSTextFinderAction> {
     // SAFETY: what sends this action has a tag.
     let tag: isize = unsafe { msg_send![s?, tag] };
     Some(NSTextFinderAction(tag))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(list: &[(Range<usize>, &str)], text: &str) -> (String, Vec<Edit>) {
+        let list: Vec<_> = list.iter().map(|(r, s)| (r.clone(), s.to_string())).collect();
+        let old: Vec<u16> = text.encode_utf16().collect();
+        let (a, z) = (list[0].0.start, list.last().unwrap().0.end);
+        let edits = steps(&list, &old[a..z], a);
+        // Make them in order, each where it is after those before it.
+        let mut t = old.clone();
+        for e in &edits {
+            t.splice(e.at..e.at + e.old.len(), e.new.iter().copied());
+        }
+        (String::from_utf16(&t).unwrap(), edits)
+    }
+
+    #[test]
+    fn far_matches_are_kept_apart() {
+        let far = "-".repeat(GAP * 3);
+        let text = format!("aa{far}aa{far}aa");
+        let (a, b, c) = (0..2, GAP * 3 + 2..GAP * 3 + 4, 2 * (GAP * 3 + 2)..2 * (GAP * 3 + 2) + 2);
+        let (out, edits) = run(&[(a, "xxx"), (b, ""), (c, "y")], &text);
+        assert_eq!(out, format!("xxx{far}{far}y"));
+        assert_eq!(edits.len(), 3);
+        assert!(edits.iter().all(|e| e.old.len() <= 2 && e.new.len() <= 3));
+    }
+
+    #[test]
+    fn near_matches_make_one_edit() {
+        let (out, edits) = run(&[(0..1, "bb"), (2..3, "c")], "a-a-a");
+        assert_eq!(out, "bb-c-a");
+        assert_eq!(edits.len(), 1);
+    }
 }
