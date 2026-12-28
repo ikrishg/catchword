@@ -163,14 +163,14 @@ enum Show {
     Words(String),
 }
 
-/// The height of a blank line, in text sizes. One right after a heading is a
-/// narrow gap, unless the cursor is on it: the caret is as high as its line.
 /// The cell of a table row that holds an offset of the line. A pipe belongs to
 /// the cell before it.
 fn cell_at(l: &Line, rel: usize) -> usize {
     l.cells.partition_point(|c| c.outer.end < rel)
 }
 
+/// The height of a blank line, in text sizes. One right after a heading is a
+/// narrow gap, unless the cursor is on it: the caret is as high as its line.
 fn blank_height(tight: bool, active: bool) -> f64 {
     if tight && !active { 0.42 } else { 0.95 }
 }
@@ -329,7 +329,6 @@ impl Core {
         p.lines[p.line_at(ci)].mixed
     }
 
-    /// The cursor is in the line, or in the drawing it is a part of.
     /// Whether the marks at `rel` in line `i` show: the line is active and, in a
     /// table row, the cursor is in the cell that holds `rel`.
     fn live(&self, i: usize, rel: usize) -> bool {
@@ -344,6 +343,7 @@ impl Core {
         }
     }
 
+    /// The cursor is in the line, or in the drawing it is a part of.
     fn is_active(&self, i: usize) -> bool {
         let p = self.parsed.borrow();
         p.lines.get(i).is_some_and(|l| l.odd) || self.active.get().is_some_and(|a| a == i || p.together(i).contains(&a))
