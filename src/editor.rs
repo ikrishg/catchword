@@ -161,6 +161,12 @@ enum Show {
     Words(String),
 }
 
+/// The height of a blank line, in text sizes. One right after a heading is a
+/// narrow gap, unless the cursor is on it: the caret is as high as its line.
+fn blank_height(tight: bool, active: bool) -> f64 {
+    if tight && !active { 0.42 } else { 0.95 }
+}
+
 struct Look {
     size: f64,
     face: Face,
@@ -430,8 +436,7 @@ impl Core {
             _ if l.part == Part::First && !active => look(1.0, TEXT, 1.58, 0.0, 0.0),
             _ if l.part != Part::None && !active => sliver,
             Kind::Toc if !active => look(1.0, TEXT, TOC_ROW * self.parsed().list().len().max(1) as f64, 0.0, 0.0),
-            Kind::Blank if l.tight => look(1.0, TEXT, 0.42, 0.0, 0.0),
-            Kind::Blank => look(1.0, TEXT, 0.95, 0.0, 0.0),
+            Kind::Blank => look(1.0, TEXT, blank_height(l.tight, active), 0.0, 0.0),
             Kind::Heading(1) => look(1.72, bold, 2.15, 0.3, 0.0),
             Kind::Heading(2) => look(1.3, bold, 1.75, 1.4, 0.0),
             Kind::Heading(3) => look(1.1, bold, 1.6, 0.7, 0.0),
@@ -3858,5 +3863,18 @@ impl TextView {
         let g = lm.glyphIndexForCharacterAtIndex(ch);
         let x = if lm.isValidGlyphIndex(g) { lm.locationForGlyphAtIndex(g).x } else { 0.0 };
         NSPoint::new(f.origin.x + x + o.x + 0.5, f.origin.y + f.size.height / 2.0 + o.y)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::blank_height;
+
+    #[test]
+    fn a_blank_line_after_a_heading_is_narrow_until_the_cursor_is_on_it() {
+        assert_eq!(blank_height(true, false), 0.42);
+        assert_eq!(blank_height(true, true), 0.95);
+        assert_eq!(blank_height(false, false), 0.95);
+        assert_eq!(blank_height(false, true), 0.95);
     }
 }
