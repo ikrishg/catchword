@@ -113,7 +113,6 @@ pub fn open_at(path: &Path, place: Place) {
             }
             PAGES.with_borrow_mut(|v| v.push(p.clone()));
             p.view.set_focus(on("Focus"));
-            p.view.set_typewriter(on("Typewriter"));
             p.arrange();
             match place {
                 Place::Tab => w.setTabbingMode(NSWindowTabbingMode::Preferred),
@@ -675,13 +674,6 @@ define_class!(
             pages().iter().for_each(|p| p.view.set_focus(yes));
         }
 
-        #[unsafe(method(typewriterMode:))]
-        fn typewriter_mode(&self, _s: Option<&AnyObject>) {
-            let yes = !on("Typewriter");
-            settings().setBool_forKey(yes, ns_string!("Typewriter"));
-            pages().iter().for_each(|p| p.view.set_typewriter(yes));
-        }
-
         #[unsafe(method(onTop:))]
         fn on_top(&self, _s: Option<&AnyObject>) {
             if let Some(p) = front() {
@@ -918,10 +910,6 @@ define_class!(
                     on(crate::settings::on("Focus"));
                     true
                 }
-                Some(a) if a == sel!(typewriterMode:) => {
-                    on(crate::settings::on("Typewriter"));
-                    true
-                }
                 Some(a) if a == sel!(onTop:) => {
                     let p = front();
                     on(p.as_ref().is_some_and(|p| p.window.level() != NSNormalWindowLevel));
@@ -1135,7 +1123,6 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
     add(&m, "Go to Heading…", sel!(outline:), "j").setKeyEquivalentModifierMask(cc);
     line(&m);
     add(&m, "Focus Mode", sel!(focusMode:), "\u{F70B}").setKeyEquivalentModifierMask(M::empty());
-    add(&m, "Typewriter Mode", sel!(typewriterMode:), "\u{F70C}").setKeyEquivalentModifierMask(M::empty());
     add(&m, "Word Count", sel!(countWords:), "I");
     add(&m, "Show Markdown", sel!(showMarks:), "/");
     add(&m, "Pictures from the Web", sel!(webPictures:), "");

@@ -24,7 +24,7 @@ There is no download yet. The first signed release is on its way; until then, [b
 - **Draws maths and diagrams.** LaTeX and Mermaid, natively, in the page.
 - **Saves by itself**, about half a second after a change. A new file has no name until you want one.
 - **Shares the file.** If another program changes it, both sides are kept. If you both changed the same line, it asks.
-- **Stays out of the way.** The sidebar, outline, folder search, focus and typewriter modes are in the menus until you want them.
+- **Stays out of the way.** The sidebar, outline, folder search, focus mode are in the menus until you want them.
 - **Exports** PDF with bookmarks, HTML and PNG. With [Pandoc](https://pandoc.org) installed, Word, EPUB, LaTeX and more.
 - **Speaks and listens.** VoiceOver, input methods, and text that runs from right to left.
 - **Looks as you like.** [Themes](docs/themes.md) are short text files.
@@ -47,7 +47,7 @@ It makes no network calls, with one exception: pictures from the web, in a file 
 | Go to a heading | <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>J</kbd> |
 | Outline, files | <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>1</kbd>, <kbd>2</kbd> |
 | Search the folder | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>F</kbd> |
-| Focus, typewriter | <kbd>F8</kbd>, <kbd>F9</kbd> |
+| Focus | <kbd>F8</kbd> |
 
 The rest are in the menus.
 

@@ -140,7 +140,6 @@ pub struct Core {
     pub filling: Cell<bool>,
     pub search: RefCell<Option<Search>>,
     pub focus: Cell<bool>,
-    pub typewriter: Cell<bool>,
     /// Where the line of text being filled starts, and its width.
     fill: Cell<(usize, f64)>,
     /// The folder pictures are looked for in, and whether the web may be asked.
@@ -2564,7 +2563,9 @@ impl TextView {
     /// The cursor was moved.
     pub fn moved_cursor(&self) {
         self.update_active();
-        self.keep_middle();
+        if self.ivars().focus.get() {
+            self.redraw();
+        }
     }
 
     /// The window hears of a change that did not come from the view.
@@ -3292,39 +3293,6 @@ impl TextView {
     pub fn set_focus(&self, on: bool) {
         self.ivars().focus.set(on);
         self.redraw();
-    }
-
-    /// Typewriter: the line with the cursor stays in the middle.
-    pub fn set_typewriter(&self, on: bool) {
-        self.ivars().typewriter.set(on);
-        self.room_below();
-        self.keep_middle();
-    }
-
-    /// Space under the text, so that its last line can come to the middle.
-    pub fn room_below(&self) {
-        let h = self.enclosingScrollView().map_or(0.0, |s| s.contentSize().height);
-        let want = if self.ivars().typewriter.get() { (h / 2.0 - 40.0).max(28.0).round() } else { 28.0 };
-        if (self.textContainerInset().height - want).abs() > 1.0 {
-            let (top, offset) = self.top();
-            self.setTextContainerInset(NSSize::new(0.0, want));
-            self.show_at(top, offset);
-        }
-    }
-
-    fn keep_middle(&self) {
-        let core = self.ivars();
-        if core.focus.get() {
-            self.redraw();
-        }
-        if !core.typewriter.get() || core.tracking.get() || core.styled.borrow().is_some() || self.sel().length > 0 {
-            return;
-        }
-        let f = self.layout().frag(self.sel().location);
-        let see = self.visibleRect().size.height;
-        let y = f.origin.y + self.textContainerOrigin().y + f.size.height / 2.0 - see / 2.0;
-        let most = (self.frame().size.height - see).max(0.0);
-        self.scrollPoint(NSPoint::new(0.0, y.clamp(0.0, most).round()));
     }
 
     /// New colours and type.
