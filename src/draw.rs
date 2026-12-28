@@ -50,11 +50,6 @@ thread_local! {
     static FONTS: RefCell<HashMap<String, Option<CFRetained<CTFont>>>> = RefCell::default();
 }
 
-/// Colours changed: diagrams have to be made again.
-pub fn forget() {
-    DIAGRAMS.with_borrow_mut(HashMap::clear);
-}
-
 pub fn diagram(lang: &Rc<str>, src: &Rc<str>, dark: bool) -> Seen {
     let key = (lang.clone(), src.clone(), dark);
     if let Some(d) = DIAGRAMS.with_borrow(|m| m.get(&key).cloned()) {

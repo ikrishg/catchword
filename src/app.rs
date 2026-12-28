@@ -19,7 +19,6 @@ thread_local! {
     /// Focus mode hid the tab bar of some group of tabs.
     pub static TABS_HID: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static PAGES: RefCell<Vec<Rc<Page>>> = const { RefCell::new(Vec::new()) };
-    static THEMES: RefCell<Option<Retained<NSMenu>>> = const { RefCell::new(None) };
     static QUITTING: Cell<bool> = const { Cell::new(false) };
     /// Files closed since the start, latest last.
     static CLOSED: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
@@ -266,42 +265,6 @@ pub fn trash(path: &Path) {
     }
 }
 
-/// The looks that come with the app, then those in the Themes folder.
-fn themes() -> Vec<(catchword::look::Look, Vec<String>)> {
-    let mut all: Vec<_> = catchword::look::BUILT_IN.iter().map(|t| catchword::look::read(t, "")).collect();
-    let mut files: Vec<PathBuf> =
-        std::fs::read_dir(support().join("Themes")).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "theme" || e == "txt")).collect();
-    files.sort();
-    for f in files {
-        if let Ok(t) = std::fs::read_to_string(&f) {
-            all.push(catchword::look::read(&t, &f.file_stem().unwrap_or_default().to_string_lossy()));
-        }
-    }
-    all
-}
-
-/// Puts on the look that was chosen, if it is still there.
-pub fn wear_theme() {
-    let name = settings().stringForKey(ns_string!("Theme")).map(|s| s.to_string()).unwrap_or_default();
-    if let Some((l, _)) = themes().into_iter().find(|t| t.0.name == name) {
-        crate::theme::wear(l);
-    }
-}
-
-pub fn set_theme(name: &str) {
-    // SAFETY: a string is a property list.
-    unsafe { settings().setObject_forKey(Some(&NSString::from_str(name)), ns_string!("Theme")) };
-    if let Some((l, wrong)) = themes().into_iter().find(|t| t.0.name == name) {
-        crate::theme::wear(l);
-        for p in pages() {
-            p.dress();
-        }
-        if !wrong.is_empty() {
-            alert("Some of that theme was left out.", &format!("These lines can’t be read:\n{}", wrong.join("\n")));
-        }
-    }
-}
-
 pub fn alert(title: &str, text: &str) {
     if cfg!(feature = "dev") {
         println!("ALERT {title} {text}");
@@ -523,15 +486,6 @@ define_class!(
         #[unsafe(method(menuNeedsUpdate:))]
         fn fill_recent(&self, m: &NSMenu) {
             m.removeAllItems();
-            // The list of themes is read when its menu opens.
-            if THEMES.with_borrow(|t| t.as_deref().is_some_and(|t| std::ptr::eq(t, m))) {
-                for (t, _) in themes() {
-                    m.addItem(&item(&t.name, sel!(setTheme:), "", self.mtm()));
-                }
-                m.addItem(&NSMenuItem::separatorItem(self.mtm()));
-                m.addItem(&item("Open Themes Folder", sel!(openThemes:), "", self.mtm()));
-                return;
-            }
             let c = NSDocumentController::sharedDocumentController(self.mtm());
             for u in c.recentDocumentURLs() {
                 let Some(n) = u.lastPathComponent() else { continue };
@@ -690,22 +644,6 @@ define_class!(
                 let up = p.window.level() != NSNormalWindowLevel;
                 p.window.setLevel(if up { NSNormalWindowLevel } else { NSFloatingWindowLevel });
             }
-        }
-
-        #[unsafe(method(setTheme:))]
-        fn set_theme_item(&self, i: &NSMenuItem) {
-            set_theme(&i.title().to_string());
-        }
-
-        #[unsafe(method(openThemes:))]
-        fn open_themes(&self, _s: Option<&AnyObject>) {
-            let d = support().join("Themes");
-            let _ = std::fs::create_dir_all(&d);
-            let example = d.join("Example.theme");
-            if std::fs::read_dir(&d).is_ok_and(|mut r| r.next().is_none()) {
-                let _ = std::fs::write(&example, include_str!("../docs/example.theme"));
-            }
-            NSWorkspace::sharedWorkspace().openURL(&NSURL::fileURLWithPath(&NSString::from_str(&d.to_string_lossy())));
         }
 
         #[unsafe(method(addPicture:))]
@@ -912,10 +850,6 @@ define_class!(
                     front().is_some() && (matches!(&*what, "pdf" | "html" | "html-plain" | "png") || catchword::pandoc::find().is_some())
                 }
                 Some(a) if a == sel!(importFile:) => catchword::pandoc::find().is_some(),
-                Some(a) if a == sel!(setTheme:) => {
-                    on(i.title().to_string() == crate::theme::look().name);
-                    true
-                }
                 Some(a) if a == sel!(focusMode:) => {
                     on(crate::settings::on("Focus"));
                     true
@@ -1150,9 +1084,6 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
         add(&am, t, sel!(setLook:), "").setTag(n as isize);
     }
     m.addItem(&ai);
-    let (ti, tm) = menu("Theme");
-    THEMES.set(Some(tm));
-    m.addItem(&ti);
     line(&m);
     add(&m, "Keep on Top", sel!(onTop:), "");
     add(&m, "Enter Full Screen", sel!(toggleFullScreen:), "f").setKeyEquivalentModifierMask(M::Command | M::Control);
@@ -1180,12 +1111,6 @@ pub fn run() {
     let d: Retained<App> = unsafe { msg_send![App::alloc(mtm), init] };
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
     app.setDelegate(Some(ProtocolObject::from_ref(&*d)));
-    wear_theme();
     menus(&app, &d, mtm);
-    THEMES.with_borrow(|m| {
-        if let Some(m) = m {
-            m.setDelegate(Some(ProtocolObject::from_ref(&*d)));
-        }
-    });
     app.run();
 }

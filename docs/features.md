@@ -83,7 +83,7 @@
 |  | Word count | yes | On request |
 |  | Characters, lines, reading time, selection | yes |  |
 |  | Light and dark | yes |  |
-|  | Your own themes | partly | [Themes](themes.md) are short text files with fonts, sizes and colours. CSS needs a web view, and there is none |
+|  | Your own themes | no | Two looks come with the app, Rose Pine Dawn and Ayu Dark, and there is no way to add more |
 | **Out and in** |  |  |  |
 |  | Print | yes |  |
 |  | Choose margins, header and footer for a PDF | not yet | It takes the paper from Page Setup |

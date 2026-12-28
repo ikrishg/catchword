@@ -85,14 +85,6 @@ pub fn look() -> Rc<Look> {
     LOOK.with_borrow(Rc::clone)
 }
 
-/// Changes the look. Windows have to be told to draw again.
-pub fn wear(l: Look) {
-    COLORS.set(Rc::new(Colors::new(&l)));
-    FONTS.with_borrow_mut(HashMap::clear);
-    LOOK.set(Rc::new(l));
-    crate::draw::forget();
-}
-
 pub fn colors() -> Rc<Colors> {
     COLORS.with_borrow(Rc::clone)
 }
@@ -113,27 +105,13 @@ pub fn font(size: f64, face: Face) -> Retained<NSFont> {
     if let Some(f) = FONTS.with_borrow(|m| m.get(&key).cloned()) {
         return f;
     }
-    let l = look();
-    let named = if face.mono { &l.code_font } else { &l.font };
-    let own = (!named.is_empty() && named != "system")
-        .then(|| {
-            // SAFETY: constants exported by AppKit, each with the value it takes.
-            let d =
-                unsafe { NSFontDescriptor::fontDescriptorWithFontAttributes(Some(&NSDictionary::from_slices(&[NSFontFamilyAttribute], &[&*NSString::from_str(named) as &objc2::runtime::AnyObject]))) };
-            let d = if face.bold { d.fontDescriptorWithSymbolicTraits(NSFontDescriptorSymbolicTraits::TraitBold) } else { d };
-            NSFont::fontWithDescriptor_size(&d, size).filter(|f| f.familyName().is_some_and(|n| n.to_string().eq_ignore_ascii_case(named)))
-        })
-        .flatten();
     // SAFETY: the weights and designs are constants exported by AppKit.
     let base = unsafe {
-        if let Some(f) = own {
-            f
-        } else if !face.mono && named == "system" {
-            NSFont::systemFontOfSize_weight(size, if face.bold { NSFontWeightSemibold } else { NSFontWeightRegular })
-        } else if face.mono {
-            NSFont::monospacedSystemFontOfSize_weight(size, if face.bold { NSFontWeightSemibold } else { NSFontWeightRegular })
+        let weight = if face.bold { NSFontWeightSemibold } else { NSFontWeightRegular };
+        if face.mono {
+            NSFont::monospacedSystemFontOfSize_weight(size, weight)
         } else {
-            let f = NSFont::systemFontOfSize_weight(size, if face.bold { NSFontWeightSemibold } else { NSFontWeightRegular });
+            let f = NSFont::systemFontOfSize_weight(size, weight);
             f.fontDescriptor().fontDescriptorWithDesign(NSFontDescriptorSystemDesignSerif).and_then(|d| NSFont::fontWithDescriptor_size(&d, size)).unwrap_or(f)
         }
     };

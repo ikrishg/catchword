@@ -594,7 +594,6 @@ fn step(cmd: &str, rest: &str) -> f64 {
         }
         "quick" => crate::quick::show(mtm),
         "letters" => println!("{:#?}", crate::quick::test(rest)),
-        "theme" => app::set_theme(rest),
         "focus" => {
             app::focus_all(rest == "on");
             println!("focus {rest}: {}", p.shown());
