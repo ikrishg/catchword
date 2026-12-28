@@ -65,6 +65,21 @@ struct Geo {
     w: Vec<f64>,
     aligns: Vec<Align>,
     rtl: bool,
+    /// Where each column starts in the table, in reading order, as if it did not scroll.
+    at: Vec<f64>,
+    /// The table's whole width, and the left and width of the frame it shows in.
+    wide: f64,
+    left: f64,
+    view: f64,
+    /// How far it is scrolled from its start.
+    shift: f64,
+}
+
+impl Geo {
+    /// Wider than its frame, so it scrolls sideways.
+    fn scrolls(&self) -> bool {
+        self.wide > self.view + 0.5
+    }
 }
 
 /// Where the table row being laid out has got to.
@@ -94,6 +109,8 @@ pub struct Core {
     /// The change under way is not something the person did.
     quiet: Cell<bool>,
     tables: RefCell<Rc<Vec<Geo>>>,
+    /// How far each table is scrolled sideways, by its place in the file.
+    slide: RefCell<Vec<f64>>,
     active: Cell<Option<usize>>,
     /// The cell of the active table row that holds the cursor. The marks of the others stay hidden.
     cell: Cell<Option<usize>>,
@@ -802,40 +819,51 @@ impl Core {
                 }
                 let gap = if self.narrow.get() { s * 0.55 } else { s * 1.5 };
                 let gaps = gap * (natural.len().max(1) - 1) as f64;
-                let mut x0 = left + indent;
+                let x0 = left + indent;
                 let fits = column - indent;
-                let mut room = fits;
-                // A table keeps to the column, as code does. Only one that could
-                // not without cutting words may use the right margin, then the left.
-                let floor: f64 = least.iter().sum::<f64>() + gaps;
-                if floor > room {
-                    let edge = if self.narrow.get() { s * 0.9 } else { s * 1.6 };
-                    let right = (width - edge - x0).max(room);
-                    let all = (width - 2.0 * edge).max(room);
-                    room = floor.min(all);
-                    if room > right {
-                        x0 = (width - edge - room).max(edge.min(x0));
-                    }
-                }
-                let w = share(&natural, &least, room - gaps);
-                let mut x = Vec::new();
-                let mut at = x0;
+                // A table keeps to the column, as code does. One that could not
+                // without cutting words or squeezing a column may use the right
+                // margin; one wider still scrolls sideways in that frame.
+                let edge = if self.narrow.get() { s * 0.9 } else { s * 1.6 };
+                let margin = (width - edge - x0).max(fits);
+                let (w, view) = match fit(&natural, &least, fits - gaps) {
+                    Some(w) => (w, fits),
+                    None => match fit(&natural, &least, margin - gaps) {
+                        Some(w) => (w, margin),
+                        None => (spread(&natural, &least, s * 20.0), margin),
+                    },
+                };
+                let mut at = Vec::new();
+                let mut run = 0.0;
                 for w in &w {
-                    x.push(at.round());
-                    at += w + gap;
+                    at.push(run);
+                    run += w + gap;
                 }
+                let wide = w.iter().sum::<f64>() + gaps;
+                let index = out.len();
+                let shift = {
+                    let mut slide = self.slide.borrow_mut();
+                    slide.resize(p.tables.len(), 0.0);
+                    slide[index] = clamp_shift(slide[index], wide, view);
+                    slide[index]
+                };
                 let rtl = p.lines[t.lines.start].rtl;
                 let mut aligns = t.aligns.clone();
-                if rtl {
+                let x: Vec<f64> = if !rtl {
+                    at.iter().map(|a| (x0 + a - shift).round()).collect()
+                } else {
                     // The first column stands on the right.
-                    let wide: f64 = w.iter().sum::<f64>() + gaps;
-                    let from = if wide > fits { x0 } else { left + column - indent - wide };
-                    for (x, w) in x.iter_mut().zip(&w) {
-                        *x = (from + wide - (*x - x0) - w).round();
-                    }
+                    let from = if wide > view {
+                        x0 + view - wide + shift
+                    } else if wide > fits {
+                        x0
+                    } else {
+                        left + column - indent - wide
+                    };
                     aligns.iter_mut().filter(|a| **a == Align::Left).for_each(|a| *a = Align::Right);
-                }
-                out.push(Geo { lines: t.lines.clone(), x, w, aligns, rtl });
+                    at.iter().zip(&w).map(|(a, w)| (from + wide - a - w).round()).collect()
+                };
+                out.push(Geo { lines: t.lines.clone(), x, w, aligns, rtl, at, wide, left: x0, view, shift });
             }
         }
         let old = std::mem::replace(&mut *self.tables.borrow_mut(), Rc::new(out.clone()));
@@ -1126,6 +1154,46 @@ fn share(natural: &[f64], least: &[f64], room: f64) -> Vec<f64> {
     w.iter().map(|w| w.floor()).collect()
 }
 
+/// The narrowest a column of a table is made, unless its words are narrower.
+const READABLE: f64 = 60.0;
+
+/// Column widths that fit `room` without breaking a word or making a column
+/// narrower than [`READABLE`]; none if the table must scroll instead.
+fn fit(natural: &[f64], least: &[f64], room: f64) -> Option<Vec<f64>> {
+    if natural.iter().sum::<f64>() <= room {
+        return Some(natural.to_vec());
+    }
+    if least.iter().sum::<f64>() > room {
+        return None;
+    }
+    let w = share(natural, least, room);
+    w.iter().zip(natural).all(|(w, n)| *w >= n.min(READABLE) - 0.5).then_some(w)
+}
+
+/// Column widths of a table that scrolls: each as wide as its words, but a
+/// long one wraps at `cap`, and none is narrower than [`READABLE`] or its longest word.
+fn spread(natural: &[f64], least: &[f64], cap: f64) -> Vec<f64> {
+    natural.iter().zip(least).map(|(n, l)| n.min(cap.max(*l)).max(n.min(READABLE)).ceil()).collect()
+}
+
+/// How far a table `wide` across is scrolled in a frame `view` across: never past either end.
+fn clamp_shift(shift: f64, wide: f64, view: f64) -> f64 {
+    shift.clamp(0.0, (wide - view).max(0.0))
+}
+
+/// The scroll that shows the span `a..b` of a table, moving as little as it can.
+/// A span wider than the frame shows its start.
+fn reveal(shift: f64, a: f64, b: f64, wide: f64, view: f64) -> f64 {
+    let s = if a < shift || b - a > view {
+        a
+    } else if b > shift + view {
+        b - view
+    } else {
+        shift
+    };
+    clamp_shift(s, wide, view)
+}
+
 fn hidden(st: &NSTextStorage, at: usize, run: &mut NSRange) -> isize {
     // SAFETY: `at` is within the storage; `run` is a valid place for the range.
     unsafe { st.attribute_atIndex_effectiveRange(hide_key(), at, run) }.and_then(|v| v.downcast::<NSNumber>().ok()).map_or(0, |n| n.as_isize())
@@ -1213,14 +1281,53 @@ define_class!(
     impl Layout {
         #[unsafe(method(drawBackgroundForGlyphRange:atPoint:))]
         fn draw_background(&self, glyphs: NSRange, origin: NSPoint) {
-            self.furniture(glyphs, origin);
+            self.clipped(glyphs, origin, |g| {
+                self.furniture(g, origin);
+                // SAFETY: the same call, passed on.
+                unsafe { msg_send![super(self), drawBackgroundForGlyphRange: g, atPoint: origin] }
+            });
+        }
+
+        #[unsafe(method(drawGlyphsForGlyphRange:atPoint:))]
+        fn draw_glyphs(&self, glyphs: NSRange, origin: NSPoint) {
             // SAFETY: the same call, passed on.
-            unsafe { msg_send![super(self), drawBackgroundForGlyphRange: glyphs, atPoint: origin] }
+            self.clipped(glyphs, origin, |g| unsafe { msg_send![super(self), drawGlyphsForGlyphRange: g, atPoint: origin] });
         }
     }
 );
 
 impl Layout {
+    /// Draws a run of glyphs in parts, each table that scrolls sideways cut to its frame.
+    fn clipped(&self, glyphs: NSRange, origin: NSPoint, draw: impl Fn(NSRange)) {
+        let core = self.ivars();
+        let (t, p) = (core.tables.borrow().clone(), core.parsed());
+        let (mut at, end) = (glyphs.location, glyphs.location + glyphs.length);
+        if !core.source.get() {
+            for g in t.iter().filter(|g| g.scrolls() && g.lines.end <= p.lines.len()) {
+                let last = g.lines.end - 1;
+                let a = p.starts[g.lines.start];
+                let z = p.starts[last] + p.lines[last].full;
+                // SAFETY: a null range pointer is allowed.
+                let r = unsafe { self.glyphRangeForCharacterRange_actualCharacterRange(NSRange::new(a, z - a), std::ptr::null_mut()) };
+                let (ga, gz) = (r.location.max(at), (r.location + r.length).min(end));
+                if ga >= gz {
+                    continue;
+                }
+                if ga > at {
+                    draw(NSRange::new(at, ga - at));
+                }
+                NSGraphicsContext::saveGraphicsState_class();
+                NSBezierPath::clipRect(NSRect::new(NSPoint::new(g.left + origin.x, -1e7), NSSize::new(g.view, 2e7)));
+                draw(NSRange::new(ga, gz - ga));
+                NSGraphicsContext::restoreGraphicsState_class();
+                at = gz;
+            }
+        }
+        if at < end {
+            draw(NSRange::new(at, end - at));
+        }
+    }
+
     fn container(&self) -> Option<Retained<NSTextContainer>> {
         self.textContainers().firstObject()
     }
@@ -1458,6 +1565,15 @@ impl Layout {
                         } else if i + 1 < t[g].lines.end {
                             c.line.setFill();
                             fill(rect(x, b - 1.0, w, 1.0));
+                        }
+                        let g = &t[g];
+                        if i + 1 == g.lines.end && g.scrolls() {
+                            // A scroll bar under the table: how much of it shows, and where.
+                            let part = g.view / g.wide;
+                            let from = if g.rtl { g.wide - g.view - g.shift } else { g.shift };
+                            c.line.setFill();
+                            let r = rect(g.left + from / g.wide * g.view, b + 3.0, g.view * part, 4.0);
+                            NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(r, 2.0, 2.0).fill();
                         }
                     }
                 }
@@ -2031,6 +2147,14 @@ define_class!(
             unsafe { msg_send![super(self), beginPageInRect: r, atPlacement: at] }
         }
 
+        #[unsafe(method(scrollWheel:))]
+        fn scroll_wheel(&self, e: &NSEvent) {
+            if !self.slide_table(e) {
+                // SAFETY: the same call, passed on.
+                unsafe { msg_send![super(self), scrollWheel: e] }
+            }
+        }
+
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, e: &NSEvent) {
             let core = self.ivars();
@@ -2582,7 +2706,62 @@ impl TextView {
 
     /// The cursor was moved.
     pub fn moved_cursor(&self) {
+        self.show_cell();
         self.update_active();
+    }
+
+    /// A sideways scroll over a table that is wider than its frame moves that
+    /// table only. Returns whether it did.
+    fn slide_table(&self, e: &NSEvent) -> bool {
+        let (dx, dy) = (e.scrollingDeltaX(), e.scrollingDeltaY());
+        if dx.abs() <= dy.abs() || dx == 0.0 {
+            return false;
+        }
+        let dx = if e.hasPreciseScrollingDeltas() { dx } else { dx * 8.0 };
+        let point = self.convertPoint_fromView(e.locationInWindow(), None);
+        let ci = self.characterIndexForInsertionAtPoint(point);
+        let line = self.parsed().line_at(ci);
+        let core = self.ivars();
+        let Some((t, g)) = core.geo(line).filter(|(t, g)| t[*g].scrolls()) else { return false };
+        let by = if t[g].rtl { dx } else { -dx };
+        if let Some(s) = core.slide.borrow_mut().get_mut(g) {
+            *s += by;
+        }
+        self.slid();
+        true
+    }
+
+    /// Lays out again the tables whose scroll has changed.
+    fn slid(&self) {
+        let core = self.ivars();
+        let p = core.parsed();
+        for r in core.measure_tables(self.frame().size.width) {
+            self.relayout(&p, r);
+        }
+        self.setNeedsDisplay(true);
+    }
+
+    /// Scrolls the table that holds the cursor to show the cursor's cell.
+    fn show_cell(&self) {
+        let core = self.ivars();
+        let (p, sel) = (core.parsed(), self.sel());
+        let i = p.line_at(sel.location);
+        let Some((t, g)) = core.geo(i).filter(|(t, g)| t[*g].scrolls()) else { return };
+        let Some(l) = p.lines.get(i) else { return };
+        let cell = cell_at(l, sel.location - p.starts[i]);
+        let (Some(a), Some(w)) = (t[g].at.get(cell), t[g].w.get(cell)) else { return };
+        let geo = &t[g];
+        let to = reveal(geo.shift, *a, a + w, geo.wide, geo.view);
+        if (to - geo.shift).abs() < 0.5 {
+            return;
+        }
+        if let Some(s) = core.slide.borrow_mut().get_mut(g) {
+            *s = to;
+        }
+        // While an edit is under way, `refresh` follows and lays it out.
+        if core.styled.borrow().is_none() {
+            self.slid();
+        }
     }
 
     /// The window hears of a change that did not come from the view.
@@ -3874,7 +4053,60 @@ impl TextView {
 
 #[cfg(test)]
 mod tests {
-    use super::{blank_height, cell_at};
+    use super::{READABLE, blank_height, cell_at, clamp_shift, fit, reveal, spread};
+
+    #[test]
+    fn a_table_that_fits_keeps_its_widths() {
+        assert_eq!(fit(&[100.0, 50.0], &[40.0, 30.0], 200.0), Some(vec![100.0, 50.0]));
+    }
+
+    #[test]
+    fn a_table_wraps_its_words_when_no_column_gets_too_narrow() {
+        let w = fit(&[300.0, 300.0], &[80.0, 80.0], 400.0).unwrap();
+        assert!(w.iter().all(|w| *w >= READABLE));
+        assert!(w.iter().sum::<f64>() <= 400.0);
+    }
+
+    #[test]
+    fn a_table_scrolls_rather_than_break_a_word_or_squeeze_a_column() {
+        // Its longest words do not fit.
+        assert_eq!(fit(&[300.0, 300.0], &[250.0, 250.0], 400.0), None);
+        // Eight columns would each be squeezed below the readable width.
+        assert_eq!(fit(&[100.0; 8], &[40.0; 8], 400.0), None);
+    }
+
+    #[test]
+    fn a_scrolling_table_gives_each_column_its_width_within_limits() {
+        // Natural width; a long text wraps at the cap; a long word is kept
+        // whole; columns whose words are narrower than readable stay so.
+        let w = spread(&[120.0, 900.0, 700.0, 50.0, 20.0], &[60.0, 80.0, 700.0, 50.0, 20.0], 300.0);
+        assert_eq!(w, vec![120.0, 300.0, 700.0, 50.0, 20.0]);
+        let w = spread(&[90.0], &[30.0], 300.0);
+        assert_eq!(w, vec![90.0]);
+        assert_eq!(spread(&[200.0], &[40.0], 50.0), vec![READABLE]);
+    }
+
+    #[test]
+    fn a_table_scrolls_no_further_than_its_ends() {
+        assert_eq!(clamp_shift(-10.0, 1000.0, 400.0), 0.0);
+        assert_eq!(clamp_shift(900.0, 1000.0, 400.0), 600.0);
+        assert_eq!(clamp_shift(50.0, 300.0, 400.0), 0.0);
+        assert_eq!(clamp_shift(120.0, 1000.0, 400.0), 120.0);
+    }
+
+    #[test]
+    fn the_cell_with_the_cursor_is_scrolled_into_view() {
+        // Already shown: no move.
+        assert_eq!(reveal(100.0, 150.0, 250.0, 1000.0, 400.0), 100.0);
+        // To the right: its right edge comes to the frame's.
+        assert_eq!(reveal(0.0, 500.0, 600.0, 1000.0, 400.0), 200.0);
+        // To the left: its left edge comes to the frame's.
+        assert_eq!(reveal(300.0, 100.0, 200.0, 1000.0, 400.0), 100.0);
+        // Wider than the frame: its start shows.
+        assert_eq!(reveal(0.0, 300.0, 800.0, 1000.0, 400.0), 300.0);
+        // Never past the end.
+        assert_eq!(reveal(0.0, 900.0, 1000.0, 1000.0, 400.0), 600.0);
+    }
 
     #[test]
     fn a_blank_line_after_a_heading_is_narrow_until_the_cursor_is_on_it() {
