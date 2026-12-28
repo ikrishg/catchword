@@ -56,8 +56,6 @@ pub struct Page {
     crowded: Cell<bool>,
     /// Focus mode: only the text shows.
     focus: Cell<bool>,
-    /// Focus mode closed the tab bar, which comes back with it.
-    tabs_hid: Cell<bool>,
     timer: RefCell<Option<Retained<NSTimer>>>,
     /// When the oldest unsaved change was made.
     since: Cell<Option<Instant>>,
@@ -303,6 +301,18 @@ pub fn ask_name(mtm: MainThreadMarker, old: &str, ending: Option<String>) -> Opt
         Some(e) if Path::new(&name).extension().is_none() => format!("{name}.{e}"),
         _ => name,
     })
+}
+
+/// What Focus does to a tab bar: `Some(true)` hides it, `Some(false)` brings
+/// back one that Focus hid, in a group of two or more tabs.
+fn tab_bar(on: bool, shown: bool, tabs: usize, hid: bool) -> Option<bool> {
+    if on && shown {
+        Some(true)
+    } else if !on && hid && !shown && tabs >= 2 {
+        Some(false)
+    } else {
+        None
+    }
 }
 
 /// The foot strip goes in Focus mode, unless a conflict or failure waits for an answer.
@@ -792,7 +802,6 @@ impl Page {
                 stuck: Cell::new(None),
                 crowded: Cell::new(false),
                 focus: Cell::new(false),
-                tabs_hid: Cell::new(false),
                 timer: RefCell::new(None),
                 since: Cell::new(None),
                 reading: Cell::new(false),
@@ -1682,15 +1691,25 @@ impl Page {
         for a in self.window.titlebarAccessoryViewControllers().iter() {
             a.setHidden(on);
         }
+        // The tab bar belongs to the group of tabs, not to this page, so what
+        // Focus hid is remembered for the whole app.
         let tabs = self.window.tabGroup();
         let shown = tabs.as_ref().is_some_and(|t| t.isTabBarVisible());
-        if on && shown {
-            self.tabs_hid.set(true);
-            self.window.toggleTabBar(None);
-        } else if !on && self.tabs_hid.replace(false) && !shown {
+        let count = tabs.as_ref().map_or(1, |t| t.windows().len());
+        if let Some(hide) = tab_bar(on, shown, count, crate::app::TABS_HID.get()) {
+            if hide {
+                crate::app::TABS_HID.set(true);
+            }
             self.window.toggleTabBar(None);
         }
+        if !on {
+            self.view.scrollRangeToVisible(self.view.selected());
+        }
         self.arrange();
+    }
+
+    pub fn focused(&self) -> bool {
+        self.focus.get()
     }
 
     /// What shows, for the test script.
@@ -1864,6 +1883,17 @@ pub fn explain(e: &std::io::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn focus_off_brings_back_a_tab_bar_it_hid_in_any_group_of_tabs() {
+        assert_eq!(tab_bar(true, true, 3, false), Some(true));
+        assert_eq!(tab_bar(true, false, 3, false), None);
+        // The page that hid the bar was closed: the others still get it back.
+        assert_eq!(tab_bar(false, false, 2, true), Some(false));
+        assert_eq!(tab_bar(false, false, 1, true), None);
+        assert_eq!(tab_bar(false, true, 2, true), None);
+        assert_eq!(tab_bar(false, false, 2, false), None);
+    }
 
     #[test]
     fn focus_leaves_out_the_foot_unless_a_message_waits_for_an_answer() {
