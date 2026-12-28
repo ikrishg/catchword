@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The outline button in the title bar opens the sidebar on the outline, and closes it when pressed again, instead of a pop-up menu of headings; Go to Heading (Control-Command-J) opens the sidebar the same way, and the pop-up is gone (#88)
 - Focus Mode no longer dims anything: it hides the sidebar, outline button, tab bar and the strip at the foot until only the text is left, and the same shortcut and menu item bring them back (#92)
 - Typewriter Mode is removed, with its View menu item and F9 key; a saved Typewriter setting is ignored (#94, #95)
 - In a paragraph, only the marks of the bold, italic or other span the cursor is in or beside show; a paragraph that starts with `**Rule:**` stays drawn while the cursor is on another word (#85)

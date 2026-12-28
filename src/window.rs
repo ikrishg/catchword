@@ -205,7 +205,7 @@ define_class!(
         #[unsafe(method(showOutline:))]
         fn show_outline(&self, _s: Option<&AnyObject>) {
             if let Some(p) = self.page() {
-                p.show_outline();
+                p.show_outline(true);
             }
         }
     }
@@ -305,6 +305,26 @@ pub fn ask_name(mtm: MainThreadMarker, old: &str, ending: Option<String>) -> Opt
 
 /// What Focus does to a tab bar: `Some(true)` hides it, `Some(false)` brings
 /// back one that Focus hid, in a group of two or more tabs.
+/// What asking for a part of the sidebar does.
+#[derive(Debug, PartialEq)]
+enum SideStep {
+    Keep,
+    Hide,
+    Show,
+}
+
+/// While Focus is on the sidebar stays closed; a toggle on the part already
+/// showing closes it; anything else opens it or switches its part.
+fn side_step(focus: bool, showing: Option<Show>, what: Show, toggle: bool) -> SideStep {
+    if focus {
+        SideStep::Keep
+    } else if toggle && showing == Some(what) {
+        SideStep::Hide
+    } else {
+        SideStep::Show
+    }
+}
+
 fn tab_bar(on: bool, shown: bool, tabs: usize, hid: bool) -> Option<bool> {
     if on && shown {
         Some(true)
@@ -1734,12 +1754,13 @@ impl Page {
 
     /// Shows the sidebar, or hides it when it shows this already.
     pub fn show_side(&self, what: Show, toggle: bool) {
-        if self.focus.get() {
-            return;
-        }
-        if toggle && self.side().is_some_and(|s| s.showing() == what) {
-            self.hide_side();
-            return;
+        match side_step(self.focus.get(), self.side().map(|s| s.showing()), what, toggle) {
+            SideStep::Keep => return,
+            SideStep::Hide => {
+                self.hide_side();
+                return;
+            }
+            SideStep::Show => {}
         }
         let Some(all) = self.window.contentView() else { return };
         if self.side.borrow().is_none() {
@@ -1814,42 +1835,10 @@ impl Page {
         self.window.makeFirstResponder(Some(&self.view));
     }
 
-    /// The headings, as a menu: type to find, arrows to move, Return to go.
-    pub fn show_outline(&self) {
-        let mtm = self.view.mtm();
-        let heads = self.view.heads();
-        if heads.is_empty() {
-            self.note("This file has no headings.");
-            return;
-        }
-        if heads.len() > 2000 {
-            // More than a menu can show.
-            self.show_side(Show::Outline, false);
-            return;
-        }
-        let menu = NSMenu::new(mtm);
-        menu.setAutoenablesItems(false);
-        let least = heads.iter().map(|h| h.level).min().unwrap_or(1);
-        let here = self.view.around().0;
-        let d = self.delegate.borrow();
-        for (i, h) in heads.iter().enumerate() {
-            let mut t: String = h.text.chars().take(70).collect();
-            if t.trim().is_empty() {
-                t = "Untitled".into();
-            }
-            // SAFETY: the action belongs to the target set below.
-            let item = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &NSString::from_str(&t), Some(sel!(goHeading:)), ns_string!("")) };
-            // SAFETY: the delegate implements the action and outlives the menu.
-            unsafe { item.setTarget(d.as_deref().map(|d| -> &AnyObject { d })) };
-            item.setTag(i as isize);
-            item.setIndentationLevel(isize::from(h.level - least));
-            if here == Some(i) {
-                item.setState(NSControlStateValueOn);
-            }
-            menu.addItem(&item);
-        }
-        let b = self.outline.bounds();
-        menu.popUpMenuPositioningItem_atLocation_inView(None, NSPoint::new(0.0, b.size.height + 6.0), Some(&self.outline));
+    /// The outline in the sidebar. The button toggles it; Go to Heading
+    /// (Control-Command-J) only shows it.
+    pub fn show_outline(&self, toggle: bool) {
+        self.show_side(Show::Outline, toggle);
     }
 
     #[cfg(feature = "dev")]
@@ -1884,6 +1873,24 @@ pub fn explain(e: &std::io::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_outline_opens_the_sidebar_and_only_the_button_closes_it() {
+        assert_eq!(side_step(false, None, Show::Outline, true), SideStep::Show);
+        assert_eq!(side_step(false, None, Show::Outline, false), SideStep::Show);
+        // Button again: closes. Control-Command-J again: stays open.
+        assert_eq!(side_step(false, Some(Show::Outline), Show::Outline, true), SideStep::Hide);
+        assert_eq!(side_step(false, Some(Show::Outline), Show::Outline, false), SideStep::Show);
+        // From Files it switches to the outline.
+        assert_eq!(side_step(false, Some(Show::Files), Show::Outline, true), SideStep::Show);
+    }
+
+    #[test]
+    fn focus_keeps_the_sidebar_closed() {
+        assert_eq!(side_step(true, None, Show::Outline, true), SideStep::Keep);
+        assert_eq!(side_step(true, None, Show::Outline, false), SideStep::Keep);
+        assert_eq!(side_step(true, Some(Show::Files), Show::Files, true), SideStep::Keep);
+    }
 
     #[test]
     fn focus_off_brings_back_a_tab_bar_it_hid_in_any_group_of_tabs() {

@@ -867,7 +867,7 @@ define_class!(
         #[unsafe(method(outline:))]
         fn outline(&self, _s: Option<&AnyObject>) {
             if let Some(p) = front() {
-                p.show_outline();
+                p.show_outline(false);
             }
         }
 
@@ -1131,7 +1131,7 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
     add(&m, "Outline", sel!(sideOutline:), "1").setKeyEquivalentModifierMask(cc);
     add(&m, "Files", sel!(sideFiles:), "2").setKeyEquivalentModifierMask(cc);
     add(&m, "Search in Folder", sel!(sideSearch:), "F");
-    add(&m, "Go to Heading…", sel!(outline:), "j").setKeyEquivalentModifierMask(cc);
+    add(&m, "Go to Heading", sel!(outline:), "j").setKeyEquivalentModifierMask(cc);
     line(&m);
     add(&m, "Focus Mode", sel!(focusMode:), "\u{F70B}").setKeyEquivalentModifierMask(M::empty());
     add(&m, "Word Count", sel!(countWords:), "I");

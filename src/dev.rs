@@ -294,25 +294,8 @@ fn step(cmd: &str, rest: &str) -> f64 {
             println!("{:?}", a.unwrap().to_string());
         }
         "outline" => {
-            let cmd = rest.to_owned();
-            crate::window::later(0.8, move || {
-                std::process::Command::new("sh").args(["-c", &cmd]).status().unwrap();
-                let app = NSApplication::sharedApplication(objc2::MainThreadMarker::new().unwrap());
-                let esc = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
-                    NSEventType::KeyDown,
-                    NSPoint::ZERO,
-                    NSEventModifierFlags::empty(),
-                    0.0,
-                    0,
-                    None,
-                    ns_string!("\u{1b}"),
-                    ns_string!("\u{1b}"),
-                    false,
-                    53,
-                );
-                app.postEvent_atStart(&esc.unwrap(), true);
-            });
-            p.show_outline();
+            p.show_outline(rest == "toggle");
+            println!("{}", p.shown());
         }
         "fuzz" => {
             let (mut seed, times) = (n()[0] as u64 * 7919 + 1, n()[1] as usize);
