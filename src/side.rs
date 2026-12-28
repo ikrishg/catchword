@@ -362,6 +362,12 @@ impl Side {
         {
             w.makeFirstResponder(Some(&i.field));
         }
+        // Arrow keys and Return reach the headings.
+        if what == Show::Outline
+            && let Some(w) = self.window()
+        {
+            w.makeFirstResponder(Some(&i.list));
+        }
     }
 
     /// Reads the folder or the outline again; open folders stay open.
@@ -409,6 +415,8 @@ impl Side {
                 i.list.reloadData();
                 // SAFETY: nothing stands for every item.
                 unsafe { i.list.expandItem_expandChildren(None, true) };
+                i.none.setStringValue(ns_string!("This file has no headings."));
+                i.none.setHidden(!heads.is_empty());
             }
         }
         self.follow();
@@ -555,6 +563,7 @@ impl Side {
                 n
             })
             .collect::<Vec<_>>();
+        i.none.setStringValue(ns_string!("No results"));
         i.none.setHidden(!nodes.is_empty());
         i.roots.replace(nodes);
         i.list.reloadData();

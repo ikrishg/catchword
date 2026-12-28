@@ -195,13 +195,6 @@ define_class!(
             }
         }
 
-        #[unsafe(method(goHeading:))]
-        fn go_heading(&self, s: &NSMenuItem) {
-            if let Some(p) = self.page() {
-                p.go_to(s.tag() as usize);
-            }
-        }
-
         #[unsafe(method(showOutline:))]
         fn show_outline(&self, _s: Option<&AnyObject>) {
             if let Some(p) = self.page() {
@@ -303,8 +296,6 @@ pub fn ask_name(mtm: MainThreadMarker, old: &str, ending: Option<String>) -> Opt
     })
 }
 
-/// What Focus does to a tab bar: `Some(true)` hides it, `Some(false)` brings
-/// back one that Focus hid, in a group of two or more tabs.
 /// What asking for a part of the sidebar does.
 #[derive(Debug, PartialEq)]
 enum SideStep {
@@ -325,6 +316,8 @@ fn side_step(focus: bool, showing: Option<Show>, what: Show, toggle: bool) -> Si
     }
 }
 
+/// What Focus does to a tab bar: `Some(true)` hides it, `Some(false)` brings
+/// back one that Focus hid, in a group of two or more tabs.
 fn tab_bar(on: bool, shown: bool, tabs: usize, hid: bool) -> Option<bool> {
     if on && shown {
         Some(true)
