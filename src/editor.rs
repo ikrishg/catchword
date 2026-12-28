@@ -73,6 +73,8 @@ struct Geo {
     view: f64,
     /// How far it is scrolled from its start.
     shift: f64,
+    /// Its first row as written, to know it again after an edit.
+    head: String,
 }
 
 impl Geo {
@@ -109,8 +111,8 @@ pub struct Core {
     /// The change under way is not something the person did.
     quiet: Cell<bool>,
     tables: RefCell<Rc<Vec<Geo>>>,
-    /// How far each table is scrolled sideways, by its place in the file.
-    slide: RefCell<Vec<f64>>,
+    /// The selection as it was, to tell which end of it moved.
+    chosen: Cell<(usize, usize)>,
     active: Cell<Option<usize>>,
     /// The cell of the active table row that holds the cursor. The marks of the others stay hidden.
     cell: Cell<Option<usize>>,
@@ -732,6 +734,9 @@ impl Core {
         if !self.source.get() && !p.tables.is_empty() {
             let units: Vec<u16> = text.encode_utf16().collect();
             let (left, column) = self.column(width);
+            // Each table keeps its scroll across the change.
+            let old = self.tables.borrow().clone();
+            let prior: Vec<(usize, &str, f64)> = old.iter().map(|g| (g.lines.start, g.head.as_str(), g.shift)).collect();
             let (body, header) = if self.narrow.get() { (0.76, 0.7) } else { (0.92, 0.82) };
             for t in &p.tables {
                 let mut natural: Vec<f64> = Vec::new();
@@ -840,13 +845,9 @@ impl Core {
                     run += w + gap;
                 }
                 let wide = w.iter().sum::<f64>() + gaps;
-                let index = out.len();
-                let shift = {
-                    let mut slide = self.slide.borrow_mut();
-                    slide.resize(p.tables.len(), 0.0);
-                    slide[index] = clamp_shift(slide[index], wide, view);
-                    slide[index]
-                };
+                let first = t.lines.start;
+                let head = String::from_utf16_lossy(&units[p.starts[first]..p.starts[first] + p.lines[first].len]);
+                let shift = clamp_shift(carry(&prior, first, &head), wide, view);
                 let rtl = p.lines[t.lines.start].rtl;
                 let mut aligns = t.aligns.clone();
                 let x: Vec<f64> = if !rtl {
@@ -863,11 +864,20 @@ impl Core {
                     aligns.iter_mut().filter(|a| **a == Align::Left).for_each(|a| *a = Align::Right);
                     at.iter().zip(&w).map(|(a, w)| (from + wide - a - w).round()).collect()
                 };
-                out.push(Geo { lines: t.lines.clone(), x, w, aligns, rtl, at, wide, left: x0, view, shift });
+                out.push(Geo { lines: t.lines.clone(), x, w, aligns, rtl, at, wide, left: x0, view, shift, head });
             }
         }
         let old = std::mem::replace(&mut *self.tables.borrow_mut(), Rc::new(out.clone()));
         out.iter().enumerate().filter(|(i, g)| old.get(*i).is_none_or(|o| o.x != g.x || o.rtl != g.rtl || o.w != g.w || o.aligns != g.aligns)).map(|(_, g)| g.lines.clone()).collect()
+    }
+
+    /// Scrolls a table sideways; `measure_tables` lays it out there.
+    fn set_shift(&self, g: usize, to: f64) {
+        let mut t = (**self.tables.borrow()).clone();
+        if let Some(geo) = t.get_mut(g) {
+            geo.shift = clamp_shift(to, geo.wide, geo.view);
+        }
+        *self.tables.borrow_mut() = Rc::new(t);
     }
 
     fn geo(&self, line: usize) -> Option<(Rc<Vec<Geo>>, usize)> {
@@ -1192,6 +1202,13 @@ fn reveal(shift: f64, a: f64, b: f64, wide: f64, view: f64) -> f64 {
         shift
     };
     clamp_shift(s, wide, view)
+}
+
+/// The scroll a table had before the text changed: the old table with the
+/// same first row on the same line, else the one with the same first row, else none.
+fn carry(old: &[(usize, &str, f64)], first: usize, head: &str) -> f64 {
+    let same = |o: &&(usize, &str, f64)| o.1 == head;
+    old.iter().filter(same).find(|o| o.0 == first).or_else(|| old.iter().find(same)).map_or(0.0, |o| o.2)
 }
 
 fn hidden(st: &NSTextStorage, at: usize, run: &mut NSRange) -> isize {
@@ -2147,6 +2164,17 @@ define_class!(
             unsafe { msg_send![super(self), beginPageInRect: r, atPlacement: at] }
         }
 
+        #[unsafe(method(drawInsertionPointInRect:color:turnedOn:))]
+        fn draw_caret(&self, r: NSRect, color: &NSColor, on: bool) {
+            NSGraphicsContext::saveGraphicsState_class();
+            if let Some(f) = self.frame_at(self.sel().location) {
+                NSBezierPath::clipRect(f);
+            }
+            // SAFETY: the same call, passed on.
+            unsafe { msg_send![super(self), drawInsertionPointInRect: r, color: color, turnedOn: on] }
+            NSGraphicsContext::restoreGraphicsState_class();
+        }
+
         #[unsafe(method(scrollWheel:))]
         fn scroll_wheel(&self, e: &NSEvent) {
             if !self.slide_table(e) {
@@ -2159,6 +2187,10 @@ define_class!(
         fn mouse_down(&self, e: &NSEvent) {
             let core = self.ivars();
             let at = self.convertPoint_fromView(e.locationInWindow(), None);
+            if self.out_of_frame(at) {
+                // A cell scrolled out of sight takes no click.
+                return;
+            }
             if let Some((ch, r)) = self.box_at(at) {
                 self.press(ch, r);
                 return;
@@ -2724,9 +2756,7 @@ impl TextView {
         let core = self.ivars();
         let Some((t, g)) = core.geo(line).filter(|(t, g)| t[*g].scrolls()) else { return false };
         let by = if t[g].rtl { dx } else { -dx };
-        if let Some(s) = core.slide.borrow_mut().get_mut(g) {
-            *s += by;
-        }
+        core.set_shift(g, t[g].shift + by);
         self.slid();
         true
     }
@@ -2741,23 +2771,48 @@ impl TextView {
         self.setNeedsDisplay(true);
     }
 
-    /// Scrolls the table that holds the cursor to show the cursor's cell.
+    /// The frame, in the view, of a table that scrolls sideways and holds a character.
+    fn frame_at(&self, ch: usize) -> Option<NSRect> {
+        let core = self.ivars();
+        let (t, g) = core.geo(core.parsed().line_at(ch)).filter(|(t, g)| t[*g].scrolls())?;
+        let o = self.textContainerOrigin();
+        Some(NSRect::new(NSPoint::new(t[g].left + o.x, -1e7), NSSize::new(t[g].view, 2e7)))
+    }
+
+    /// A point beside a table that scrolls sideways, where its hidden cells are.
+    fn out_of_frame(&self, at: NSPoint) -> bool {
+        let ch = self.characterIndexForInsertionAtPoint(at);
+        self.frame_at(ch).is_some_and(|f| at.x < f.origin.x || at.x > f.origin.x + f.size.width)
+    }
+
+    /// Scrolls the table that holds the cursor to show the cursor's cell, or
+    /// the cursor itself in a cell wider than the frame. Of a selection, the
+    /// end that moved is shown.
     fn show_cell(&self) {
         let core = self.ivars();
         let (p, sel) = (core.parsed(), self.sel());
-        let i = p.line_at(sel.location);
+        let (a0, z0) = core.chosen.replace((sel.location, sel.location + sel.length));
+        let end = if sel.length > 0 && a0 == sel.location && z0 != sel.location + sel.length { sel.location + sel.length } else { sel.location };
+        let i = p.line_at(end);
         let Some((t, g)) = core.geo(i).filter(|(t, g)| t[*g].scrolls()) else { return };
         let Some(l) = p.lines.get(i) else { return };
-        let cell = cell_at(l, sel.location - p.starts[i]);
-        let (Some(a), Some(w)) = (t[g].at.get(cell), t[g].w.get(cell)) else { return };
+        let cell = cell_at(l, end - p.starts[i]);
+        let (Some(a), Some(w), Some(x)) = (t[g].at.get(cell), t[g].w.get(cell), t[g].x.get(cell)) else { return };
         let geo = &t[g];
-        let to = reveal(geo.shift, *a, a + w, geo.wide, geo.view);
+        let to = if *w <= geo.view {
+            reveal(geo.shift, *a, a + w, geo.wide, geo.view)
+        } else {
+            // Where the cursor is in the cell, as laid out now.
+            let lm = self.layout();
+            let gl = lm.glyphIndexForCharacterAtIndex(end);
+            let gx = lm.frag(end).origin.x + if lm.isValidGlyphIndex(gl) { lm.locationForGlyphAtIndex(gl).x } else { 0.0 };
+            let c = a + if geo.rtl { x + w - gx } else { gx - x };
+            reveal(geo.shift, c - 2.0, c + 2.0, geo.wide, geo.view)
+        };
         if (to - geo.shift).abs() < 0.5 {
             return;
         }
-        if let Some(s) = core.slide.borrow_mut().get_mut(g) {
-            *s = to;
-        }
+        core.set_shift(g, to);
         // While an edit is under way, `refresh` follows and lays it out.
         if core.styled.borrow().is_none() {
             self.slid();
@@ -2941,6 +2996,8 @@ impl TextView {
         self.ivars().quiet.set(true);
         self.storage().replaceCharactersInRange_withString(NSRange::new(0, self.storage().length()), &NSString::from_str(text));
         self.ivars().quiet.set(false);
+        // A new file starts with every table at its start.
+        *self.ivars().tables.borrow_mut() = Rc::default();
         self.setSelectedRange(NSRange::new(0, 0));
         self.refresh();
         self.ivars().log.borrow_mut().clear();
@@ -4053,7 +4110,18 @@ impl TextView {
 
 #[cfg(test)]
 mod tests {
-    use super::{READABLE, blank_height, cell_at, clamp_shift, fit, reveal, spread};
+    use super::{READABLE, blank_height, carry, cell_at, clamp_shift, fit, reveal, spread};
+
+    #[test]
+    fn a_table_keeps_its_scroll_when_a_table_is_put_above_it() {
+        let old = [(2, "| a | b |", 120.0), (9, "| c | d |", 40.0)];
+        // A new table now stands on line 2 and the others moved down by four lines.
+        let new: Vec<f64> = [(2, "| x |"), (6, "| a | b |"), (13, "| c | d |")].iter().map(|(f, h)| carry(&old, *f, h)).collect();
+        assert_eq!(new, [0.0, 120.0, 40.0]);
+        // Two tables with the same first row: the one on the same line wins.
+        let twins = [(2, "| a |", 10.0), (8, "| a |", 30.0)];
+        assert_eq!(carry(&twins, 8, "| a |"), 30.0);
+    }
 
     #[test]
     fn a_table_that_fits_keeps_its_widths() {
