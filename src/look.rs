@@ -25,8 +25,8 @@ impl Default for Look {
             paper: [(0xFAF4ED, 1.0), (0x10141C, 1.0)],
             // dawn text, ayu editor.fg
             ink: [(0x575279, 1.0), (0xFCF8EC, 0.74)],
-            // dawn subtle, ayu gray (comment)
-            soft: [(0x797593, 1.0), (0x5A6673, 1.0)],
+            // readable variants of dawn subtle (#797593) and ayu gray (#5A6673)
+            soft: [(0x67637F, 1.0), (0x7A8490, 1.0)],
             // dawn highlight med, ayu ui.line
             line: [(0xDFDAD9, 1.0), (0x1B1F29, 1.0)],
             // dawn overlay, ayu surface.base
@@ -37,8 +37,8 @@ impl Default for Look {
             select: [(0xDFDAD9, 1.0), (0x3388FF, 0.25)],
             // dawn gold, ayu editor.findMatch.active
             mark: [(0xEA9D34, 0.3), (0x4C4126, 1.0)],
-            // dawn foam, ayu syntax.string (green)
-            leaf: [(0x56949F, 1.0), (0xAAD94C, 1.0)],
+            // readable variant of dawn foam (#56949F); ayu syntax.string
+            leaf: [(0x336E7A, 1.0), (0xAAD94C, 1.0)],
             width: 39.0,
         }
     }
@@ -79,18 +79,23 @@ mod tests {
         assert_eq!((l.paper[1].0, l.ink[1].0, l.accent[1].0), (0x10141C, 0xFCF8EC, 0xE6B450));
     }
 
-    /// Text must stand out enough from its ground in both looks.
+    /// Text must stand out enough from every ground it is drawn on.
     #[test]
     fn both_looks_can_be_read() {
         let l = Look::default();
         for i in 0..2 {
             let p = l.paper[i].0;
             let ink = over(l.ink[i], p);
-            for (what, c, least) in [("ink", ink, 6.5), ("soft", l.soft[i].0, 3.0), ("accent", l.accent[i].0, 4.5), ("leaf", l.leaf[i].0, 3.0)] {
-                assert!(ratio(c, p) >= least, "{what} {i}: {:.2}", ratio(c, p));
+            for (what, c, least) in [("ink", ink, 6.5), ("soft", l.soft[i].0, 4.5), ("accent", l.accent[i].0, 4.5), ("leaf", l.leaf[i].0, 4.5)] {
+                for (ground, g) in [("paper", p), ("wash", over(l.wash[i], p))] {
+                    assert!(ratio(c, g) >= least, "{what} on {ground} {i}: {:.2}", ratio(c, g));
+                }
             }
             for (what, ground) in [("select", over(l.select[i], p)), ("mark", over(l.mark[i], p))] {
-                assert!(ratio(ink, ground) >= 4.5, "{what} {i}: {:.2}", ratio(ink, ground));
+                for (t, c) in [("ink", ink), ("soft", l.soft[i].0)] {
+                    let least = if t == "ink" { 4.5 } else { 3.0 };
+                    assert!(ratio(c, ground) >= least, "{t} on {what} {i}: {:.2}", ratio(c, ground));
+                }
             }
         }
     }
