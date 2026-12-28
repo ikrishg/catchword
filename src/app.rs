@@ -16,6 +16,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 thread_local! {
+    /// Focus mode hid the tab bar of some group of tabs.
+    pub static TABS_HID: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static PAGES: RefCell<Vec<Rc<Page>>> = const { RefCell::new(Vec::new()) };
     static THEMES: RefCell<Option<Retained<NSMenu>>> = const { RefCell::new(None) };
     static QUITTING: Cell<bool> = const { Cell::new(false) };
@@ -25,6 +27,14 @@ thread_local! {
 
 fn mtm() -> MainThreadMarker {
     MainThreadMarker::new().expect("window code runs on the main thread")
+}
+
+/// Turns Focus mode on or off in every window.
+pub fn focus_all(on: bool) {
+    pages().iter().for_each(|p| p.set_focus(on));
+    if !on {
+        TABS_HID.set(false);
+    }
 }
 
 pub fn pages() -> Vec<Rc<Page>> {
@@ -671,7 +681,7 @@ define_class!(
         fn focus_mode(&self, _s: Option<&AnyObject>) {
             let yes = !on("Focus");
             settings().setBool_forKey(yes, ns_string!("Focus"));
-            pages().iter().for_each(|p| p.set_focus(yes));
+            focus_all(yes);
         }
 
         #[unsafe(method(onTop:))]
@@ -919,7 +929,8 @@ define_class!(
                     let p = front();
                     let now = p.as_ref().and_then(|p| p.side()).map(|s| s.showing());
                     on(now.is_some_and(|n| (n == Show::Files && a == sel!(sideFiles:)) || (n == Show::Outline && a == sel!(sideOutline:))));
-                    p.is_some()
+                    // Focus mode has no sidebar.
+                    p.is_some_and(|p| !p.focused())
                 }
                 Some(a) if a == sel!(webPictures:) => {
                     let p = front();
