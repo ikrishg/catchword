@@ -3274,12 +3274,6 @@ impl TextView {
         self.redraw();
     }
 
-    /// New colours and type.
-    pub fn dress(&self) {
-        self.wear();
-        self.restyle();
-    }
-
     fn wear(&self) {
         let c = colors();
         self.setBackgroundColor(&c.paper);

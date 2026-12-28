@@ -324,15 +324,7 @@ fn root(l: &Look) -> String {
     for (name, v) in [("paper", l.paper), ("ink", l.ink), ("soft", l.soft), ("line", l.line), ("wash", l.wash), ("red", l.accent), ("leaf", l.leaf), ("mark", l.mark)] {
         let _ = writeln!(s, "  --{name}: light-dark({}, {});", c(v[0]), c(v[1]));
     }
-    // Names go inside quotes, so they may not hold any.
-    let clean = |n: &str| n.chars().filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '.')).collect::<String>();
-    let text = match &*l.font {
-        "" => "\"New York\", ui-serif, Charter, Georgia, serif".to_owned(),
-        "system" => "system-ui, sans-serif".to_owned(),
-        f => format!("\"{}\", ui-serif, Georgia, serif", clean(f)),
-    };
-    let own = if l.code_font.is_empty() { String::new() } else { format!("\"{}\", ", clean(&l.code_font)) };
-    let _ = writeln!(s, "  --text: {text};\n  --code: {own}ui-monospace, \"SF Mono\", Menlo, monospace;\n  --width: {}em;\n}}", l.width);
+    let _ = writeln!(s, "  --text: \"New York\", ui-serif, Charter, Georgia, serif;\n  --code: ui-monospace, \"SF Mono\", Menlo, monospace;\n  --width: {}em;\n}}", l.width);
     s
 }
 

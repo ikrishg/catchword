@@ -27,7 +27,7 @@ There is no download yet. The first signed release is on its way; until then, [b
 - **Stays out of the way.** The sidebar, outline, folder search, focus mode are in the menus until you want them.
 - **Exports** PDF with bookmarks, HTML and PNG. With [Pandoc](https://pandoc.org) installed, Word, EPUB, LaTeX and more.
 - **Speaks and listens.** VoiceOver, input methods, and text that runs from right to left.
-- **Looks as you like.** [Themes](docs/themes.md) are short text files.
+- **Two looks.** Rose Pine Dawn in light appearance, Ayu Dark in dark, following the Mac or the Appearance menu.
 
 It makes no network calls, with one exception: pictures from the web, in a file where you allow them. HTML in a file is never run.
 

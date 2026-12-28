@@ -1804,25 +1804,6 @@ impl Page {
         self.window.makeFirstResponder(Some(&self.view));
     }
 
-    /// New colours and type.
-    pub fn dress(&self) {
-        let c = colors();
-        self.window.setBackgroundColor(Some(&c.paper));
-        self.scroll.setBackgroundColor(&c.paper);
-        self.foot.note.setTextColor(Some(&c.soft));
-        self.outline.setContentTintColor(Some(&c.soft));
-        self.next.set(None);
-        self.view.dress();
-        self.arrange();
-        if let Some(v) = self.window.contentView() {
-            v.setNeedsDisplay(true);
-        }
-        if let Some(s) = self.side() {
-            s.setNeedsDisplay(true);
-            s.refresh();
-        }
-    }
-
     pub fn go_to(&self, h: usize) {
         self.view.go_to(h);
         self.window.makeFirstResponder(Some(&self.view));
