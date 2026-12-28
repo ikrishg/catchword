@@ -150,7 +150,6 @@ pub fn body(text: &str, extras: Extras, hooks: &Hooks) -> String {
     let p = parse_with(text, extras);
     let names = slugs(&p.headings);
     let text = prepared(text, &p);
-    let o = options(extras);
     let raw = |s: String| Event::Html(CowStr::from(s));
     let mut out: Vec<Event> = Vec::new();
     let mut heading = 0;
@@ -158,7 +157,7 @@ pub fn body(text: &str, extras: Extras, hooks: &Hooks) -> String {
     let mut meta = false;
     // The end of a callout needs another tag than the end of a quote.
     let mut quotes: Vec<bool> = Vec::new();
-    let calm = if extras.math { masked(&text) } else { std::borrow::Cow::Borrowed(&*text) };
+    let (calm, o, _) = crate::markdown::reading(if extras.math { masked(&text) } else { std::borrow::Cow::Borrowed(&*text) }, extras);
     // How deep in blocks the reader is, and whether the outermost one of them
     // runs from right to left, as its first line does in the window.
     let (mut deep, mut rtl) = (0usize, false);
@@ -350,6 +349,15 @@ mod tests {
 
     fn h(s: &str) -> String {
         body(s, Extras { scripts: true, ..Extras::default() }, &PLAIN)
+    }
+
+    #[test]
+    fn a_block_below_the_top_is_not_front_matter_in_the_export() {
+        let out = h("# One\n\ntext\n\n---\ntitle: a\n---\n\n# Two\n");
+        assert!(out.contains("<h1 id=\"two\">Two</h1>"), "{out}");
+        assert!(!out.contains("title: a</h2>") || out.contains("id=\"title-a\""), "{out}");
+        // Front matter at the top stays out of the page.
+        assert_eq!(h("---\ntitle: é\n---\n\n# Two\n\n---\nb: c\n---\n"), h("---\ntitle: e\n---\n\n# Two\n\n---\nb: c\n---\n"));
     }
 
     #[test]

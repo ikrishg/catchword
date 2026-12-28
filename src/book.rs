@@ -7,7 +7,7 @@
 //! comment, front matter) is followed here. A block that is larger than a part
 //! is cut inside; `lead` is then what has to stand in front of the second half.
 
-use crate::markdown::{Extras, masked, options};
+use crate::markdown::{Extras, masked};
 use crate::text::Text;
 use memchr::{memchr2, memmem};
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
@@ -561,8 +561,8 @@ fn all(text: &Text, math: bool) -> Vec<Part> {
 fn facts(text: &str, lead: &str, extras: Extras) -> Facts {
     let mut f = Facts::default();
     let all = if lead.is_empty() { Cow::Borrowed(text) } else { Cow::Owned(format!("{lead}{text}")) };
-    let calm = if extras.math { masked(&all) } else { Cow::Borrowed(&*all) };
-    let p = Parser::new_ext(&calm, options(extras));
+    let (calm, o, _) = crate::markdown::reading(if extras.math { masked(&all) } else { Cow::Borrowed(&*all) }, extras);
+    let p = Parser::new_ext(&calm, o);
     let mut links: Vec<_> =
         p.reference_definitions().iter().filter(|d| d.1.span.start >= lead.len()).map(|(k, d)| (d.span.start, k.to_owned(), all[d.span.clone()].trim_end().to_owned() + "\n")).collect();
     links.sort();

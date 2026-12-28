@@ -644,32 +644,48 @@ fn bare_task_at_end(text: &str) -> bool {
     after.starts_with(' ') && matches!(after.trim_start_matches(' '), "[ ]" | "[x]" | "[X]")
 }
 
+/// The text as the reader gets it: masked for maths when that is on.
+fn calm_of(text: &str, extras: Extras) -> Cow<'_, str> {
+    if extras.math { masked(text) } else { Cow::Borrowed(text) }
+}
+
+/// What to read a text with, and where its front matter is. Front matter is
+/// only what stands at the very top. The reader finds a `---` block anywhere,
+/// so when there is one further down, the text is read without front matter and
+/// the top block, if any, is blanked out (byte for byte) and set apart by hand.
+pub fn reading(calm: Cow<'_, str>, extras: Extras) -> (Cow<'_, str>, Options, Option<Range<usize>>) {
+    let mut options = options(extras);
+    if !(calm.contains("\n---") || calm.contains("\n+++")) {
+        return (calm, options, None);
+    }
+    let starts: Vec<Range<usize>> =
+        Parser::new_ext(&calm, options).into_offset_iter().filter(|(e, _)| matches!(e, Event::Start(Tag::MetadataBlock(_)))).map(|(_, r)| r.start.min(calm.len())..r.end.min(calm.len())).collect();
+    if starts.iter().all(|r| r.start == 0) {
+        return (calm, options, None);
+    }
+    options -= Options::ENABLE_YAML_STYLE_METADATA_BLOCKS | Options::ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS;
+    let front = starts.into_iter().find(|r| r.start == 0);
+    let mut calm = calm;
+    if let Some(r) = &front {
+        let mut bytes = calm.as_bytes().to_vec();
+        bytes[r.clone()].iter_mut().for_each(|b| {
+            if *b != b'\n' {
+                *b = b' '
+            }
+        });
+        // Only ASCII spaces replaced ASCII or the bytes of whole characters, so it stays text.
+        calm = Cow::Owned(String::from_utf8(bytes).unwrap_or_default());
+    }
+    (calm, options, front)
+}
+
 pub fn parse_with(text: &str, extras: Extras) -> Parsed {
     let mut raw = split(text);
     let mut tables = Vec::new();
     let mut headings: Vec<Heading> = Vec::new();
     let b = text.as_bytes();
 
-    let mut options = options(extras);
-    let mut calm = if extras.math { masked(text) } else { Cow::Borrowed(text) };
-    // Front matter is only what stands at the very top. The reader finds a
-    // `---` block anywhere, so when there is one further down, read the text
-    // without front matter and set the top block apart by hand.
-    let mut front: Option<Range<usize>> = None;
-    if calm.contains("\n---") || calm.contains("\n+++") {
-        let starts: Vec<Range<usize>> =
-            Parser::new_ext(&calm, options).into_offset_iter().filter(|(e, _)| matches!(e, Event::Start(Tag::MetadataBlock(_)))).map(|(_, r)| r.start.min(text.len())..r.end.min(text.len())).collect();
-        if starts.iter().any(|r| r.start != 0) {
-            front = starts.into_iter().find(|r| r.start == 0);
-            options -= Options::ENABLE_YAML_STYLE_METADATA_BLOCKS | Options::ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS;
-            if let Some(r) = &front {
-                let blank: String = calm[r.clone()].chars().map(|c| if c == '\n' { '\n' } else { ' ' }).collect();
-                let mut own = calm.into_owned();
-                own.replace_range(r.clone(), &blank);
-                calm = Cow::Owned(own);
-            }
-        }
-    }
+    let (calm, options, front) = reading(calm_of(text, extras), extras);
     // The reader sees `- [ ]` as a task only once something follows it, so a box
     // typed at the very end of a text would stay a bullet. Give it a line end.
     let calm = if bare_task_at_end(text) { Cow::Owned(format!("{calm}\n")) } else { calm };
@@ -1633,6 +1649,15 @@ mod tests {
         assert_eq!(meta(&k), 3);
         assert_eq!(k[..3], [Kind::Meta; 3]);
         assert_eq!(kinds("hi\n\n---\ntitle: a\n---\n")[2], Kind::Rule);
+    }
+
+    #[test]
+    fn blanking_front_matter_keeps_every_byte_in_place() {
+        let tail = "\n# Head\n\nwords\n\n---\nb: c\n---\n";
+        let (plain, wide) = (kinds(&format!("---\ntitle: ab\n---\n{tail}")), kinds(&format!("---\ntitle: éü日\n---\n{tail}")));
+        assert_eq!(plain, wide);
+        assert!(wide.contains(&Kind::Para) && wide.iter().any(|k| matches!(k, Kind::Heading(_))));
+        assert_eq!(parse(&format!("---\ntitle: éü日\n---\n{tail}")).headings.len(), parse(&format!("---\ntitle: ab\n---\n{tail}")).headings.len());
     }
 
     #[test]
