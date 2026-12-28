@@ -613,7 +613,6 @@ fn step(cmd: &str, rest: &str) -> f64 {
         "letters" => println!("{:#?}", crate::quick::test(rest)),
         "theme" => app::set_theme(rest),
         "focus" => v.set_focus(rest == "on"),
-        "typewriter" => v.set_typewriter(rest == "on"),
         // Any command of the Format menu, by its name.
         "format" => println!("{rest}: {}", v.by_name(rest)),
         "link" => v.make_link(),

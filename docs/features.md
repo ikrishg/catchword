@@ -76,7 +76,7 @@
 |  | Several encodings | partly | UTF-8 only; other files open read-only |
 | **Views** |  |  |  |
 |  | Outline | yes | In the sidebar, or as a menu |
-|  | Focus mode, typewriter mode | yes | F8, F9; on most keyboards with fn |
+|  | Focus mode | yes | F8; on most keyboards with fn |
 |  | Full screen | yes |  |
 |  | Zoom | yes | As text size |
 |  | Always on top | yes | View, Keep on Top |

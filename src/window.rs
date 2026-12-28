@@ -1601,7 +1601,6 @@ impl Page {
         let size = self.main.bounds().size;
         self.scroll.setFrame(NSRect::new(NSPoint::new(0.0, foot), NSSize::new(size.width, size.height - foot)));
         self.low.setFrameOrigin(NSPoint::new(0.0, foot));
-        self.view.room_below();
         // The middle of the row of buttons, or of a message that stands alone.
         let row = if under > 0.0 { 8.0 + tall / 2.0 } else { foot / 2.0 + 2.0 };
         let place = |v: &NSView, x: f64, w: f64, y: f64, h: f64| v.setFrame(NSRect::new(NSPoint::new(x, (y - h / 2.0).round()), NSSize::new(w.max(0.0), h)));
