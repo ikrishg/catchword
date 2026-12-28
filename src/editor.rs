@@ -95,6 +95,8 @@ pub struct Core {
     quiet: Cell<bool>,
     tables: RefCell<Rc<Vec<Geo>>>,
     active: Cell<Option<usize>>,
+    /// The cell of the active table row that holds the cursor. The marks of the others stay hidden.
+    cell: Cell<Option<usize>>,
     row: RefCell<Row>,
     pub size: Cell<f64>,
     pub source: Cell<bool>,
@@ -163,6 +165,12 @@ enum Show {
 
 /// The height of a blank line, in text sizes. One right after a heading is a
 /// narrow gap, unless the cursor is on it: the caret is as high as its line.
+/// The cell of a table row that holds an offset of the line. A pipe belongs to
+/// the cell before it.
+fn cell_at(l: &Line, rel: usize) -> usize {
+    l.cells.partition_point(|c| c.outer.end < rel)
+}
+
 fn blank_height(tight: bool, active: bool) -> f64 {
     if tight && !active { 0.42 } else { 0.95 }
 }
@@ -272,6 +280,7 @@ impl Core {
         self.styled.take();
         self.edited.set(None);
         self.active.set(None);
+        self.cell.set(None);
     }
 
     /// A change of the text is under way.
@@ -321,6 +330,20 @@ impl Core {
     }
 
     /// The cursor is in the line, or in the drawing it is a part of.
+    /// Whether the marks at `rel` in line `i` show: the line is active and, in a
+    /// table row, the cursor is in the cell that holds `rel`.
+    fn live(&self, i: usize, rel: usize) -> bool {
+        if !self.is_active(i) {
+            return false;
+        }
+        let p = self.parsed.borrow();
+        let Some(l) = p.lines.get(i) else { return true };
+        match (self.cell.get(), l.kind) {
+            (Some(c), Kind::Row(RowKind::Header | RowKind::Body)) if !l.odd => cell_at(l, rel) == c,
+            _ => true,
+        }
+    }
+
     fn is_active(&self, i: usize) -> bool {
         let p = self.parsed.borrow();
         p.lines.get(i).is_some_and(|l| l.odd) || self.active.get().is_some_and(|a| a == i || p.together(i).contains(&a))
@@ -530,10 +553,9 @@ impl Core {
             )
         };
         let one = NSNumber::new_isize(1);
-        let shown = active || source;
         for r in &l.runs {
             let mark = r.flags & MARK != 0;
-            if mark && !shown {
+            if mark && !(source || active && self.live(i, r.range.start)) {
                 let code = r.flags & (CODE | KEY) != 0 && r.flags & (LINK | IMAGE) == 0;
                 hide(r.range.clone(), NOTHING);
                 if code {
@@ -598,8 +620,8 @@ impl Core {
             hide(l.prefix..l.len, NOTHING);
             return;
         }
-        if !active {
-            for o in &l.objects {
+        if !active || l.objects.iter().any(|o| !self.live(i, o.range.start)) {
+            for o in l.objects.iter().filter(|o| !active || !self.live(i, o.range.start)) {
                 hide(o.range.start..o.range.start + 1, if o.what == What::Break { BREAK } else { OBJECT });
                 hide(o.range.start + 1..o.range.end, NOTHING);
                 // Spaces after `<br>` do not indent the new line, as in a browser.
@@ -708,7 +730,7 @@ impl Core {
                         }
                         let (mut total, mut word) = (0.0, 0.0);
                         let mut at = cell.inner.start;
-                        let active = self.is_active(i);
+                        let active = self.live(i, cell.inner.start);
                         while at < cell.inner.end {
                             if let Some(o) = l.objects.iter().find(|o| !active && o.range.contains(&at)) {
                                 if o.what == What::Break {
@@ -911,7 +933,7 @@ impl Core {
 
     /// A line of text that starts with `<br>` holds nothing else.
     fn breaks(&self, i: usize, l: &Line, rel: usize) -> bool {
-        !self.is_active(i) && l.objects.iter().any(|o| o.range.start == rel && o.what == What::Break)
+        !self.live(i, rel) && l.objects.iter().any(|o| o.range.start == rel && o.what == What::Break)
     }
 
     fn pad(&self) -> f64 {
@@ -945,7 +967,7 @@ impl Core {
         // Hidden characters at the start all stand for the first one that shows.
         let mut shows = c.inner.start;
         for m in l.runs.iter().filter(|m| m.flags & MARK != 0 && m.flags & CODE == 0) {
-            if m.range.start == shows && !self.is_active(line) && !l.objects.iter().any(|o| o.range.start == shows) {
+            if m.range.start == shows && !self.live(line, shows) && !l.objects.iter().any(|o| o.range.start == shows) {
                 shows = m.range.end;
             }
         }
@@ -998,10 +1020,10 @@ impl Core {
         if extra > 0.0 && rect.size.height >= k.height {
             *base -= (extra / 2.0).round();
         }
-        if !l.objects.is_empty() && !self.is_active(i) && !self.source.get() {
+        if !l.objects.is_empty() && !self.source.get() && l.objects.iter().any(|o| !self.live(i, o.range.start)) {
             let at = parsed.starts[i];
             let (mut tall, mut low) = (0.0f64, 0.0f64);
-            for o in l.objects.iter().filter(|o| (ci..end).contains(&(at + o.range.start))) {
+            for o in l.objects.iter().filter(|o| (ci..end).contains(&(at + o.range.start)) && !self.live(i, o.range.start)) {
                 let d = self.drawn(l, o, self.room(i, l, o.range.start));
                 let drop = if self.alone(l) { 0.0 } else { d.drop };
                 (tall, low) = (tall.max(d.size.height - drop), low.max(drop));
@@ -1418,7 +1440,7 @@ impl Layout {
                 _ => {}
             }
             for r in l.runs.iter().filter(|r| r.flags & (CODE | KEY) != 0) {
-                if r.flags & MARK != 0 && !core.is_active(i) && l.runs.iter().any(|n| n.range.end == r.range.start && n.flags & (CODE | KEY) != 0) {
+                if r.flags & MARK != 0 && !core.live(i, r.range.start) && l.runs.iter().any(|n| n.range.end == r.range.start && n.flags & (CODE | KEY) != 0) {
                     continue;
                 }
                 // From the opening mark to the closing one, once.
@@ -2974,6 +2996,7 @@ impl TextView {
         let p = core.parsed();
         let sel = self.sel();
         core.active.set(self.wanted_active(sel));
+        core.cell.set(self.wanted_cell(sel));
         let moved = core.measure_tables(self.frame().size.width);
         let (old, was) = match core.styled.take() {
             Some((o, a)) => (o, a),
@@ -3063,6 +3086,7 @@ impl TextView {
         core.narrow.set(self.frame().size.width < core.size.get() * 34.0);
         core.measure_tables(self.frame().size.width);
         core.active.set(self.wanted_active(self.sel()));
+        core.cell.set(self.wanted_cell(self.sel()));
         let (st, p) = (self.storage(), core.parsed());
         st.beginEditing();
         // On clean text every style goes at the end of the list of styles. Put
@@ -3167,6 +3191,19 @@ impl TextView {
         (sel.length == 0 || p.together(i).contains(&p.line_at(sel.location + sel.length))).then_some(i)
     }
 
+    /// The cell of a table row that holds the whole selection, if it is in one.
+    fn wanted_cell(&self, sel: NSRange) -> Option<usize> {
+        let p = self.ivars().parsed();
+        let i = p.line_at(sel.location);
+        let l = p.lines.get(i)?;
+        if !matches!(l.kind, Kind::Row(RowKind::Header | RowKind::Body)) || p.line_at(sel.location + sel.length) != i {
+            return None;
+        }
+        let at = |u: usize| cell_at(l, u - p.starts[i]);
+        let c = at(sel.location);
+        (at(sel.location + sel.length) == c).then_some(c)
+    }
+
     /// Shows the marks of the line the cursor is in and hides the last one's.
     fn update_active(&self) {
         let core = self.ivars();
@@ -3176,12 +3213,14 @@ impl TextView {
         }
         let new = self.wanted_active(self.sel());
         let old = core.active.replace(new);
-        if old == new {
+        let (was, now) = (core.cell.replace(self.wanted_cell(self.sel())), core.cell.get());
+        if old == new && was == now {
             return;
         }
         let (st, p) = (self.storage(), core.parsed());
         if let (Some(a), Some(b)) = (old, new)
             && p.together(a).contains(&b)
+            && was == now
         {
             return;
         }
@@ -3873,7 +3912,7 @@ impl TextView {
 
 #[cfg(test)]
 mod tests {
-    use super::blank_height;
+    use super::{blank_height, cell_at};
 
     #[test]
     fn a_blank_line_after_a_heading_is_narrow_until_the_cursor_is_on_it() {
@@ -3881,5 +3920,14 @@ mod tests {
         assert_eq!(blank_height(true, true), 0.95);
         assert_eq!(blank_height(false, false), 0.95);
         assert_eq!(blank_height(false, true), 0.95);
+    }
+
+    #[test]
+    fn the_cursor_is_in_the_cell_before_the_pipe_it_stands_on() {
+        let p = catchword::markdown::parse("| a | **b** | c |\n| - | - | - |\n");
+        let l = &p.lines[0];
+        // Before the first pipe, in each cell, on each pipe, and after the last.
+        let at: Vec<usize> = [0, 1, 4, 5, 8, 12, 13, 14, 16].iter().map(|r| cell_at(l, *r)).collect();
+        assert_eq!(at, [0, 0, 0, 1, 1, 1, 2, 2, 2]);
     }
 }
