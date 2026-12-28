@@ -642,6 +642,23 @@ fn step(cmd: &str, rest: &str) -> f64 {
                 String::from_utf16_lossy(&u[s.location..(s.location + 12).min(u.len())])
             );
         }
+        "caret" => {
+            // How high the caret is drawn: the line it stands on, or the extra
+            // line after the last character, and the font it would type in.
+            w.displayIfNeeded();
+            let s = NSTextInputClient::selectedRange(&***v);
+            // SAFETY: the view has a layout manager, and it is only read.
+            let lm = unsafe { v.layoutManager() }.unwrap();
+            let end = s.location >= v.text().encode_utf16().count();
+            let at = |c: usize| unsafe { lm.lineFragmentRectForGlyphAtIndex_effectiveRange(lm.glyphIndexForCharacterAtIndex(c), std::ptr::null_mut()) };
+            let r = match lm.extraLineFragmentRect() {
+                x if end && x.size.height > 0.0 => x,
+                _ if end => at(s.location.saturating_sub(1)),
+                _ => at(s.location),
+            };
+            let size = v.typingAttributes().objectForKey(unsafe { NSFontAttributeName }).and_then(|f| f.downcast::<NSFont>().ok()).map_or(0.0, |f| f.pointSize());
+            println!("caret {} end={end} line y={} h={} typing font {size}", s.location, r.origin.y, r.size.height);
+        }
         "state" => println!("{} edited={} editable={}", p.state(), w.isDocumentEdited(), v.isEditable()),
         "same" => println!("same as {rest}: {}", std::fs::read(rest).unwrap() == v.whole().whole().as_bytes()),
         "id" => println!("window {}", w.windowNumber()),

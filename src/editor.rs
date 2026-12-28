@@ -194,6 +194,14 @@ fn blank_height(tight: bool, active: bool) -> f64 {
     if tight && !active { 0.42 } else { 0.95 }
 }
 
+/// The empty last line the caret stands on, if it stands past the last
+/// character. The Mac lays that line out in the typing style, not in a style
+/// of its own: it has no characters to carry one.
+fn bare_end(lines: &[Line], len: usize, sel: NSRange) -> Option<usize> {
+    let last = lines.len().checked_sub(1)?;
+    (sel.length == 0 && sel.location == len && lines[last].full == 0).then_some(last)
+}
+
 struct Look {
     size: f64,
     face: Face,
@@ -1927,6 +1935,7 @@ define_class!(
         fn changed(&self, n: &NSNotification) {
             if let Some(v) = n.object().and_then(|o| o.downcast::<TextView>().ok()) {
                 v.refresh();
+                v.type_at_end();
                 if let Some(h) = self.ivars().host() {
                     h.changed();
                 }
@@ -1960,6 +1969,7 @@ define_class!(
                     self.ivars().wide.set(None);
                     v.moved_cursor();
                 }
+                v.type_at_end();
             }
         }
 
@@ -2830,6 +2840,37 @@ impl TextView {
         NSTextInputClient::selectedRange(&**self)
     }
 
+    /// On an empty last line the caret is as high as the typing style says, so
+    /// that style is the one of a blank line with the cursor on it. Left alone
+    /// it is the Mac's 12 pt, and the caret is tiny.
+    fn type_at_end(&self) {
+        let core = self.ivars();
+        if self.composing() {
+            return;
+        }
+        let st = self.storage();
+        let p = core.parsed();
+        let Some(i) = bare_end(&p.lines, st.length(), self.sel()) else { return };
+        let k = core.look(&p.lines[i], true);
+        let way = if core.source.get() { NSWritingDirection::Natural } else { NSWritingDirection::LeftToRight };
+        let (f, ink, para) = (font(k.size, k.face), colors().ink.clone(), core.paragraph(&k, way));
+        // SAFETY: each key is given a value of the class AppKit documents for it.
+        let want = unsafe {
+            NSDictionary::<NSAttributedStringKey, AnyObject>::from_slices(&[NSFontAttributeName, NSForegroundColorAttributeName, NSParagraphStyleAttributeName], &[&***f, &***ink, &***para])
+        };
+        if self.typingAttributes().isEqualToDictionary(&want) {
+            return;
+        }
+        // SAFETY: the keys and values are the ones the text view types with.
+        unsafe { self.setTypingAttributes(&want) };
+        // The extra line was laid out in the old style.
+        // SAFETY: the range lies in the text; a null actual range is allowed.
+        if let Some(lm) = unsafe { self.layoutManager() } {
+            let n = st.length();
+            unsafe { lm.invalidateLayoutForCharacterRange_actualCharacterRange(NSRange::new(n.saturating_sub(1), n.min(1)), std::ptr::null_mut()) };
+        }
+    }
+
     pub fn parsed(&self) -> Rc<Parsed> {
         self.ivars().parsed()
     }
@@ -3357,6 +3398,8 @@ impl TextView {
             core.style_line(&st, &p, i, core.is_active(i));
         }
         st.endEditing();
+        // A new text size or source view changes the typing style too.
+        self.type_at_end();
         self.redraw();
     }
 
@@ -4110,7 +4153,7 @@ impl TextView {
 
 #[cfg(test)]
 mod tests {
-    use super::{READABLE, blank_height, carry, cell_at, clamp_shift, fit, reveal, spread};
+    use super::{READABLE, bare_end, blank_height, carry, cell_at, clamp_shift, fit, reveal, spread};
 
     #[test]
     fn a_table_keeps_its_scroll_when_a_table_is_put_above_it() {
@@ -4182,6 +4225,29 @@ mod tests {
         assert_eq!(blank_height(true, true), 0.95);
         assert_eq!(blank_height(false, false), 0.95);
         assert_eq!(blank_height(false, true), 0.95);
+    }
+
+    #[test]
+    fn the_caret_after_return_at_the_end_stands_on_an_empty_line_of_its_own() {
+        use objc2_foundation::NSRange;
+        let caret = |at: usize| NSRange::new(at, 0);
+        // Return after a heading at the end of the file.
+        let p = catchword::markdown::parse("# Title\n");
+        let i = bare_end(&p.lines, 8, caret(8)).expect("an empty last line");
+        assert_eq!(p.lines[i].full, 0);
+        // It is laid out as a blank line with the cursor on it: full size.
+        assert_eq!(blank_height(p.lines[i].tight, true), 0.95);
+        // After a paragraph too.
+        let p = catchword::markdown::parse("words\n");
+        assert!(bare_end(&p.lines, 6, caret(6)).is_some());
+        // Not before the end, not with a selection, not when the last line has words.
+        assert_eq!(bare_end(&p.lines, 6, caret(5)), None);
+        assert_eq!(bare_end(&p.lines, 6, NSRange::new(5, 1)), None);
+        let p = catchword::markdown::parse("# Title");
+        assert_eq!(bare_end(&p.lines, 7, caret(7)), None);
+        // An empty file is one empty line.
+        let p = catchword::markdown::parse("");
+        assert_eq!(bare_end(&p.lines, 0, caret(0)), Some(0));
     }
 
     #[test]
