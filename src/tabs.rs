@@ -10,6 +10,7 @@ use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_se
 use objc2_app_kit::*;
 use objc2_foundation::*;
 use std::cell::{Cell, RefCell};
+use std::time::Instant;
 
 pub const HEIGHT: f64 = 28.0;
 
@@ -28,31 +29,51 @@ pub fn shown(tabs: usize, focus: bool) -> Shown {
     Shown { strip: !focus && tabs >= 2, plus: !focus }
 }
 
+/// How long the Mac's bar takes to go; until then it still reads as shown,
+/// and asking again would bring it back.
+const SETTLE: f64 = 0.6;
+
 thread_local! {
-    /// Groups of tabs whose Mac bar was already asked to go. It goes with an
-    /// animation, so it still reads as shown for a moment, and asking twice
-    /// would bring it back.
-    static PUT_AWAY: RefCell<Vec<Weak<NSWindowTabGroup>>> = const { RefCell::new(Vec::new()) };
+    /// Groups of tabs whose Mac bar was asked to go, when, and how often in a
+    /// row it was found still there.
+    static ASKED: RefCell<Vec<(Weak<NSWindowTabGroup>, Instant, u32)>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Hides the Mac's own tab bar of a group, once per group.
+/// Hides the Mac's own tab bar of a group whenever it shows: after View > Show
+/// Tab Bar, a new tab or a merge too. It is looked at again once the bar has
+/// had time to go; later tries come with the next change to the tabs.
 fn put_away(group: &NSWindowTabGroup, window: &NSWindow) {
     // An app in the back may not change it; the next window to become key asks again.
     if !NSApplication::sharedApplication(window.mtm()).isActive() {
         return;
     }
-    let asked = PUT_AWAY.with_borrow_mut(|v| {
-        v.retain(|w| w.load().is_some());
-        let asked = v.iter().any(|w| w.load().is_some_and(|g| std::ptr::eq(&*g, group)));
-        if !asked {
-            v.push(Weak::from(group));
+    let tries = ASKED.with_borrow_mut(|v| {
+        v.retain(|(g, ..)| g.load().is_some());
+        let at = v.iter().position(|(g, ..)| g.load().is_some_and(|g| std::ptr::eq(&*g, group)));
+        match at {
+            Some(n) if v[n].1.elapsed().as_secs_f64() < SETTLE => None,
+            Some(n) => {
+                v[n].1 = Instant::now();
+                v[n].2 += 1;
+                Some(v[n].2)
+            }
+            None => {
+                v.push((Weak::from(group), Instant::now(), 1));
+                Some(1)
+            }
         }
-        asked
     });
-    if !asked {
-        // Only the tab in front can take its group's bar away.
-        group.selectedWindow().as_deref().unwrap_or(window).toggleTabBar(None);
+    let Some(tries) = tries else { return };
+    // Only the tab in front can take its group's bar away.
+    group.selectedWindow().as_deref().unwrap_or(window).toggleTabBar(None);
+    if tries == 1 {
+        crate::window::later(SETTLE + 0.1, || crate::app::pages().iter().for_each(|p| p.retab()));
     }
+}
+
+/// The Mac's bar of this group is gone: the next time it shows is a new start.
+fn gone(group: &NSWindowTabGroup) {
+    ASKED.with_borrow_mut(|v| v.retain(|(g, ..)| g.load().is_some_and(|g| !std::ptr::eq(&*g, group))));
 }
 
 define_class!(
@@ -204,10 +225,10 @@ impl Bar {
     /// own bar is put away whenever it comes back.
     pub fn update(&self, window: &NSWindow, focus: bool) -> Shown {
         let group = window.tabGroup();
-        if let Some(g) = &group
-            && g.isTabBarVisible()
-        {
-            put_away(g, window);
+        match &group {
+            Some(g) if g.isTabBarVisible() => put_away(g, window),
+            Some(g) => gone(g),
+            None => {}
         }
         let windows: Vec<Retained<NSWindow>> = group.as_ref().map_or_else(Vec::new, |g| g.windows().to_vec());
         let selected = group.as_ref().and_then(|g| g.selectedWindow()).and_then(|s| windows.iter().position(|w| *w == s)).unwrap_or(0);

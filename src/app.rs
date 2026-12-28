@@ -541,6 +541,23 @@ define_class!(
             NSBeep();
         }
 
+        /// The Mac moves the windows; every strip and plus follows.
+        #[unsafe(method(mergeAll:))]
+        fn merge_all(&self, _s: Option<&AnyObject>) {
+            if let Some(p) = front() {
+                p.window.mergeAllWindows(None);
+            }
+            retab_soon();
+        }
+
+        #[unsafe(method(moveTabOut:))]
+        fn move_tab_out(&self, _s: Option<&AnyObject>) {
+            if let Some(p) = front() {
+                p.window.moveTabToNewWindow(None);
+            }
+            retab_soon();
+        }
+
         #[unsafe(method(closeAllTabs:))]
         fn close_tabs(&self, _s: Option<&AnyObject>) {
             let Some(p) = front() else { return };
@@ -853,6 +870,9 @@ define_class!(
                     front().is_some() && (matches!(&*what, "pdf" | "html" | "html-plain" | "png") || catchword::pandoc::find().is_some())
                 }
                 Some(a) if a == sel!(importFile:) => catchword::pandoc::find().is_some(),
+                // As the Mac's own items were: only with a tab to move, or windows to merge.
+                Some(a) if a == sel!(moveTabOut:) => front().is_some_and(|p| p.window.tabbedWindows().is_some_and(|t| t.count() >= 2)),
+                Some(a) if a == sel!(mergeAll:) => pages().len() >= 2,
                 Some(a) if a == sel!(focusMode:) => {
                     on(crate::settings::on("Focus"));
                     true
@@ -1098,8 +1118,8 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
     line(&m);
     add(&m, "Show Previous Tab", sel!(selectPreviousTab:), "\t").setKeyEquivalentModifierMask(M::Control | M::Shift);
     add(&m, "Show Next Tab", sel!(selectNextTab:), "\t").setKeyEquivalentModifierMask(M::Control);
-    add(&m, "Move Tab to New Window", sel!(moveTabToNewWindow:), "");
-    add(&m, "Merge All Windows", sel!(mergeAllWindows:), "");
+    add(&m, "Move Tab to New Window", sel!(moveTabOut:), "");
+    add(&m, "Merge All Windows", sel!(mergeAll:), "");
     line(&m);
     add(&m, "Bring All to Front", sel!(arrangeInFront:), "");
     bar.addItem(&i);
