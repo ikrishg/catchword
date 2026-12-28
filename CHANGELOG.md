@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The sidebar sits at the right edge of the window, in the theme's own colours: Files, Outline and Search along its top with the one in front underlined, the outline in the page's type with each heading level a step smaller and indented, no arrows or boxes, and the row in front in the selection colour; drag its left edge to change its width (#97)
 - Two looks only: Rose Pine Dawn in light appearance and Ayu Dark in dark. The Theme menu, the Themes folder and `.theme` files are gone, and a file left in the Themes folder is ignored (#103)
 - Front matter has its own look and stays source text: the body font at a smaller size on a soft band, key names in bold, values in normal ink and the `---` lines quiet; nothing is hidden, and the line with the cursor looks the same (#98)
 - The outline button in the title bar opens the sidebar on the outline, and closes it when pressed again, instead of a pop-up menu of headings; Go to Heading (Control-Command-J) opens the sidebar the same way, and the pop-up is gone (#88)

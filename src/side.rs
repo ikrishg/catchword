@@ -2,7 +2,7 @@
 //! asked for.
 
 use crate::app;
-use crate::theme::colors;
+use crate::theme::{self, colors};
 use crate::window::Page;
 use catchword::find;
 use objc2::rc::Retained;
@@ -21,6 +21,26 @@ pub enum Show {
     Files,
     Outline,
     Search,
+}
+
+const PARTS: [(Show, &str); 3] = [(Show::Files, "Files"), (Show::Outline, "Outline"), (Show::Search, "Search")];
+
+/// The strip of parts along the top.
+const BAR: f64 = 34.0;
+
+/// How far down the list starts: below the strip, and below the field when searching.
+fn list_top(what: Show) -> f64 {
+    if what == Show::Search { BAR + 38.0 } else { BAR }
+}
+
+/// How a heading is set, by how deep it sits: size, bold, soft. The top ones
+/// lead; each level under them is smaller, and the deepest go soft.
+fn heading_face(depth: isize) -> (f64, bool, bool) {
+    match depth {
+        0 => (14.0, true, false),
+        1 => (13.0, false, false),
+        _ => (12.5, false, true),
+    }
 }
 
 pub struct NodeIvars {
@@ -77,18 +97,23 @@ define_class!(
     #[name = "CWRow"]
     struct Row;
 
-    /// The row in front has a quiet ground, not the system's loud one.
+    /// The row in front has the page's own selection colour, not the
+    /// system's loud bar.
     impl Row {
         #[unsafe(method(drawBackgroundInRect:))]
         fn ground(&self, _r: NSRect) {
             if !self.isSelected() {
                 return;
             }
-            let b = self.bounds();
-            let r = NSRect::new(NSPoint::new(8.0, 1.0), NSSize::new((b.size.width - 16.0).max(0.0), b.size.height - 2.0));
-            colors().line.setFill();
-            NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(r, 5.0, 5.0).fill();
+            // What shows of the row: the list may be wider than its view.
+            let b = self.visibleRect();
+            let r = NSRect::new(NSPoint::new(b.origin.x + 8.0, 1.0), NSSize::new((b.size.width - 16.0).max(0.0), self.bounds().size.height - 2.0));
+            colors().select.setFill();
+            NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(r, 4.0, 4.0).fill();
         }
+
+        #[unsafe(method(drawSelectionInRect:))]
+        fn selection(&self, _r: NSRect) {}
 
         #[unsafe(method(setSelected:))]
         fn set_selected(&self, on: bool) {
@@ -105,6 +130,8 @@ pub struct Ivars {
     field: Retained<NSSearchField>,
     /// Under the field when a search has found nothing.
     none: Retained<NSTextField>,
+    /// Files, Outline and Search, along the top.
+    parts: Vec<Retained<NSButton>>,
     roots: RefCell<Vec<Retained<Node>>>,
     show: Cell<Show>,
     /// A search that has been overtaken stops when this moves on.
@@ -161,8 +188,25 @@ define_class!(
             let n = item.downcast_ref::<Node>().map(|n| n.ivars());
             let t = NSTextField::labelWithString(&NSString::from_str(n.map_or("", |n| &n.title)), self.mtm());
             t.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
-            t.setFont(Some(&NSFont::systemFontOfSize(12.5)));
-            let soft = n.is_some_and(|n| n.folder || (self.ivars().show.get() == Show::Search && n.at.is_some()));
+            let show = self.ivars().show.get();
+            let (font, soft) = match show {
+                // Headings in the page's own type, each level a step down.
+                Show::Outline => {
+                    let (size, bold, soft) = heading_face(
+                        // SAFETY: the item came from this list.
+                        unsafe { _o.levelForItem(Some(item)) },
+                    );
+                    (theme::font(size, theme::Face { bold, ..theme::TEXT }), soft)
+                }
+                // A line found under its file, in the type of the page.
+                Show::Search if n.is_some_and(|n| n.at.is_some()) => (theme::font(12.5, theme::TEXT), true),
+                // SAFETY: the weights are constants exported by AppKit.
+                Show::Search => (NSFont::systemFontOfSize_weight(12.0, unsafe { NSFontWeightSemibold }), false),
+                // SAFETY: as above.
+                Show::Files if n.is_some_and(|n| n.folder) => (NSFont::systemFontOfSize_weight(12.5, unsafe { NSFontWeightMedium }), true),
+                Show::Files => (NSFont::systemFontOfSize(12.5), false),
+            };
+            t.setFont(Some(&font));
             let c = colors();
             t.setTextColor(Some(if soft { &c.soft } else { &c.ink }));
             // Held in the middle of the row at any height and width.
@@ -171,6 +215,19 @@ define_class!(
             t.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewMinYMargin | NSAutoresizingMaskOptions::ViewMaxYMargin);
             holder.addSubview(&t);
             Some(holder)
+        }
+
+        /// Headings sit indented by level, with no arrows beside them.
+        #[unsafe(method(outlineView:shouldShowOutlineCellForItem:))]
+        fn arrow(&self, _o: &NSOutlineView, _i: &AnyObject) -> bool {
+            self.ivars().show.get() != Show::Outline
+        }
+
+        #[unsafe(method(outlineView:heightOfRowByItem:))]
+        fn height(&self, o: &NSOutlineView, item: &AnyObject) -> f64 {
+            // The top headings get a little more air above them.
+            // SAFETY: the item came from this list.
+            if self.ivars().show.get() == Show::Outline && unsafe { o.levelForItem(Some(item)) } == 0 { 30.0 } else { 24.0 }
         }
 
         #[unsafe(method_id(outlineView:rowViewForItem:))]
@@ -182,6 +239,14 @@ define_class!(
     }
 
     impl Side {
+        #[unsafe(method(part:))]
+        fn part(&self, s: Option<&AnyObject>) {
+            let tag = s.and_then(|s| s.downcast_ref::<NSButton>()).map_or(0, |b| b.tag());
+            if let (Some(p), Some((what, _))) = (self.ivars().page.upgrade(), PARTS.get(tag as usize)) {
+                p.show_side(*what, false);
+            }
+        }
+
         #[unsafe(method(pick:))]
         fn pick(&self, _s: Option<&AnyObject>) {
             let list = &self.ivars().list;
@@ -249,10 +314,22 @@ define_class!(
         #[unsafe(method(drawRect:))]
         fn draw(&self, _r: NSRect) {
             let c = colors();
+            let b = self.bounds();
             c.paper.setFill();
-            NSRectFill(self.bounds());
+            NSRectFill(b);
             c.wash.setFill();
-            NSRectFillUsingOperation(self.bounds(), NSCompositingOperation::SourceOver);
+            NSRectFillUsingOperation(b, NSCompositingOperation::SourceOver);
+            // A hairline where the page ends, and one under the strip of parts.
+            c.line.setFill();
+            NSRectFill(NSRect::new(NSPoint::ZERO, NSSize::new(1.0, b.size.height)));
+            NSRectFill(NSRect::new(NSPoint::new(1.0, b.size.height - BAR), NSSize::new(b.size.width - 1.0, 1.0)));
+            // The part in front is underlined in the accent.
+            let now = self.ivars().show.get();
+            if let Some(t) = PARTS.iter().position(|p| p.0 == now).and_then(|k| self.ivars().parts.get(k)) {
+                let f = t.frame();
+                c.red.setFill();
+                NSRectFill(NSRect::new(NSPoint::new(f.origin.x + 6.0, b.size.height - BAR), NSSize::new((f.size.width - 12.0).max(0.0), 2.0)));
+            }
         }
 
         #[unsafe(method(keyDown:))]
@@ -273,7 +350,27 @@ impl Side {
         let list = NSOutlineView::new(mtm);
         let field = NSSearchField::new(mtm);
         let none = NSTextField::labelWithString(ns_string!("No results"), mtm);
-        let s = Side::alloc(mtm).set_ivars(Ivars { page, list: list.clone(), field: field.clone(), none: none.clone(), roots: RefCell::default(), show: Cell::new(Show::Files), turn: Arc::default() });
+        let parts: Vec<Retained<NSButton>> = PARTS
+            .iter()
+            .enumerate()
+            .map(|(k, (_, t))| {
+                // SAFETY: the target is set once the view exists.
+                let b = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str(t), None, Some(sel!(part:)), mtm) };
+                b.setBordered(false);
+                b.setTag(k as isize);
+                b
+            })
+            .collect();
+        let s = Side::alloc(mtm).set_ivars(Ivars {
+            page,
+            list: list.clone(),
+            field: field.clone(),
+            none: none.clone(),
+            parts: parts.clone(),
+            roots: RefCell::default(),
+            show: Cell::new(Show::Files),
+            turn: Arc::default(),
+        });
         // SAFETY: the designated initialiser.
         let s: Retained<Side> = unsafe { msg_send![super(s), initWithFrame: frame] };
         let col = NSTableColumn::initWithIdentifier(NSTableColumn::alloc(mtm), ns_string!("name"));
@@ -290,10 +387,12 @@ impl Side {
         col.setResizingMask(NSTableColumnResizingOptions::AutoresizingMask);
         list.setHeaderView(None);
         list.setBackgroundColor(&NSColor::clearColor());
-        list.setStyle(NSTableViewStyle::SourceList);
+        list.setStyle(NSTableViewStyle::Plain);
+        list.setGridStyleMask(NSTableViewGridLineStyle::GridNone);
+        list.setIntercellSpacing(NSSize::new(0.0, 0.0));
         list.setSelectionHighlightStyle(NSTableViewSelectionHighlightStyle::None);
         list.setRowHeight(24.0);
-        list.setIndentationPerLevel(13.0);
+        list.setIndentationPerLevel(14.0);
         list.setFloatsGroupRows(false);
         list.setColumnAutoresizingStyle(NSTableViewColumnAutoresizingStyle::LastColumnOnlyAutoresizingStyle);
         let m = NSMenu::new(mtm);
@@ -322,18 +421,32 @@ impl Side {
         field.setControlSize(NSControlSize::Regular);
         let (w, h) = (frame.size.width, frame.size.height);
         use NSAutoresizingMaskOptions as R;
-        field.setFrame(NSRect::new(NSPoint::new(12.0, h - 34.0), NSSize::new(w - 24.0, 24.0)));
+        let mut x = 10.0;
+        for b in &parts {
+            // SAFETY: the view implements the action and holds the button.
+            unsafe { b.setTarget(Some(&s)) };
+            b.sizeToFit();
+            let bw = b.frame().size.width + 14.0;
+            b.setFrame(NSRect::new(NSPoint::new(x, h - BAR + 5.0), NSSize::new(bw, BAR - 8.0)));
+            b.setAutoresizingMask(R::ViewMinYMargin);
+            s.addSubview(b);
+            x += bw;
+        }
+        field.setFrame(NSRect::new(NSPoint::new(12.0, h - BAR - 32.0), NSSize::new(w - 24.0, 24.0)));
         field.setAutoresizingMask(R::ViewWidthSizable | R::ViewMinYMargin);
+        field.setFocusRingType(NSFocusRingType::None);
         s.addSubview(&field);
-        let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), NSRect::new(NSPoint::ZERO, NSSize::new(w, h)));
+        let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), NSRect::new(NSPoint::new(1.0, 0.0), NSSize::new(w - 1.0, h - BAR)));
         scroll.setAutoresizingMask(R::ViewWidthSizable | R::ViewHeightSizable);
         scroll.setHasVerticalScroller(true);
+        scroll.setHasHorizontalScroller(false);
         scroll.setAutohidesScrollers(true);
         scroll.setDrawsBackground(false);
         scroll.setDocumentView(Some(&list));
         s.addSubview(&scroll);
-        none.setTextColor(Some(&NSColor::secondaryLabelColor()));
-        none.setFrame(NSRect::new(NSPoint::new(14.0, h - 62.0), NSSize::new(w - 28.0, 17.0)));
+        none.setTextColor(Some(&colors().soft));
+        none.setFont(Some(&theme::font(13.0, theme::Face { italic: true, ..theme::TEXT })));
+        none.setFrame(NSRect::new(NSPoint::new(16.0, h - BAR - 26.0), NSSize::new(w - 32.0, 18.0)));
         none.setAutoresizingMask(R::ViewWidthSizable | R::ViewMinYMargin);
         none.setHidden(true);
         s.addSubview(&none);
@@ -353,9 +466,12 @@ impl Side {
         i.none.setHidden(true);
         let b = self.bounds().size;
         if let Some(sc) = i.list.enclosingScrollView() {
-            let top = if what == Show::Search { 42.0 } else { 0.0 };
-            sc.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(b.width, b.height - top)));
+            sc.setFrame(NSRect::new(NSPoint::new(1.0, 0.0), NSSize::new(b.width - 1.0, b.height - list_top(what))));
         }
+        i.list.sizeLastColumnToFit();
+        let none_y = b.height - list_top(what) - 26.0;
+        i.none.setFrameOrigin(NSPoint::new(16.0, none_y));
+        self.mark_part();
         self.refresh();
         if what == Show::Search
             && let Some(w) = self.window()
@@ -368,6 +484,24 @@ impl Side {
         {
             w.makeFirstResponder(Some(&i.list));
         }
+    }
+
+    /// The part in front in ink, the others soft, in the theme's colours.
+    fn mark_part(&self) {
+        let (i, c) = (self.ivars(), colors());
+        for (b, (what, t)) in i.parts.iter().zip(PARTS) {
+            let on = what == i.show.get();
+            // SAFETY: the weights are constants exported by AppKit.
+            let f = NSFont::systemFontOfSize_weight(12.0, unsafe { if on { NSFontWeightSemibold } else { NSFontWeightRegular } });
+            let ink = if on { &c.ink } else { &c.soft };
+            // SAFETY: each key is given the class AppKit documents for it.
+            let title = unsafe {
+                let a = NSDictionary::<NSAttributedStringKey, AnyObject>::from_slices(&[NSFontAttributeName, NSForegroundColorAttributeName], &[&**f, &***ink]);
+                NSAttributedString::new_with_attributes(&NSString::from_str(t), &a)
+            };
+            b.setAttributedTitle(&title);
+        }
+        self.setNeedsDisplay(true);
     }
 
     /// Reads the folder or the outline again; open folders stay open.
@@ -580,5 +714,25 @@ impl Side {
     #[cfg(feature = "dev")]
     pub fn press_row(&self, r: isize) {
         self.go(r);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_list_starts_below_the_parts_and_the_field() {
+        assert_eq!(list_top(Show::Files), BAR);
+        assert_eq!(list_top(Show::Outline), BAR);
+        assert!(list_top(Show::Search) > BAR + 24.0);
+    }
+
+    #[test]
+    fn deeper_headings_are_set_smaller() {
+        let sizes: Vec<f64> = (0..4).map(|d| heading_face(d).0).collect();
+        assert!(sizes.windows(2).all(|w| w[0] >= w[1]));
+        assert!(heading_face(0).1 && !heading_face(0).2);
+        assert!(heading_face(3).2);
     }
 }
