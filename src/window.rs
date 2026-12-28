@@ -351,8 +351,27 @@ fn some(n: usize, one: &str) -> String {
 }
 
 fn side_width() -> f64 {
-    let w = crate::settings::store().doubleForKey(ns_string!("SideWidth"));
+    stored_width(crate::settings::store().doubleForKey(ns_string!("SideWidth")))
+}
+
+/// The sidebar's width as kept in the settings: none yet gives the usual one.
+fn stored_width(w: f64) -> f64 {
     if w < 120.0 { 230.0 } else { w.min(600.0) }
+}
+
+/// The page keeps at least this much beside the sidebar.
+const PAGE_LEAST: f64 = 300.0;
+
+/// Where the sidebar goes in a window `total` wide: its left edge and width.
+/// It stands at the right edge, and the page keeps the rest from the left.
+fn side_place(total: f64, want: f64) -> (f64, f64) {
+    let w = want.min(total - PAGE_LEAST).max(120.0);
+    (total - w, w)
+}
+
+/// The width a drag of the sidebar's left edge to `x` asks for.
+fn dragged_width(total: f64, x: f64) -> f64 {
+    (total - x).clamp(140.0, 600.0)
 }
 
 define_class!(
@@ -375,7 +394,8 @@ define_class!(
 
         #[unsafe(method(mouseDragged:))]
         fn dragged(&self, e: &NSEvent) {
-            crate::settings::store().setDouble_forKey(e.locationInWindow().x.clamp(140.0, 600.0), ns_string!("SideWidth"));
+            let total = self.window().and_then(|w| w.contentView()).map_or(0.0, |v| v.bounds().size.width);
+            crate::settings::store().setDouble_forKey(dragged_width(total, e.locationInWindow().x), ns_string!("SideWidth"));
             if let Some(p) = self.ivars().upgrade() {
                 p.split();
             }
@@ -388,7 +408,7 @@ impl Grip {
         let g = Grip::alloc(mtm).set_ivars(page);
         // SAFETY: the designated initialiser.
         let g: Retained<Grip> = unsafe { msg_send![super(g), initWithFrame: NSRect::ZERO] };
-        g.setAutoresizingMask(NSAutoresizingMaskOptions::ViewHeightSizable);
+        g.setAutoresizingMask(NSAutoresizingMaskOptions::ViewHeightSizable | NSAutoresizingMaskOptions::ViewMinXMargin);
         g
     }
 }
@@ -1759,7 +1779,8 @@ impl Page {
         if self.side.borrow().is_none() {
             let h = all.bounds().size.height;
             let s = Side::new(self.view.mtm(), self.me.clone(), NSRect::new(NSPoint::ZERO, NSSize::new(side_width(), h)));
-            s.setAutoresizingMask(NSAutoresizingMaskOptions::ViewHeightSizable);
+            // It keeps to the right edge as the window changes size.
+            s.setAutoresizingMask(NSAutoresizingMaskOptions::ViewHeightSizable | NSAutoresizingMaskOptions::ViewMinXMargin);
             all.addSubview(&s);
             all.addSubview(&self.grip);
             self.side.replace(Some(s));
@@ -1784,17 +1805,18 @@ impl Page {
         }
     }
 
-    /// Gives the sidebar and the page their widths.
+    /// Gives the sidebar and the page their widths: the page on the left,
+    /// the sidebar at the right edge.
     fn split(&self) {
         let Some(b) = self.window.contentView().map(|v| v.bounds().size) else { return };
-        let w = self.side().map_or(0.0, |s| {
-            let w = side_width().min(b.width - 300.0).max(120.0);
-            s.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(w, b.height)));
-            w
+        let (x, w) = self.side().map_or((b.width, 0.0), |s| {
+            let (x, w) = side_place(b.width, side_width());
+            s.setFrame(NSRect::new(NSPoint::new(x, 0.0), NSSize::new(w, b.height)));
+            (x, w)
         });
-        self.grip.setFrame(NSRect::new(NSPoint::new(w - 4.0, 0.0), NSSize::new(8.0, b.height)));
+        self.grip.setFrame(NSRect::new(NSPoint::new(x - 4.0, 0.0), NSSize::new(8.0, b.height)));
         self.view.holding(|| {
-            self.main.setFrame(NSRect::new(NSPoint::new(w, 0.0), NSSize::new(b.width - w, b.height)));
+            self.main.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(b.width - w, b.height)));
             self.arrange();
         });
     }
@@ -1857,6 +1879,35 @@ mod tests {
         assert_eq!(side_step(false, Some(Show::Outline), Show::Outline, false), SideStep::Show);
         // From Files it switches to the outline.
         assert_eq!(side_step(false, Some(Show::Files), Show::Outline, true), SideStep::Show);
+    }
+
+    #[test]
+    fn the_sidebar_stands_at_the_right_edge() {
+        let (x, w) = side_place(1200.0, 230.0);
+        assert_eq!((x, w), (970.0, 230.0));
+        assert_eq!(x + w, 1200.0);
+        // A narrow window keeps room for the page, then for the sidebar.
+        assert_eq!(side_place(600.0, 400.0), (300.0, 300.0));
+        assert_eq!(side_place(380.0, 230.0), (260.0, 120.0));
+        for total in [200.0, 420.0, 800.0, 2000.0] {
+            for want in [120.0, 230.0, 600.0] {
+                let (x, w) = side_place(total, want);
+                assert_eq!(x + w, total);
+                assert!(w >= 120.0 && w <= want.max(120.0));
+            }
+        }
+    }
+
+    #[test]
+    fn the_sidebar_width_is_held_in_bounds() {
+        assert_eq!(stored_width(0.0), 230.0);
+        assert_eq!(stored_width(119.0), 230.0);
+        assert_eq!(stored_width(300.0), 300.0);
+        assert_eq!(stored_width(900.0), 600.0);
+        // Pulling the left edge leftwards widens it.
+        assert_eq!(dragged_width(1000.0, 700.0), 300.0);
+        assert_eq!(dragged_width(1000.0, 100.0), 600.0);
+        assert_eq!(dragged_width(1000.0, 990.0), 140.0);
     }
 
     #[test]
