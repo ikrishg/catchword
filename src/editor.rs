@@ -9,8 +9,8 @@ use crate::pictures::{self, Place, State};
 use crate::theme::{self, Face, MONO, TEXT, colors, font, no_width};
 use catchword::book::Book;
 use catchword::code::{COMMENT, STRING, WORD};
-use catchword::markdown::parse_part;
 use catchword::markdown::*;
+use catchword::markdown::{pair_live, parse_part};
 use catchword::text::Text;
 use catchword::undo::{Edit, Log};
 use objc2::rc::Retained;
@@ -97,6 +97,8 @@ pub struct Core {
     active: Cell<Option<usize>>,
     /// The cell of the active table row that holds the cursor. The marks of the others stay hidden.
     cell: Cell<Option<usize>>,
+    /// Where the cursor is in the active line. Only the marks of the bold, italic and other spans it is in or touches show.
+    caret: Cell<Option<usize>>,
     row: RefCell<Row>,
     pub size: Cell<f64>,
     pub source: Cell<bool>,
@@ -281,6 +283,7 @@ impl Core {
         self.edited.set(None);
         self.active.set(None);
         self.cell.set(None);
+        self.caret.set(None);
     }
 
     /// A change of the text is under way.
@@ -339,6 +342,7 @@ impl Core {
         let Some(l) = p.lines.get(i) else { return true };
         match (self.cell.get(), l.kind) {
             (Some(c), Kind::Row(RowKind::Header | RowKind::Body)) if !l.odd => cell_at(l, rel) == c,
+            (_, Kind::Para) => self.caret.get().is_none_or(|c| pair_live(l, rel, c)),
             _ => true,
         }
     }
@@ -2997,6 +3001,7 @@ impl TextView {
         let sel = self.sel();
         core.active.set(self.wanted_active(sel));
         core.cell.set(self.wanted_cell(sel));
+        core.caret.set(self.wanted_caret(sel));
         let moved = core.measure_tables(self.frame().size.width);
         let (old, was) = match core.styled.take() {
             Some((o, a)) => (o, a),
@@ -3087,6 +3092,7 @@ impl TextView {
         core.measure_tables(self.frame().size.width);
         core.active.set(self.wanted_active(self.sel()));
         core.cell.set(self.wanted_cell(self.sel()));
+        core.caret.set(self.wanted_caret(self.sel()));
         let (st, p) = (self.storage(), core.parsed());
         st.beginEditing();
         // On clean text every style goes at the end of the list of styles. Put
@@ -3191,6 +3197,13 @@ impl TextView {
         (sel.length == 0 || p.together(i).contains(&p.line_at(sel.location + sel.length))).then_some(i)
     }
 
+    /// Where the cursor is in its line, when nothing is selected.
+    fn wanted_caret(&self, sel: NSRange) -> Option<usize> {
+        let p = self.ivars().parsed();
+        let i = p.line_at(sel.location);
+        (sel.length == 0).then(|| sel.location - p.starts[i])
+    }
+
     /// The cell of a table row that holds the whole selection, if it is in one.
     fn wanted_cell(&self, sel: NSRange) -> Option<usize> {
         let p = self.ivars().parsed();
@@ -3214,13 +3227,19 @@ impl TextView {
         let new = self.wanted_active(self.sel());
         let old = core.active.replace(new);
         let (was, now) = (core.cell.replace(self.wanted_cell(self.sel())), core.cell.get());
-        if old == new && was == now {
+        let caret = core.caret.replace(self.wanted_caret(self.sel()));
+        let p = core.parsed();
+        let spans =
+            |c: Option<usize>, a: Option<usize>| a.zip(c).map(|(a, c)| p.lines[a].runs.iter().filter(|r| r.flags & MARK != 0).map(|r| pair_live(&p.lines[a], r.range.start, c)).collect::<Vec<_>>());
+        let same = spans(caret, old) == spans(core.caret.get(), new);
+        if old == new && was == now && same {
             return;
         }
         let (st, p) = (self.storage(), core.parsed());
         if let (Some(a), Some(b)) = (old, new)
             && p.together(a).contains(&b)
             && was == now
+            && same
         {
             return;
         }

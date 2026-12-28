@@ -562,6 +562,26 @@ enum Open {
     Other,
 }
 
+/// The inline styles whose marks come in pairs around the words they style.
+const PAIRED: u16 = BOLD | ITALIC | STRIKE | HILITE | UNDER;
+
+/// Whether the pair mark at `rel` shows while the cursor stands at `caret` in
+/// the same line: only the marks of a span the cursor is in or touches do. Any
+/// other mark shows with the line.
+pub fn pair_live(l: &Line, rel: usize, caret: usize) -> bool {
+    let runs = &l.runs;
+    let Some(n) = runs.iter().position(|r| r.flags & MARK != 0 && r.range.contains(&rel)) else { return true };
+    let s = runs[n].flags & !MARK;
+    if s == 0 || s & !PAIRED != 0 {
+        return true;
+    }
+    let shut = |r: &Run| r.flags == MARK | s;
+    let opens = runs.get(n + 1).is_some_and(|r| r.flags & MARK == 0 && r.flags & s == s);
+    let span =
+        if opens { runs[n + 1..].iter().find(|r| shut(r)).map(|c| runs[n].range.start..c.range.end) } else { runs[..n].iter().rev().find(|r| shut(r)).map(|o| o.range.start..runs[n].range.end) };
+    span.is_none_or(|r| r.start <= caret && caret <= r.end)
+}
+
 pub fn parse(text: &str) -> Parsed {
     parse_with(text, Extras::default())
 }
@@ -1408,6 +1428,25 @@ mod tests {
         assert_eq!(p.lines[7].objects, [Object { range: 0..6, what: What::Emoji("🎉") }, Object { range: 26..30, what: What::Break }]);
         let p = parse_with("x^2^ H~2~ ~~no~~", Extras { scripts: true, ..Extras::default() });
         assert!(p.lines[0].runs.iter().any(|r| r.flags == SUP) && p.lines[0].runs.iter().any(|r| r.flags == SUB) && p.lines[0].runs.iter().any(|r| r.flags == STRIKE));
+    }
+
+    #[test]
+    fn only_the_marks_of_the_span_with_the_cursor_show() {
+        let p = parse("**Rule:** read the chapter and *this* too");
+        let l = &p.lines[0];
+        let marks: Vec<usize> = l.runs.iter().filter(|r| r.flags & MARK != 0).map(|r| r.range.start).collect();
+        assert_eq!(marks.len(), 4);
+        // On "chapter" no mark shows.
+        let at = 20;
+        assert!(marks.iter().all(|m| !pair_live(l, *m, at)));
+        // In or beside "Rule:" its two marks show, and not those of "this".
+        for c in [0, 2, 7, 9] {
+            let shown: Vec<bool> = marks.iter().map(|m| pair_live(l, *m, c)).collect();
+            assert_eq!(shown, [true, true, false, false], "caret {c}");
+        }
+        let c = 32;
+        let shown: Vec<bool> = marks.iter().map(|m| pair_live(l, *m, c)).collect();
+        assert_eq!(shown, [false, false, true, true]);
     }
 
     #[test]
