@@ -342,7 +342,7 @@ impl Core {
         let Some(l) = p.lines.get(i) else { return true };
         match (self.cell.get(), l.kind) {
             (Some(c), Kind::Row(RowKind::Header | RowKind::Body)) if !l.odd => cell_at(l, rel) == c,
-            (_, Kind::Para) => self.caret.get().is_none_or(|c| pair_live(l, rel, c)),
+            (_, Kind::Para) if self.active.get() == Some(i) && !l.odd => self.caret.get().is_none_or(|c| pair_live(l, rel, c)),
             _ => true,
         }
     }
@@ -3201,7 +3201,8 @@ impl TextView {
     fn wanted_caret(&self, sel: NSRange) -> Option<usize> {
         let p = self.ivars().parsed();
         let i = p.line_at(sel.location);
-        (sel.length == 0).then(|| sel.location - p.starts[i])
+        let start = *p.starts.get(i)?;
+        (sel.length == 0).then(|| sel.location.saturating_sub(start))
     }
 
     /// The cell of a table row that holds the whole selection, if it is in one.
@@ -3229,8 +3230,9 @@ impl TextView {
         let (was, now) = (core.cell.replace(self.wanted_cell(self.sel())), core.cell.get());
         let caret = core.caret.replace(self.wanted_caret(self.sel()));
         let p = core.parsed();
-        let spans =
-            |c: Option<usize>, a: Option<usize>| a.zip(c).map(|(a, c)| p.lines[a].runs.iter().filter(|r| r.flags & MARK != 0).map(|r| pair_live(&p.lines[a], r.range.start, c)).collect::<Vec<_>>());
+        let spans = |c: Option<usize>, a: Option<usize>| {
+            a.zip(c).and_then(|(a, c)| p.lines.get(a).map(|l| l.runs.iter().filter(|r| r.flags & MARK != 0).map(|r| pair_live(l, r.range.start, c)).collect::<Vec<_>>()))
+        };
         let same = spans(caret, old) == spans(core.caret.get(), new);
         if old == new && was == now && same {
             return;

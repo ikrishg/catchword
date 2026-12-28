@@ -576,10 +576,21 @@ pub fn pair_live(l: &Line, rel: usize, caret: usize) -> bool {
         return true;
     }
     let shut = |r: &Run| r.flags == MARK | s;
-    let opens = runs.get(n + 1).is_some_and(|r| r.flags & MARK == 0 && r.flags & s == s);
+    // The words it opens, past the marks of a span that starts at the same place.
+    let opens = runs[n + 1..].iter().find(|r| r.flags & MARK == 0).is_some_and(|r| r.flags & s == s);
     let span =
         if opens { runs[n + 1..].iter().find(|r| shut(r)).map(|c| runs[n].range.start..c.range.end) } else { runs[..n].iter().rev().find(|r| shut(r)).map(|o| o.range.start..runs[n].range.end) };
-    span.is_none_or(|r| r.start <= caret && caret <= r.end)
+    // Marks of other spans that start or end at the same place go with it.
+    let flush = |mut r: Range<usize>| {
+        while let Some(p) = runs.iter().find(|p| p.flags & MARK != 0 && p.range.end == r.start) {
+            r.start = p.range.start;
+        }
+        while let Some(p) = runs.iter().find(|p| p.flags & MARK != 0 && p.range.start == r.end) {
+            r.end = p.range.end;
+        }
+        r
+    };
+    span.map(flush).is_none_or(|r| r.start <= caret && caret <= r.end)
 }
 
 pub fn parse(text: &str) -> Parsed {
@@ -1447,6 +1458,18 @@ mod tests {
         let c = 32;
         let shown: Vec<bool> = marks.iter().map(|m| pair_live(l, *m, c)).collect();
         assert_eq!(shown, [false, false, true, true]);
+    }
+
+    #[test]
+    fn a_triple_mark_pairs_up() {
+        let p = parse("***x*** and more");
+        let l = &p.lines[0];
+        let marks: Vec<usize> = l.runs.iter().filter(|r| r.flags & MARK != 0).map(|r| r.range.start).collect();
+        assert_eq!(marks.len(), 4);
+        assert!(marks.iter().all(|m| !pair_live(l, *m, 12)));
+        for c in [0, 3, 4, 7] {
+            assert!(marks.iter().all(|m| pair_live(l, *m, c)), "caret {c}");
+        }
     }
 
     #[test]
