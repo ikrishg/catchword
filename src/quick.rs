@@ -16,6 +16,7 @@ const WIDE: f64 = 560.0;
 pub struct Ivars {
     field: Retained<NSTextField>,
     list: Retained<NSTableView>,
+    none: Retained<NSTextField>,
     all: RefCell<Vec<PathBuf>>,
     shown: RefCell<Vec<PathBuf>>,
 }
@@ -87,6 +88,24 @@ define_class!(
             true
         }
 
+        // Escape is taken here, before the field, the list or an input method
+        // see it, so it closes the panel whatever is in front (#80).
+        #[unsafe(method(sendEvent:))]
+        fn send(&self, e: &NSEvent) {
+            if e.r#type() == NSEventType::KeyDown && closes(e.keyCode(), e.modifierFlags()) && !self.composing() {
+                self.orderOut(None);
+                return;
+            }
+            // SAFETY: the same call, passed on.
+            let _: () = unsafe { msg_send![super(self), sendEvent: e] };
+        }
+
+        // Command-Period, and Escape from anything that passes it on.
+        #[unsafe(method(cancelOperation:))]
+        fn cancel(&self, _s: Option<&AnyObject>) {
+            self.orderOut(None);
+        }
+
         #[unsafe(method(resignKeyWindow))]
         fn resign(&self) {
             // SAFETY: the same call, passed on.
@@ -102,7 +121,13 @@ thread_local! {
 
 impl Quick {
     fn make(mtm: MainThreadMarker) -> Retained<Quick> {
-        let q = Quick::alloc(mtm).set_ivars(Ivars { field: NSTextField::new(mtm), list: NSTableView::new(mtm), all: RefCell::default(), shown: RefCell::default() });
+        let q = Quick::alloc(mtm).set_ivars(Ivars {
+            field: NSTextField::new(mtm),
+            list: NSTableView::new(mtm),
+            none: NSTextField::labelWithString(ns_string!(""), mtm),
+            all: RefCell::default(),
+            shown: RefCell::default(),
+        });
         let frame = NSRect::new(NSPoint::ZERO, NSSize::new(WIDE, 56.0 + ROW * 9.0));
         let style = NSWindowStyleMask::Titled | NSWindowStyleMask::FullSizeContentView | NSWindowStyleMask::NonactivatingPanel;
         // SAFETY: the designated initialiser; the panel is kept, not released on close.
@@ -146,9 +171,16 @@ impl Quick {
         s.setAutohidesScrollers(true);
         s.setDrawsBackground(false);
         s.setDocumentView(Some(l));
+        let none = &i.none;
+        none.setFont(Some(&NSFont::systemFontOfSize(15.0)));
+        none.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        none.setAlignment(NSTextAlignment::Center);
+        none.setFrame(NSRect::new(NSPoint::new(20.0, ROW * 9.0 - 60.0), NSSize::new(WIDE - 40.0, 22.0)));
+        none.setHidden(true);
         if let Some(v) = q.contentView() {
             v.addSubview(f);
             v.addSubview(&s);
+            v.addSubview(none);
         }
         q
     }
@@ -174,6 +206,13 @@ impl Quick {
         true
     }
 
+    /// Whether an input method is part way through a word in the field, when
+    /// Escape is its to take back.
+    fn composing(&self) -> bool {
+        // SAFETY: the field's editor is a text view, which answers this.
+        self.ivars().field.currentEditor().is_some_and(|e| unsafe { msg_send![&*e, hasMarkedText] })
+    }
+
     fn sift(&self) {
         let i = self.ivars();
         let words = i.field.stringValue().to_string();
@@ -190,6 +229,9 @@ impl Quick {
         // The order they came in decides between equals: recent files first.
         hits.sort_by_key(|h| -h.0);
         hits.truncate(60);
+        let said = note(&words, hits.len());
+        i.none.setStringValue(&NSString::from_str(said.unwrap_or_default()));
+        i.none.setHidden(said.is_none());
         i.shown.replace(hits.into_iter().map(|h| h.1).collect());
         i.list.reloadData();
         i.list.selectRowIndexes_byExtendingSelection(&NSIndexSet::indexSetWithIndex(0), false);
@@ -203,6 +245,19 @@ impl Quick {
             app::open(&p);
         }
     }
+}
+
+/// Whether a key press closes the panel: Escape, with no modifier but
+/// Caps Lock.
+fn closes(key: u16, mods: NSEventModifierFlags) -> bool {
+    const ESCAPE: u16 = 53;
+    key == ESCAPE && (mods & NSEventModifierFlags::DeviceIndependentFlagsMask & !NSEventModifierFlags::CapsLock).is_empty()
+}
+
+/// What the panel says in place of the list: something only when letters
+/// were typed and no file fits them.
+fn note(words: &str, found: usize) -> Option<&'static str> {
+    (found == 0 && !words.trim().is_empty()).then_some("No matches")
 }
 
 pub fn show(mtm: MainThreadMarker) {
@@ -243,6 +298,74 @@ pub fn test(words: &str) -> Vec<String> {
         let Some(q) = q else { return Vec::new() };
         q.ivars().field.setStringValue(&NSString::from_str(words));
         q.sift();
-        q.ivars().shown.borrow().iter().take(5).map(|p| p.display().to_string()).collect()
+        let mut out: Vec<String> = q.ivars().shown.borrow().iter().take(5).map(|p| p.display().to_string()).collect();
+        if !q.ivars().none.isHidden() {
+            out.push(format!("note: {}", q.ivars().none.stringValue()));
+        }
+        out
     })
+}
+
+/// Sends a real Escape key press to the panel, with the field or the list in
+/// front (`on`), and says whether the panel was showing before and after.
+#[cfg(feature = "dev")]
+pub fn test_escape(on: &str) -> (bool, bool) {
+    PANEL.with_borrow(|q| {
+        let Some(q) = q else { return (false, false) };
+        q.orderBack(None);
+        if on.starts_with("list") {
+            q.makeFirstResponder(Some(&q.ivars().list));
+        } else {
+            q.makeFirstResponder(Some(&q.ivars().field));
+        }
+        let before = q.isVisible();
+        let c = ns_string!("\u{1b}");
+        let e = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+            NSEventType::KeyDown,
+            NSPoint::ZERO,
+            NSEventModifierFlags::empty(),
+            NSProcessInfo::processInfo().systemUptime(),
+            q.windowNumber(),
+            None,
+            c,
+            c,
+            false,
+            53,
+        );
+        if on.ends_with("app") {
+            // Through the app, as a key typed would come: the panel key.
+            q.makeKeyWindow();
+            NSApplication::sharedApplication(q.mtm()).sendEvent(&e.unwrap());
+        } else {
+            q.sendEvent(&e.unwrap());
+        }
+        (before, q.isVisible())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escape_closes_with_no_modifier_or_caps_lock() {
+        assert!(closes(53, NSEventModifierFlags::empty()));
+        assert!(closes(53, NSEventModifierFlags::CapsLock));
+    }
+
+    #[test]
+    fn other_keys_and_modified_escape_do_not_close() {
+        assert!(!closes(36, NSEventModifierFlags::empty()));
+        assert!(!closes(125, NSEventModifierFlags::empty()));
+        assert!(!closes(53, NSEventModifierFlags::Option));
+        assert!(!closes(53, NSEventModifierFlags::Command));
+    }
+
+    #[test]
+    fn no_matches_only_when_letters_find_nothing() {
+        assert_eq!(note("zzq", 0), Some("No matches"));
+        assert_eq!(note("zzq", 3), None);
+        assert_eq!(note("", 0), None);
+        assert_eq!(note("   ", 0), None);
+    }
 }

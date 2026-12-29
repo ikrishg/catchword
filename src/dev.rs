@@ -610,6 +610,8 @@ fn step(cmd: &str, rest: &str) -> f64 {
         }
         "quick" => crate::quick::show(mtm),
         "letters" => println!("{:#?}", crate::quick::test(rest)),
+        // `escape field` or `escape list`: shown before, shown after.
+        "escape" => println!("escape on {rest}: {:?}", crate::quick::test_escape(rest)),
         "focus" => {
             app::focus_all(rest == "on");
             println!("focus {rest}: {}", p.shown());
