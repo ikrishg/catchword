@@ -56,6 +56,12 @@ pub enum Cmd {
     MoveRow(bool),
     MoveColumn(bool),
     Align(Option<Align>),
+    /// The table made this many rows under its heading and this many columns:
+    /// rows and columns added or taken away at the end and the right.
+    Resize {
+        rows: usize,
+        columns: usize,
+    },
 }
 
 struct Text<'a> {
@@ -1420,6 +1426,28 @@ fn table(t: &Text, sel: Range<usize>, cmd: Cmd) -> Option<Change> {
             });
             col = to;
         }
+        Cmd::Resize { rows: body, columns } => {
+            let columns = columns.max(1);
+            if (body, columns) == (rows.len() - 2, tb.aligns.len()) {
+                return None;
+            }
+            if columns != tb.aligns.len() {
+                for (n, r) in rows.iter_mut().enumerate() {
+                    r.was = None;
+                    r.cells.resize(columns, if n == 1 { "---".into() } else { String::new() });
+                }
+            }
+            let lead = leads[leads.len() - 1].clone();
+            rows.resize_with(body + 2, || Row { cells: vec![String::new(); columns], was: None });
+            leads.resize(body + 2, lead);
+            if row >= rows.len() {
+                row = rows.len() - 1;
+            }
+            if row == 1 {
+                row = 0;
+            }
+            col = col.min(columns - 1);
+        }
         Cmd::Align(a) => {
             rows[1].was = None;
             rows[1].cells[col] = match a {
@@ -1455,6 +1483,25 @@ fn table(t: &Text, sel: Range<usize>, cmd: Cmd) -> Option<Change> {
         }
     }
     Some(Change { range, new, select: at..at })
+}
+
+/// The rows under the heading and the columns of the table at `line`.
+pub fn table_size(p: &Parsed, line: usize) -> Option<(usize, usize)> {
+    let tb = p.tables.iter().find(|b| b.lines.contains(&line))?;
+    Some((tb.lines.len() - 2, tb.aligns.len()))
+}
+
+/// Whether making the table at `line` `rows` under its heading by `columns`
+/// would take away a cell with something in it.
+pub fn resize_drops(text: &str, p: &Parsed, line: usize, rows: usize, columns: usize) -> bool {
+    let Some(tb) = p.tables.iter().find(|b| b.lines.contains(&line)) else { return false };
+    let u: Vec<u16> = text.encode_utf16().collect();
+    let columns = columns.max(1);
+    tb.lines.clone().enumerate().filter(|(n, _)| *n != 1).any(|(n, i)| {
+        let (l, s) = (&p.lines[i], p.starts[i]);
+        let gone = |k: usize| n >= rows + 2 || (columns != tb.aligns.len() && k >= columns);
+        l.cells.iter().enumerate().any(|(k, c)| gone(k) && !String::from_utf16_lossy(&u[s + c.inner.start..s + c.inner.end]).trim().is_empty())
+    })
 }
 
 fn run_delete(t: &Text, tb: &Table) -> Option<Change> {
@@ -1865,6 +1912,37 @@ mod tests {
         assert_eq!(go("a | b\n-|-\n1^", Cmd::Row { below: true }), "a | b\n-|-\n1\n| ^ |  |");
     }
 
+    #[test]
+    fn a_table_takes_a_new_size_at_its_end_and_right() {
+        let grow = |src: &str, rows, columns| go(src, Cmd::Resize { rows, columns });
+        assert_eq!(grow(T, 3, 3), "x\n\n| a | b |  |\n| --- | :-: | --- |\n| 1 | ^2 |  |\n| 3 | `4\\|` |  |\n|  |  |  |\n");
+        assert_eq!(grow(T, 1, 1), "x\n\n| a |\n| --- |\n| ^1 |\n");
+        // Rows only: the others keep their spaces.
+        assert_eq!(grow("|a|b|\n|--|--|\n| ^1 |  2 |", 2, 2), "|a|b|\n|--|--|\n| ^1 |  2 |\n|  |  |");
+        // The cursor in a row that goes moves to the last one left.
+        assert_eq!(grow("| a |\n| - |\n| 1 |\n| ^2 |", 1, 1), "| a |\n| - |\n| ^1 |");
+        assert_eq!(grow("| a |\n| - |\n| ^1 |", 0, 1), "| ^a |\n| - |");
+        // Each new row is written behind the marks of its quote.
+        assert_eq!(grow("> | ^a |\n> | - |", 1, 1), "> | ^a |\n> | - |\n> |  |");
+        assert_eq!(grow(T, 2, 2), "none");
+        assert_eq!(grow(T, 2, 0), "x\n\n| a |\n| --- |\n| ^1 |\n| 3 |\n");
+    }
+
+    #[test]
+    fn a_smaller_table_knows_what_it_would_lose() {
+        let p = parse(T);
+        assert_eq!(table_size(&p, 4), Some((2, 2)));
+        assert_eq!(table_size(&p, 0), None);
+        assert!(!resize_drops(T, &p, 2, 2, 2));
+        assert!(!resize_drops(T, &p, 2, 5, 9));
+        assert!(resize_drops(T, &p, 2, 1, 2));
+        assert!(resize_drops(T, &p, 2, 2, 1));
+        let e = "| a |  |\n| - | - |\n| 1 |   |\n|  |  |";
+        let p = parse(e);
+        assert!(!resize_drops(e, &p, 0, 1, 1));
+        assert!(resize_drops(e, &p, 0, 0, 1));
+    }
+
     /// Every command on every place of a hard text gives a valid change.
     #[test]
     fn tables_keep_what_a_command_does_not_change() {
@@ -2123,6 +2201,8 @@ mod tests {
                 Cmd::Align(Some(Align::Center)),
                 Cmd::MoveColumn(false),
                 Cmd::Align(None),
+                Cmd::Resize { rows: 1, columns: 4 },
+                Cmd::Resize { rows: 0, columns: 1 },
             ];
             for a in 0..=u.len() {
                 for z in [a, (a + 7).min(u.len()), u.len()] {

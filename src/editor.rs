@@ -58,6 +58,33 @@ fn hide_key() -> &'static NSString {
     ns_string!("CatchwordHide")
 }
 
+/// The far corner of the table with the cursor, in the view: the table's
+/// edges, the room of one column and one row, and its size as rows under the
+/// heading and columns.
+#[derive(Clone, Copy)]
+struct Corner {
+    left: f64,
+    right: f64,
+    top: f64,
+    bottom: f64,
+    column: f64,
+    row: f64,
+    size: (usize, usize),
+    rtl: bool,
+}
+
+/// The handle drawn at a table's far corner.
+fn corner_rect(h: &Corner) -> NSRect {
+    let x = if h.rtl { h.left - 10.0 } else { h.right + 2.0 };
+    NSRect::new(NSPoint::new(x, h.bottom - 4.0), NSSize::new(8.0, 8.0))
+}
+
+/// A point on the handle, or near enough to take it.
+fn on_corner(h: &Corner, at: NSPoint) -> bool {
+    let r = corner_rect(h);
+    (r.origin.x - 4.0..=r.origin.x + r.size.width + 4.0).contains(&at.x) && (r.origin.y - 4.0..=r.origin.y + r.size.height + 4.0).contains(&at.y)
+}
+
 #[derive(Clone, Default, PartialEq)]
 struct Geo {
     lines: Range<usize>,
@@ -145,6 +172,10 @@ pub struct Core {
     narrow: Cell<bool>,
     pressed: Cell<Option<usize>>,
     pressing: Cell<bool>,
+    /// The size a table's corner is being dragged to: rows under its heading, and columns.
+    sizing: Cell<Option<(usize, usize)>>,
+    /// Where the corner of the table with the cursor was last drawn.
+    corner: Cell<Option<NSRect>>,
     tick: Cell<Option<(usize, Instant)>>,
     styles: RefCell<HashMap<u32, Retained<NSParagraphStyle>>>,
     widths: RefCell<HashMap<(bool, bool, u16), f64>>,
@@ -1203,6 +1234,14 @@ fn spread(natural: &[f64], least: &[f64], cap: f64) -> Vec<f64> {
     natural.iter().zip(least).map(|(n, l)| n.min(cap.max(*l)).max(n.min(READABLE)).ceil()).collect()
 }
 
+/// How many rows or columns a drag of `by` points makes of `from`, at `step`
+/// points each: one more or one fewer once the drag is past half of one,
+/// never fewer than `least` nor more than `most`.
+fn snap(from: usize, by: f64, step: f64, least: usize, most: usize) -> usize {
+    let n = if step > 0.0 { from as f64 + (by / step).round() } else { from as f64 };
+    (n.max(0.0) as usize).clamp(least, most)
+}
+
 /// How far a table `wide` across is scrolled in a frame `view` across: never past either end.
 fn clamp_shift(shift: f64, wide: f64, view: f64) -> f64 {
     shift.clamp(0.0, (wide - view).max(0.0))
@@ -2178,6 +2217,7 @@ define_class!(
         fn draw(&self, r: NSRect) {
             // SAFETY: the same call, passed on.
             let _: () = unsafe { msg_send![super(self), drawRect: r] };
+            self.draw_corner();
         }
 
         #[unsafe(method(beginPageInRect:atPlacement:))]
@@ -2216,6 +2256,10 @@ define_class!(
             }
             if let Some((ch, r)) = self.box_at(at) {
                 self.press(ch, r);
+                return;
+            }
+            if let Some(h) = self.corner().filter(|h| on_corner(h, at)) {
+                self.drag_corner(h, at);
                 return;
             }
             if e.modifierFlags().contains(NSEventModifierFlags::Command)
@@ -2341,6 +2385,11 @@ define_class!(
 
         #[unsafe(method(mouseMoved:))]
         fn mouse_moved(&self, e: &NSEvent) {
+            let at = self.convertPoint_fromView(e.locationInWindow(), None);
+            if self.corner().is_some_and(|h| on_corner(&h, at)) {
+                NSCursor::crosshairCursor().set();
+                return;
+            }
             if self.box_at(self.convertPoint_fromView(e.locationInWindow(), None)).is_some() {
                 NSCursor::arrowCursor().set();
                 return;
@@ -2435,7 +2484,9 @@ define_class!(
 
         #[unsafe(method(newTable:))]
         fn new_table(&self, _s: Option<&AnyObject>) {
-            self.command(catchword::edit::Cmd::NewTable(3, 3), "Table");
+            if let Some((rows, columns)) = crate::window::ask_table_size(self.mtm()) {
+                self.command(catchword::edit::Cmd::NewTable(rows, columns), "Table");
+            }
         }
 
         #[unsafe(method(selectStyled:))]
@@ -3560,6 +3611,7 @@ impl TextView {
     /// Shows the marks of the line the cursor is in and hides the last one's.
     fn update_active(&self) {
         let core = self.ivars();
+        self.corner_moved();
         // While an edit is under way, `refresh` follows and does this.
         if core.tracking.get() || core.styled.borrow().is_some() || self.composing() {
             return;
@@ -3808,6 +3860,119 @@ impl TextView {
         let i = p.line_at(ch);
         let rel = ch - p.starts[i];
         p.lines[i].runs.iter().find(|r| r.range.contains(&rel)).and_then(|r| r.link.clone())
+    }
+
+    /// The table that holds the cursor, for the handle at its far corner.
+    fn corner(&self) -> Option<Corner> {
+        let core = self.ivars();
+        if !self.isEditable() || core.source.get() || self.is_long() || core.wide.get().is_some() {
+            return None;
+        }
+        let p = core.parsed();
+        let line = p.line_at(self.sel().location);
+        let (t, g) = core.geo(line)?;
+        let g = &t[g];
+        let (rows, columns) = catchword::edit::table_size(&p, line)?;
+        let lm = self.layout();
+        let o = self.textContainerOrigin();
+        let mut x0 = g.x.iter().copied().fold(f64::MAX, f64::min);
+        let mut x1 = g.x.iter().zip(&g.w).map(|(x, w)| x + w).fold(x0, f64::max);
+        if g.scrolls() {
+            (x0, x1) = (x0.max(g.left), x1.min(g.left + g.view));
+        }
+        let last = g.lines.end - 1;
+        let top = lm.frag(p.starts[g.lines.start]).origin.y + o.y;
+        let bottom = lm.row_bottom(p.starts[last], &p.lines[last], core.pad()) + o.y;
+        // Narrow columns would turn a small move into many; a step is never under 60 pt.
+        let column = (g.w.iter().sum::<f64>() / columns.max(1) as f64).max(60.0);
+        let row = ((bottom - top) / (rows + 1) as f64).max(1.0);
+        Some(Corner { left: x0 + o.x, right: x1 + o.x, top, bottom, column, row, size: (rows, columns), rtl: g.rtl })
+    }
+
+    /// The middle of the handle at the corner of the table with the cursor, and
+    /// that table's size, for scripts.
+    pub fn corner_at(&self) -> Option<(NSPoint, (usize, usize))> {
+        self.corner().map(|h| {
+            let r = corner_rect(&h);
+            (NSPoint::new(r.origin.x + r.size.width / 2.0, r.origin.y + r.size.height / 2.0), h.size)
+        })
+    }
+
+    /// Redraws where the corner was and where it is now.
+    fn corner_moved(&self) {
+        let now = self.corner().map(|h| corner_rect(&h));
+        if let Some(r) = self.ivars().corner.replace(now) {
+            self.setNeedsDisplayInRect(r);
+        }
+        if let Some(r) = now {
+            self.setNeedsDisplayInRect(r);
+        }
+    }
+
+    /// The handle at a table's corner, and while it is dragged, the size it will take.
+    fn draw_corner(&self) {
+        let core = self.ivars();
+        let Some(h) = self.corner() else { return };
+        let c = colors();
+        c.soft.setFill();
+        NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(corner_rect(&h), 2.0, 2.0).fill();
+        let Some((rows, columns)) = core.sizing.get() else { return };
+        let grow = |now: f64, to: usize, was: usize, step: f64| (now + (to as f64 - was as f64) * step).max(step);
+        let w = grow(h.right - h.left, columns, h.size.1, h.column);
+        let x = if h.rtl { h.right - w } else { h.left };
+        let r = NSRect::new(NSPoint::new(x, h.top), NSSize::new(w, grow(h.bottom - h.top, rows, h.size.0, h.row)));
+        c.red.setStroke();
+        let path = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(r, 3.0, 3.0);
+        path.setLineWidth(1.5);
+        path.stroke();
+        let f = font(core.size.get() * 0.75, TEXT);
+        let words = format!("{columns} × {}", rows + 1);
+        text(&words, NSPoint::new(if h.rtl { x } else { x + w - theme::text_width(&NSString::from_str(&words), &f) }, r.origin.y + r.size.height + 4.0), &f, &c.red);
+    }
+
+    /// Follows the pointer from press to release on a table's corner, and
+    /// gives the table the size it was let go at, as one change.
+    fn drag_corner(&self, h: Corner, from: NSPoint) {
+        let core = self.ivars();
+        let Some(w) = self.window() else { return };
+        let mut size = h.size;
+        loop {
+            core.sizing.set(Some(size));
+            self.setNeedsDisplayInRect(self.visibleRect());
+            let mask = NSEventMask::LeftMouseUp | NSEventMask::LeftMouseDragged;
+            let Some(e) = w.nextEventMatchingMask(mask) else { break };
+            let q = self.convertPoint_fromView(e.locationInWindow(), None);
+            let dx = if h.rtl { from.x - q.x } else { q.x - from.x };
+            size = (snap(h.size.0, q.y - from.y, h.row, 0, 500), snap(h.size.1, dx, h.column, 1, 60));
+            if e.r#type() == NSEventType::LeftMouseUp {
+                break;
+            }
+        }
+        core.sizing.set(None);
+        self.setNeedsDisplayInRect(self.visibleRect());
+        if size != h.size {
+            self.resize_table(size.0, size.1);
+        }
+    }
+
+    /// Makes the table with the cursor a new size, asking first if a cell with
+    /// something in it would go.
+    pub fn resize_table(&self, rows: usize, columns: usize) -> bool {
+        let p = self.parsed();
+        let line = p.line_at(self.sel().location);
+        if catchword::edit::resize_drops(&self.text(), &p, line, rows, columns) {
+            let a = NSAlert::new(self.mtm());
+            a.setMessageText(ns_string!("Take away cells with something in them?"));
+            a.setInformativeText(ns_string!("The rows and columns that go are not all empty."));
+            a.addButtonWithTitle(ns_string!("Take Away"));
+            a.addButtonWithTitle(ns_string!("Cancel"));
+            if a.runModal() != NSAlertFirstButtonReturn {
+                return false;
+            }
+        }
+        let done = self.command(catchword::edit::Cmd::Resize { rows, columns }, "Table Size");
+        self.corner_moved();
+        done
     }
 
     /// Follows the pointer from press to release on a checkbox.
@@ -4261,7 +4426,7 @@ fn right_click(sel: std::ops::Range<usize>, at: usize, selected: &str) -> std::o
 
 #[cfg(test)]
 mod tests {
-    use super::{READABLE, bare_end, blank_height, carry, cell_at, clamp_shift, fit, reveal, right_click, spread};
+    use super::{READABLE, bare_end, blank_height, carry, cell_at, clamp_shift, fit, reveal, right_click, snap, spread};
 
     #[test]
     fn a_right_click_beside_a_line_puts_the_cursor_at_its_end() {
@@ -4330,6 +4495,18 @@ mod tests {
         let w = spread(&[90.0], &[30.0], 300.0);
         assert_eq!(w, vec![90.0]);
         assert_eq!(spread(&[200.0], &[40.0], 50.0), vec![READABLE]);
+    }
+
+    #[test]
+    fn a_dragged_corner_snaps_to_whole_rows_and_columns_within_limits() {
+        assert_eq!(snap(3, 0.0, 80.0, 1, 50), 3);
+        assert_eq!(snap(3, 39.0, 80.0, 1, 50), 3);
+        assert_eq!(snap(3, 41.0, 80.0, 1, 50), 4);
+        assert_eq!(snap(3, 250.0, 80.0, 1, 50), 6);
+        assert_eq!(snap(3, -130.0, 80.0, 1, 50), 1);
+        assert_eq!(snap(3, -1e4, 80.0, 0, 50), 0);
+        assert_eq!(snap(3, 1e6, 80.0, 1, 50), 50);
+        assert_eq!(snap(2, 500.0, 0.0, 1, 50), 2);
     }
 
     #[test]

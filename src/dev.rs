@@ -162,6 +162,16 @@ fn step(cmd: &str, rest: &str) -> f64 {
             click(at);
         }
         "click" => click(v.point_of(n()[0] as usize)),
+        "corner" => println!("corner {:?}", v.corner_at().map(|(p, size)| ((p.x.round(), p.y.round()), size))),
+        "dragcorner" => {
+            // Presses the corner of the table with the cursor and lets go `dx` and `dy` from it.
+            let Some((at, _)) = v.corner_at() else { return 0.0 };
+            let d = n();
+            let to = v.convertPoint_toView(NSPoint::new(at.x + d[0], at.y + d[1]), None);
+            app.postEvent_atStart(&mouse(w, NSEventType::LeftMouseDragged, to), false);
+            app.postEvent_atStart(&mouse(w, NSEventType::LeftMouseUp, to), false);
+            v.mouseDown(&mouse(w, NSEventType::LeftMouseDown, v.convertPoint_toView(at, None)));
+        }
         "clickon" => {
             let t = v.text();
             let i = t.find(rest).unwrap();
