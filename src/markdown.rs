@@ -584,48 +584,49 @@ enum Open {
 }
 
 /// The inline styles whose marks come in pairs around the words they style.
-const PAIRED: u16 = BOLD | ITALIC | STRIKE | HILITE | UNDER | LINK | CODE | KEY | SUP | SUB;
+const PAIRED: u16 = BOLD | ITALIC | STRIKE | HILITE | UNDER | LINK | CODE | KEY | SUP | SUB | IMAGE;
 
 /// The link that holds `rel`, including its marks.
 pub fn link_span(l: &Line, rel: usize) -> Option<Range<usize>> {
     l.runs.iter().find(|r| r.flags & LINK != 0 && r.range.start <= rel && rel <= r.range.end).map(|r| r.range.clone())
 }
 
-/// Whether the pair mark at `rel` shows while the cursor stands at `caret` in
-/// the same line: only the marks of a span the cursor is in or touches do. A
-/// heading's `#`s and other marks that are not a pair show with the line.
-pub fn pair_live(l: &Line, rel: usize, caret: usize) -> bool {
+/// Whether `caret` is in `span` or beside it. A caret parked after a trailing
+/// mark is past the span, not on it.
+fn on_span(span: &Range<usize>, caret: usize, len: usize) -> bool {
+    span.start <= caret && caret <= span.end && (caret < span.end || span.end < len)
+}
+
+/// The span of the pair mark at `rel`, including its marks. None when `rel` is
+/// not a pair mark, so a heading's `#`s stay with the line.
+pub fn pair_span(l: &Line, rel: usize) -> Option<Range<usize>> {
     let runs = &l.runs;
-    let Some(n) = runs.iter().position(|r| r.flags & MARK != 0 && r.range.contains(&rel)) else { return true };
+    let n = runs.iter().position(|r| r.flags & MARK != 0 && r.range.contains(&rel))?;
     let s = runs[n].flags & !MARK;
     if s == 0 {
-        // A link's brackets are marks of their own; they show only on the link.
-        return link_span(l, rel).is_none_or(|r| r.start <= caret && caret <= r.end);
+        return link_span(l, rel);
     }
     if s & !PAIRED != 0 {
-        return true;
+        return None;
     }
     // Pair marks of this style in the order they appear. Plain text is often
     // missing from runs, so a closer must not look at the next styled run.
     let flags = MARK | s;
     let same: Vec<usize> = runs.iter().enumerate().filter(|(_, r)| r.flags == flags).map(|(i, _)| i).collect();
-    let Some(k) = same.iter().position(|&i| i == n) else { return true };
+    let k = same.iter().position(|&i| i == n)?;
     let partner = if k % 2 == 0 { k.checked_add(1) } else { Some(k - 1) };
-    let span = partner.and_then(|p| same.get(p)).map(|&p| {
+    partner.and_then(|p| same.get(p)).map(|&p| {
         let (a, b) = if n <= p { (n, p) } else { (p, n) };
         runs[a].range.start..runs[b].range.end
-    });
-    // Marks of other spans that start or end at the same place go with it.
-    let flush = |mut r: Range<usize>| {
-        while let Some(p) = runs.iter().find(|p| p.flags & MARK != 0 && p.range.end == r.start) {
-            r.start = p.range.start;
-        }
-        while let Some(p) = runs.iter().find(|p| p.flags & MARK != 0 && p.range.start == r.end) {
-            r.end = p.range.end;
-        }
-        r
-    };
-    span.map(flush).is_none_or(|r| r.start <= caret && caret <= r.end)
+    })
+}
+
+/// Whether the pair mark at `rel` shows while the cursor stands at `caret` in
+/// the same line: only the marks of a span the cursor is in or touches do. A
+/// heading's `#`s and other marks that are not a pair show with the line.
+/// Nested marks stay with their own span.
+pub fn pair_live(l: &Line, rel: usize, caret: usize) -> bool {
+    pair_span(l, rel).is_none_or(|r| on_span(&r, caret, l.len))
 }
 
 pub fn parse(text: &str) -> Parsed {
@@ -1821,9 +1822,38 @@ mod tests {
         let marks: Vec<usize> = l.runs.iter().filter(|r| r.flags & MARK != 0).map(|r| r.range.start).collect();
         assert_eq!(marks.len(), 4);
         assert!(marks.iter().all(|m| !pair_live(l, *m, 12)));
-        for c in [0, 3, 4, 7] {
-            assert!(marks.iter().all(|m| pair_live(l, *m, c)), "caret {c}");
-        }
+        // Nested marks stay with their own span: the outer italic at 0, both on x.
+        let shown = |c| marks.iter().map(|m| pair_live(l, *m, c)).collect::<Vec<_>>();
+        assert_eq!(shown(0), [true, false, false, true]);
+        assert!(shown(3).iter().all(|x| *x), "on x");
+        assert_eq!(shown(7), [true, false, false, true]);
+    }
+
+    #[test]
+    fn inline_source_shows_only_for_the_span_the_caret_is_on() {
+        let p = parse("**<kbd>S</kbd>**");
+        let l = &p.lines[0];
+        let marks: Vec<(usize, u16)> = l.runs.iter().filter(|r| r.flags & MARK != 0).map(|r| (r.range.start, r.flags & !MARK)).collect();
+        let shown = |c| marks.iter().map(|(m, _)| pair_live(l, *m, c)).collect::<Vec<_>>();
+        assert_eq!(shown(0), [true, false, false, true], "on the bold marks");
+        assert!(shown(7).iter().all(|x| *x), "on the key");
+        let p = parse("hello <kbd>S</kbd>");
+        let l = &p.lines[0];
+        let marks: Vec<usize> = l.runs.iter().filter(|r| r.flags & MARK != 0).map(|r| r.range.start).collect();
+        assert!(marks.iter().all(|m| pair_live(l, *m, 11)), "on the key");
+        assert!(marks.iter().all(|m| !pair_live(l, *m, l.len)), "after the last tag");
+        let p = parse("see ![alt](pic.png) here");
+        let l = &p.lines[0];
+        let marks: Vec<usize> = l.runs.iter().filter(|r| r.flags & MARK != 0).map(|r| r.range.start).collect();
+        assert!(marks.iter().all(|m| !pair_live(l, *m, 1)), "on see");
+        assert!(marks.iter().all(|m| pair_live(l, *m, 6)), "on the picture");
+        let p = parse("# Heading hashes stay");
+        let l = &p.lines[0];
+        assert!(pair_live(l, 0, 4), "heading hashes stay with the active heading");
+        let p = parse("[Catchword](https://krishg.com)");
+        let l = &p.lines[0];
+        let marks: Vec<usize> = l.runs.iter().filter(|r| r.flags & MARK != 0).map(|r| r.range.start).collect();
+        assert!(marks.iter().all(|m| !pair_live(l, *m, l.len)), "after a trailing link");
     }
 
     #[test]
