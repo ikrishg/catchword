@@ -691,6 +691,13 @@ fn step(cmd: &str, rest: &str) -> f64 {
         }
         "dump" => std::fs::write(rest, v.whole().whole()).unwrap(),
         "text" => println!("{:?}", v.whole().whole()),
+        "encoding" => {
+            // `encoding Name` reopens as that, as the File menu does.
+            if !rest.is_empty() {
+                p.reopen_as(rest);
+            }
+            println!("encoding {}", p.encoding().name());
+        }
         "paste" => {
             let none = None::<&objc2::runtime::AnyObject>;
             // SAFETY: the view answers both, as it does from the menu.

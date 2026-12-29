@@ -688,6 +688,14 @@ define_class!(
             }
         }
 
+        #[unsafe(method(reopenEncoding:))]
+        fn reopen_encoding(&self, i: &NSMenuItem) {
+            let what = i.representedObject().and_then(|o| o.downcast::<NSString>().ok());
+            if let (Some(p), Some(w)) = (front(), what) {
+                p.reopen_as(&w.to_string());
+            }
+        }
+
         #[unsafe(method(importFile:))]
         fn import_file(&self, _s: Option<&AnyObject>) {
             let p = NSOpenPanel::openPanel(self.mtm());
@@ -892,6 +900,12 @@ define_class!(
                     p.is_some()
                 }
                 Some(a) if a == sel!(reopenClosed:) => CLOSED.with_borrow(|c| !c.is_empty()),
+                Some(a) if a == sel!(reopenEncoding:) => {
+                    let p = front().filter(|p| !p.is_draft());
+                    let what = i.representedObject().and_then(|o| o.downcast::<NSString>().ok()).map(|w| w.to_string());
+                    on(p.as_ref().is_some_and(|p| what.as_deref() == Some(p.encoding().name())));
+                    p.is_some()
+                }
                 Some(a) if [sel!(renameFile:), sel!(moveFile:), sel!(duplicateFile:)].contains(&a) => front().is_some_and(|p| !p.is_draft()),
                 Some(a)
                     if [sel!(outline:), sel!(countWords:), sel!(saveNow:), sel!(saveAs:), sel!(addPicture:), sel!(printFile:), sel!(closeAllTabs:), sel!(showInFinder:)].contains(&a) =>
@@ -983,6 +997,14 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
     add(&m, "Duplicate", sel!(duplicateFile:), "");
     add(&m, "Rename…", sel!(renameFile:), "");
     add(&m, "Move To…", sel!(moveFile:), "");
+    line(&m);
+    let (ci, cm) = menu("Reopen with Encoding");
+    for e in catchword::encoding::ALL {
+        let i = add(&cm, e.name(), sel!(reopenEncoding:), "");
+        // SAFETY: a string, as `reopenEncoding:` expects.
+        unsafe { i.setRepresentedObject(Some(&NSString::from_str(e.name()))) };
+    }
+    m.addItem(&ci);
     line(&m);
     add(&m, "Show in Finder", sel!(showInFinder:), "");
     add(&m, "Kept Versions", sel!(showKept:), "");

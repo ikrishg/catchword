@@ -5,6 +5,7 @@ use crate::pictures::{is_picture, percent_encode, relative};
 use crate::side::{Show, Side};
 use crate::theme::{TEXT, colors, font};
 use catchword::doc::{Change, Doc, Locked, Saved};
+use catchword::encoding::Encoding;
 use catchword::markdown::{Marker, front_matter, words, words_in};
 use catchword::watch::{Seen, Watch, watch};
 use objc2::rc::Retained;
@@ -1405,7 +1406,8 @@ impl Page {
             self.save_in(0.5);
             return false;
         }
-        if self.stuck.get() == Some(Stuck::Failed) {
+        let failed = self.stuck.get() == Some(Stuck::Failed);
+        if failed {
             self.stuck.set(None);
         }
         if self.stuck.get().is_some() {
@@ -1419,6 +1421,10 @@ impl Page {
         match r {
             Ok(Saved::Written | Saved::Unchanged) => {
                 self.since.set(None);
+                if failed {
+                    // Why it failed before is no longer so.
+                    self.show("");
+                }
                 // The full comparison is made now, and not after the next key.
                 self.doc.borrow().changed(&text);
                 self.set_edited(false);
@@ -1436,6 +1442,10 @@ impl Page {
             Ok(Saved::Locked) => {
                 self.show_lock();
                 self.hold(Stuck::Failed, "This file is read only, so your change isn’t saved.");
+                false
+            }
+            Ok(Saved::Unencodable(c)) => {
+                self.hold(Stuck::Failed, &self.cannot_hold(c));
                 false
             }
             Err(e) => {
@@ -1531,6 +1541,38 @@ impl Page {
         });
     }
 
+    fn cannot_hold(&self, c: char) -> String {
+        let name = self.doc.borrow().encoding().name();
+        format!("Not saved: {name} can’t hold “{c}” (U+{:04X}). Take it out to save; nothing else is lost.", c as u32)
+    }
+
+    /// Reads the file again in another encoding, when the guess was wrong.
+    pub fn reopen_as(&self, name: &str) {
+        let Some(enc) = Encoding::from_name(name) else { return };
+        self.view.finish_composing();
+        self.look();
+        if self.stuck.get().is_some() || self.doc.borrow().changed(&self.view.whole()) {
+            crate::app::alert("Save your changes first.", "Reopening reads the file again from the disk, and would replace them.");
+            return;
+        }
+        let t = self.doc.borrow_mut().reopen_as(enc);
+        match t {
+            Some(t) => {
+                self.view.take(&t.into());
+                self.after_take();
+                self.show_lock();
+                self.note(&format!("Reopened as {}.", enc.name()));
+            }
+            None => {
+                crate::app::alert(&format!("The file can’t be read as {}.", enc.name()), "Some of its bytes aren’t text in that encoding, or wouldn’t be saved back the same. It is left as it was.")
+            }
+        }
+    }
+
+    pub fn encoding(&self) -> Encoding {
+        self.doc.borrow().encoding()
+    }
+
     fn after_take(&self) {
         self.read_soon();
         self.set_edited(self.doc.borrow().changed(&self.view.whole()));
@@ -1547,7 +1589,7 @@ impl Page {
         if self.stuck.get().is_none() {
             match lock {
                 Some(Locked::Permission) => self.show("Read only"),
-                Some(Locked::NotUtf8) => self.show("Read only: not a UTF-8 text file"),
+                Some(Locked::NotText) => self.show("Read only: not text in an encoding Catchword knows. File > Reopen with Encoding can try one."),
                 None if self.foot.note.stringValue().to_string().starts_with("Read only") => self.show(""),
                 None => {}
             }
@@ -1651,6 +1693,7 @@ impl Page {
             }
             Ok(Saved::DiskChanged | Saved::Missing) => self.look(),
             Ok(Saved::Locked) => self.hold(Stuck::Failed, "This file is read only, so your change isn’t saved."),
+            Ok(Saved::Unencodable(c)) => self.hold(Stuck::Failed, &self.cannot_hold(c)),
             Err(e) => self.hold(Stuck::Failed, &format!("Not saved. {}.", reason(&e))),
         }
         self.window.makeFirstResponder(Some(&self.view));
