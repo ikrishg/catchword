@@ -202,6 +202,50 @@ impl TextView {
         true
     }
 
+    /// Puts the snippet whose word is before the cursor, or selected, in its
+    /// place, as one undo step. The file is read each time, so a change to it
+    /// counts at once.
+    pub fn expand_snippet(&self) -> bool {
+        if !self.isEditable() {
+            return false;
+        }
+        self.finish_composing();
+        let file = crate::app::snippets_file();
+        let all = std::fs::read_to_string(&file).map(|f| catchword::snippets::read(&f)).unwrap_or_default();
+        let (text, s) = (self.text(), self.selected());
+        let fill = |name: &str| -> Option<String> {
+            let day = NSDateFormatter::new();
+            match name {
+                "clipboard" => return Some(board().stringForType(unsafe { NSPasteboardTypeString }).map(|s| s.to_string()).unwrap_or_default()),
+                "date" | "time" => {
+                    day.setLocale(Some(&NSLocale::localeWithLocaleIdentifier(ns_string!("en_US_POSIX"))));
+                    day.setDateFormat(Some(if name == "date" { ns_string!("yyyy-MM-dd") } else { ns_string!("HH:mm") }));
+                }
+                _ => day.setDateFormat(Some(&NSString::from_str(name.strip_prefix("date:")?))),
+            }
+            Some(day.stringFromDate(&NSDate::now()).to_string())
+        };
+        let Some((range, new, cursor)) = catchword::snippets::expansion(&text, s.location..s.location + s.length, &all, fill) else {
+            NSBeep();
+            let word = if s.length > 0 { String::new() } else { catchword::snippets::word_before(&text, s.location) };
+            let said = match (all.is_empty(), word.is_empty()) {
+                (true, _) => "There are no snippets yet. Edit > Snippets > Edit Snippets… makes the file.".to_string(),
+                (false, true) => "Type a snippet’s word before the cursor, then expand it.".to_string(),
+                (false, false) => format!("No snippet is named “{word}”."),
+            };
+            if let Some(p) = crate::app::front() {
+                p.note(&said);
+            }
+            return false;
+        };
+        self.engage();
+        if !self.edit(NSRange::new(range.start, range.len()), &new, Some("Expand Snippet")) {
+            return false;
+        }
+        self.put_cursor(NSRange::new(cursor, 0));
+        true
+    }
+
     /// A link around the selection, to the address on the pasteboard if there
     /// is one.
     pub fn make_link(&self) {

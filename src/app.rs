@@ -79,6 +79,12 @@ fn support() -> PathBuf {
     home.join("Library/Application Support/Catchword")
 }
 
+/// The person's snippets: a plain file, read again at each expansion, so it
+/// can be edited anywhere and be a link into a synced folder.
+pub fn snippets_file() -> PathBuf {
+    support().join("Snippets.txt")
+}
+
 pub fn kept_folder() -> PathBuf {
     support().join("Kept Versions")
 }
@@ -788,6 +794,19 @@ define_class!(
             NSWorkspace::sharedWorkspace().openURL(&NSURL::fileURLWithPath(&NSString::from_str(&k.to_string_lossy())));
         }
 
+        #[unsafe(method(editSnippets:))]
+        fn edit_snippets(&self, _s: Option<&AnyObject>) {
+            let f = snippets_file();
+            if !f.exists() {
+                let made = f.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&f, catchword::snippets::FIRST));
+                if let Err(e) = made {
+                    alert("The snippets file can’t be made.", &e.to_string());
+                    return;
+                }
+            }
+            NSWorkspace::sharedWorkspace().openURL(&NSURL::fileURLWithPath(&NSString::from_str(&f.to_string_lossy())));
+        }
+
         #[unsafe(method(bigger:))]
         fn bigger(&self, _s: Option<&AnyObject>) {
             resize(1);
@@ -1014,6 +1033,10 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
     add(&em, "Styled Words", sel!(selectStyled:), "e").setKeyEquivalentModifierMask(M::Command | M::Control);
     add(&em, "Show Selection", sel!(centerSelectionInVisibleArea:), "j");
     m.addItem(&ei);
+    let (ni, nm) = menu("Snippets");
+    add(&nm, "Expand Snippet", sel!(expandSnippet:), "s").setKeyEquivalentModifierMask(M::Command | M::Control | M::Option);
+    add(&nm, "Edit Snippets…", sel!(editSnippets:), "");
+    m.addItem(&ni);
     line(&m);
     let (fi, fm) = menu("Find");
     for (t, tag, k, mask) in [
