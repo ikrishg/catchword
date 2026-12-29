@@ -137,11 +137,9 @@ pub fn detect(bytes: &[u8]) -> Option<(Form, String)> {
             return f.decode(bytes).map(|t| (f, t));
         }
     }
-    if let Ok(t) = std::str::from_utf8(bytes) {
-        return Some((Form::UTF8, t.to_owned()));
-    }
     // The guess is made from the start of the file, and the whole file is
-    // then held to it.
+    // then held to it. UTF-16 without a mark is looked for before UTF-8:
+    // English in UTF-16 is valid UTF-8 with a zero beside every letter.
     let sample = &bytes[..bytes.len().min(SAMPLE)];
     if let Some(e) = utf16_without_mark(&sample[..sample.len() & !1]) {
         let f = Form { enc: e, bom: false };
@@ -149,23 +147,48 @@ pub fn detect(bytes: &[u8]) -> Option<(Form, String)> {
             return Some((f, t));
         }
     }
+    if let Ok(t) = std::str::from_utf8(bytes) {
+        return Some((Form::UTF8, t.to_owned()));
+    }
     // Other files with a zero byte are not text.
     if memchr::memchr(0, bytes).is_some() {
         return None;
     }
     // A line break is never part of a letter in these encodings, so the
-    // sample ends after one.
+    // sample ends after one. With no line break, it is cut back to a letter
+    // so a split Shift JIS character cannot drop that encoding.
     let sample = if sample.len() < bytes.len() { memchr::memrchr(b'\n', sample).map_or(sample, |i| &sample[..=i]) } else { sample };
     let mut ranked: Vec<(i64, Encoding)> = [Encoding::Windows1252, Encoding::ShiftJis, Encoding::EucKr, Encoding::Gb18030, Encoding::Big5]
         .into_iter()
-        .filter_map(|e| Form { enc: e, bom: false }.decode(sample).map(|t| (score(e, &t), e)))
+        .filter_map(|e| {
+            let f = Form { enc: e, bom: false };
+            let piece = readable_prefix(f, sample)?;
+            f.decode(piece).map(|t| (score(e, &t), e))
+        })
         .collect();
     // Best first; the first of equal scores wins.
     ranked.sort_by_key(|&(s, _)| std::cmp::Reverse(s));
-    ranked.into_iter().find_map(|(_, e)| {
+    for (_, e) in ranked {
         let f = Form { enc: e, bom: false };
-        f.decode(bytes).map(|t| (f, t))
-    })
+        if let Some(t) = f.decode(bytes) {
+            return Some((f, t));
+        }
+        // A letter cut off at the end is not another encoding: opening it as
+        // Windows-1252 would mix encodings on the next save.
+        if readable_prefix(f, bytes).is_some_and(|p| p.len() < bytes.len()) {
+            return None;
+        }
+    }
+    None
+}
+
+/// The bytes if they decode, or the longest prefix that does after a letter
+/// cut off at the end (at most three bytes, as GB18030 letters are four).
+fn readable_prefix(f: Form, bytes: &[u8]) -> Option<&[u8]> {
+    if f.decode(bytes).is_some() {
+        return Some(bytes);
+    }
+    (1..=3).find_map(|n| bytes.len().checked_sub(n).map(|i| &bytes[..i]).filter(|p| f.decode(p).is_some()))
 }
 
 /// How much of a file the guess of its encoding is made from.
@@ -276,12 +299,13 @@ mod tests {
 
     #[test]
     fn utf16_with_and_without_a_mark() {
-        let t = "# Notes\n\nnaïve 日本 👩🏽‍💻\r\n";
-        for (e, bom) in [(Encoding::Utf16Le, true), (Encoding::Utf16Be, true), (Encoding::Utf16Le, false), (Encoding::Utf16Be, false)] {
-            let f = Form { enc: e, bom };
-            let b = f.encode(t).unwrap();
-            assert_eq!(form(&b), Some(f));
-            assert_eq!(f.decode(&b).as_deref(), Some(t));
+        for t in ["hello world\n", "# Notes\n\nnaïve 日本 👩🏽‍💻\r\n"] {
+            for (e, bom) in [(Encoding::Utf16Le, true), (Encoding::Utf16Be, true), (Encoding::Utf16Le, false), (Encoding::Utf16Be, false)] {
+                let f = Form { enc: e, bom };
+                let b = f.encode(t).unwrap();
+                assert_eq!(form(&b), Some(f), "{t:?} {e:?} bom={bom}");
+                assert_eq!(f.decode(&b).as_deref(), Some(t));
+            }
         }
         // Half a letter, or half a pair, is not text.
         assert_eq!(Form { enc: Encoding::Utf16Le, bom: false }.decode(b"a\0b"), None);
@@ -339,6 +363,27 @@ mod tests {
         let mut b = bytes(Encoding::EucKr, &"abc\n".repeat(SAMPLE));
         b.extend(bytes(Encoding::EucKr, "한국어\n"));
         assert!(matches!(form(&b), Some(f) if f.decode(&b).is_some()));
+    }
+
+    #[test]
+    fn a_sample_with_no_line_break_is_cut_on_a_letter() {
+        // An odd ASCII prefix so the 64 KB cut splits a two-byte letter.
+        let t = format!("a{}", "日本語".repeat(20_000));
+        assert!(!t.contains('\n'));
+        let b = bytes(Encoding::ShiftJis, &t);
+        assert!(b.len() > SAMPLE);
+        assert_eq!(SAMPLE % 2, 0);
+        assert_eq!(form(&b), Some(Form { enc: Encoding::ShiftJis, bom: false }));
+    }
+
+    #[test]
+    fn a_shift_jis_file_cut_off_mid_letter_is_not_windows_1252() {
+        let mut b = bytes(Encoding::ShiftJis, "日本語のテキストです。\n");
+        b.push(0x82);
+        assert!(Form { enc: Encoding::Windows1252, bom: false }.decode(&b).is_some());
+        assert_eq!(form(&b), None);
+        // A Western file that ends with Œ is still Windows-1252.
+        assert_eq!(form(b"Hello \x8C").map(|f| f.enc), Some(Encoding::Windows1252));
     }
 
     #[test]

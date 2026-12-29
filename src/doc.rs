@@ -326,13 +326,23 @@ impl Doc {
         self.stamp = stamp;
     }
 
-    /// Bytes another program wrote, and the encoding to read them in. The
-    /// file's own encoding is kept when it reads them exactly, unless they are
-    /// now plainly UTF-8 or UTF-16; then the encoding is found again, as on
-    /// opening. The old encoding is never put around bytes in a new one.
+    /// Bytes another program wrote, and the encoding to read them in. UTF-16
+    /// is taken whenever it is found, with or without a mark. UTF-8 is taken
+    /// when it has a mark, when the bytes are not ASCII, or when this file's
+    /// encoding is not ASCII-compatible: UTF-16 is not, and ASCII bytes must
+    /// not keep it. UTF-8 and Windows-1252 treat ASCII the same, so ASCII
+    /// bytes keep those. Otherwise the file's own encoding is kept when it
+    /// reads them exactly. Between two legacy encodings the current one is
+    /// kept while it reads the new bytes exactly. The old encoding is never
+    /// put around bytes in a new one.
     fn read_disk(&self, disk: &[u8]) -> Option<(Form, String)> {
         let found = detect(disk);
-        let plain = |f: &Form| matches!(f.enc, Encoding::Utf8 | Encoding::Utf16Le | Encoding::Utf16Be) && (f.bom || !disk.is_ascii());
+        let ascii_compatible = !matches!(self.form.enc, Encoding::Utf16Le | Encoding::Utf16Be);
+        let plain = |f: &Form| match f.enc {
+            Encoding::Utf16Le | Encoding::Utf16Be => true,
+            Encoding::Utf8 => f.bom || !disk.is_ascii() || !ascii_compatible,
+            _ => false,
+        };
         match found {
             Some((f, t)) if f.enc == self.form.enc || plain(&f) => Some((f, t)),
             found => self.read_as(disk).map(|t| (Form::of(self.form.enc, disk), t)).or(found),
@@ -1149,6 +1159,56 @@ mod tests {
         assert_eq!(doc.encoding(), Encoding::Windows1252);
         assert_eq!(Form { enc: Encoding::Windows1252, bom: false }.encode(&t).unwrap(), sj);
         assert_eq!(doc.reopen_as(Encoding::ShiftJis).as_deref(), Some("日本語のテキストです。\n"));
+    }
+
+    #[test]
+    fn a_utf8_file_rewritten_as_utf16le_without_a_mark_is_read_as_utf16le() {
+        let d = Dir::new();
+        let p = d.put("hello world\n");
+        let (mut doc, t) = d.open(&p);
+        assert_eq!((doc.encoding(), t.as_str()), (Encoding::Utf8, "hello world\n"));
+        let wide = Form { enc: Encoding::Utf16Le, bom: false }.encode("hello world\n").unwrap();
+        assert!(wide.is_ascii(), "English UTF-16LE is still ASCII bytes");
+        fs::write(&p, &wide).unwrap();
+        assert_eq!(doc.check(t.as_str()).unwrap(), Change::Reload("hello world\n".into()));
+        assert_eq!(doc.encoding(), Encoding::Utf16Le);
+        assert!(!doc.dirty("hello world\n"));
+        assert_eq!(doc.save("hello world\nX").unwrap(), Saved::Written);
+        let saved = fs::read(&p).unwrap();
+        assert_eq!(saved, Form { enc: Encoding::Utf16Le, bom: false }.encode("hello world\nX").unwrap());
+        assert_eq!(Form { enc: Encoding::Utf16Le, bom: false }.decode(&saved).as_deref(), Some("hello world\nX"));
+    }
+
+    #[test]
+    fn a_utf16le_file_rewritten_as_even_length_ascii_is_read_as_ascii() {
+        let d = Dir::new();
+        let wide = Form { enc: Encoding::Utf16Le, bom: false }.encode("hello world\n").unwrap();
+        let p = d.put(&wide);
+        let (mut doc, t) = d.open(&p);
+        assert_eq!((doc.encoding(), t.as_str()), (Encoding::Utf16Le, "hello world\n"));
+        let ascii = b"hello world\n";
+        assert_eq!(ascii.len() % 2, 0);
+        fs::write(&p, ascii).unwrap();
+        assert_eq!(doc.check(t.as_str()).unwrap(), Change::Reload("hello world\n".into()));
+        assert!(matches!(doc.encoding(), Encoding::Utf8 | Encoding::Windows1252));
+        assert!(!doc.dirty("hello world\n"));
+        assert_eq!(doc.save("hello world\nX").unwrap(), Saved::Written);
+        assert_eq!(fs::read(&p).unwrap(), b"hello world\nX");
+    }
+
+    #[test]
+    fn a_utf16le_file_rewritten_as_utf16be_without_a_mark_is_read_as_be() {
+        let d = Dir::new();
+        let le = Form { enc: Encoding::Utf16Le, bom: false };
+        let be = Form { enc: Encoding::Utf16Be, bom: false };
+        let p = d.put(&le.encode("hello world\n").unwrap());
+        let (mut doc, t) = d.open(&p);
+        assert_eq!((doc.encoding(), t.as_str()), (Encoding::Utf16Le, "hello world\n"));
+        fs::write(&p, be.encode("hello world\n").unwrap()).unwrap();
+        assert_eq!(doc.check(t.as_str()).unwrap(), Change::Reload("hello world\n".into()));
+        assert_eq!(doc.encoding(), Encoding::Utf16Be);
+        assert_eq!(doc.save("hello world\nX").unwrap(), Saved::Written);
+        assert_eq!(fs::read(&p).unwrap(), be.encode("hello world\nX").unwrap());
     }
 
     #[test]
