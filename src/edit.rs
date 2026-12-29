@@ -951,6 +951,15 @@ pub fn unbreak(text: &str, p: &Parsed, at: usize) -> Option<Change> {
     (odd && !code && !read_by_program(text, p, slash, true, true)).then(|| Change { range: slash..at, new: String::new(), select: slash..slash })
 }
 
+/// Whether a pipe typed in a table row is escaped, so it stays in its cell's
+/// text. `kind` is the row's kind, or None on a line that is not (yet) a
+/// table row; `rest` is the line after the caret. A pipe in a delimiter row,
+/// on a line that is not a table, or with only spaces after it (the pipe that
+/// closes a row) is a separator and goes in as it is.
+pub fn escapes_pipe(kind: Option<RowKind>, rest: &str) -> bool {
+    matches!(kind, Some(RowKind::Header | RowKind::Body)) && !rest.trim().is_empty()
+}
+
 /// Whether what is typed at `at` must go in as it is, because it is read by a
 /// program and not as words: front matter, HTML and its comments, addresses,
 /// link titles and maths. (Code is seen to by the caller.)
@@ -1476,6 +1485,61 @@ mod tests {
         } else {
             format!("{}^{}^{}", cut(0..c.select.start), cut(c.select.clone()), cut(c.select.end..u.len()))
         }
+    }
+
+    /// Types `keys` one at a time at the end of `text`, a pipe escaped when
+    /// `escapes_pipe` says so, as the editor does.
+    fn type_keys(text: &str, keys: &str) -> String {
+        let mut text = text.to_owned();
+        for k in keys.chars() {
+            let p = parse(&text);
+            let at = len(&text);
+            let i = p.line_at(at);
+            let kind = match p.lines[i].kind {
+                Kind::Row(k) => Some(k),
+                _ => None,
+            };
+            let rest = &text[at..p.starts[i] + p.lines[i].len];
+            if k == '|' && escapes_pipe(kind, rest) {
+                text.push_str("\\|");
+            } else {
+                text.push(k);
+            }
+        }
+        text
+    }
+
+    fn row_kinds(text: &str) -> Vec<Kind> {
+        parse(text).lines.iter().map(|l| l.kind).collect()
+    }
+
+    #[test]
+    fn typed_table_forms() {
+        // #79: the delimiter row's closing pipe is not escaped.
+        for delim in ["|-|-|", "|---|---|", "| :--- | ---: |"] {
+            let t = type_keys("|a|b|\n", delim);
+            assert_eq!(t, format!("|a|b|\n{delim}"));
+            assert_eq!(row_kinds(&t), [Kind::Row(RowKind::Header), Kind::Row(RowKind::Delimiter)]);
+        }
+        // A header typed before any delimiter row is not a table yet.
+        assert_eq!(type_keys("", "| x | y |"), "| x | y |");
+    }
+
+    #[test]
+    fn closing_pipe_of_a_row_is_a_separator() {
+        let t = type_keys("| x | y |\n|---|---|\n", "| 1 | 2 |");
+        assert_eq!(t, "| x | y |\n|---|---|\n| 1 | 2 |");
+        assert_eq!(parse(&t).lines[2].cells.len(), 2);
+        assert!(!escapes_pipe(Some(RowKind::Body), ""));
+        assert!(!escapes_pipe(Some(RowKind::Body), "  "));
+    }
+
+    #[test]
+    fn pipe_inside_cell_text_is_escaped() {
+        assert!(escapes_pipe(Some(RowKind::Body), "b |"));
+        assert!(escapes_pipe(Some(RowKind::Header), " |"));
+        assert!(!escapes_pipe(Some(RowKind::Delimiter), "--- |"));
+        assert!(!escapes_pipe(None, "b |"));
     }
 
     /// Command-Delete at `^`, where the line on screen starts at `from` (or the line's start).

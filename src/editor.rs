@@ -3829,18 +3829,25 @@ impl TextView {
         p.lines.get(p.line_at(self.sel().location)).is_some_and(|l| !l.cells.is_empty()) && !self.ivars().source.get()
     }
 
-    /// Typing in a table: a pipe is escaped, so it stays in its cell, and the
-    /// first word of an empty cell gets a space after it. False when the text
-    /// can go in as it is.
+    /// Typing in a table: a pipe in a cell's text is escaped, so it stays in
+    /// its cell (not one in a delimiter row or one that closes the row, see
+    /// `escapes_pipe`), and the first word of an empty cell gets a space
+    /// after it. False when the text can go in as it is.
     fn type_in_cell(&self, t: &str) -> bool {
         let Some((p, i, rel)) = self.here() else { return false };
         let l = &p.lines[i];
         let Some(c) = l.cells.iter().find(|c| c.outer.end >= rel) else { return false };
         let empty = c.inner.is_empty() && c.outer.end < l.len;
-        if !empty && !t.contains('|') {
+        let kind = match l.kind {
+            Kind::Row(k) => Some(k),
+            _ => None,
+        };
+        let rest: Vec<u16> = self.text().encode_utf16().skip(p.starts[i] + rel).take(l.len.saturating_sub(rel)).collect();
+        let escape = t.contains('|') && catchword::edit::escapes_pipe(kind, &String::from_utf16_lossy(&rest));
+        if !empty && !escape {
             return false;
         }
-        let new = t.replace('|', "\\|");
+        let new = if escape { t.replace('|', "\\|") } else { t.to_owned() };
         if empty {
             let r = NSRange::new(p.starts[i] + c.outer.start, c.outer.len());
             if self.edit(r, &format!(" {new} "), None) {
