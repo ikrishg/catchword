@@ -3,6 +3,7 @@
 //! The rule everywhere: never replace bytes on disk that have not been seen
 //! and compared first, and never drop either side of a conflict.
 
+use crate::encoding::{Encoding, Form, detect};
 use crate::text::Text;
 use std::cell::RefCell;
 use std::ffi::CString;
@@ -15,7 +16,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const BOM: &[u8] = b"\xEF\xBB\xBF";
 /// Larger files are refused instead of freezing the app.
 pub const MAX_BYTES: u64 = 32 << 20;
 
@@ -33,7 +33,8 @@ pub struct Doc {
     base: Vec<u8>,
     /// A text that is known to be the same as `base`, which makes `dirty` quick.
     seen: RefCell<Option<Text>>,
-    bom: bool,
+    /// The encoding `base` is in, and whether it starts with a byte order mark.
+    form: Form,
     crlf: bool,
     locked: Option<Locked>,
     /// Where versions that lost a conflict are kept.
@@ -90,7 +91,8 @@ fn settling_by(len: u64, base: usize, age: Duration) -> Option<bool> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Locked {
     Permission,
-    NotUtf8,
+    /// No encoding reads the file as text that would be written back the same.
+    NotText,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -102,6 +104,8 @@ pub enum Saved {
     DiskChanged,
     Missing,
     Locked,
+    /// The file's encoding can't hold this letter. Nothing was written.
+    Unencodable(char),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -135,13 +139,11 @@ impl Doc {
         // Saving replaces the real file, not a link that points to it.
         let path = fs::canonicalize(path)?;
         let (base, stamp) = read_stamped(&path)?;
-        let (text, locked) = match decode(&base) {
-            Some(t) => (t.to_owned(), None),
-            None => (String::from_utf8_lossy(&base).into_owned(), Some(Locked::NotUtf8)),
+        let (form, text, locked) = match detect(&base) {
+            Some((f, t)) => (f, t, None),
+            None => (Form::UTF8, String::from_utf8_lossy(&base).into_owned(), Some(Locked::NotText)),
         };
-        let lines = text.matches('\n').count();
-        let mut doc =
-            Doc { path, bom: base.starts_with(BOM), seen: RefCell::new(None), crlf: lines > 0 && text.matches("\r\n").count() * 2 > lines, base, locked, kept: kept.to_owned(), before: None, stamp };
+        let mut doc = Doc { path, form, seen: RefCell::new(None), crlf: crlf(&text), base, locked, kept: kept.to_owned(), before: None, stamp };
         doc.check_lock();
         Ok((doc, text))
     }
@@ -158,9 +160,29 @@ impl Doc {
         self.locked
     }
 
+    pub fn encoding(&self) -> Encoding {
+        self.form.enc
+    }
+
+    /// The last bytes agreed with the disk, read again in another encoding.
+    /// `None`, and nothing changes, if that encoding would not write them
+    /// back the same. The window's text is replaced, so it must have no edits.
+    pub fn reopen_as(&mut self, enc: Encoding) -> Option<String> {
+        let f = Form::of(enc, &self.base);
+        let t = f.decode(&self.base)?;
+        self.form = f;
+        self.seen.take();
+        self.crlf = crlf(&t);
+        if self.locked == Some(Locked::NotText) {
+            self.locked = None;
+            self.check_lock();
+        }
+        Some(t)
+    }
+
     /// Permissions can change while a file is open.
     pub fn check_lock(&mut self) -> Option<Locked> {
-        if self.locked != Some(Locked::NotUtf8) {
+        if self.locked != Some(Locked::NotText) {
             self.locked = (self.path.exists() && !writable(&self.path)).then_some(Locked::Permission);
         }
         self.locked
@@ -171,16 +193,29 @@ impl Doc {
         self.path = to.to_owned();
     }
 
-    /// The bytes for the disk, copied once from the text's pieces.
-    fn encode(&self, text: &Text) -> Vec<u8> {
-        let mut v = Vec::with_capacity(text.len() + 3);
-        if self.bom {
-            v.extend_from_slice(BOM);
+    /// The bytes for the disk, or the first letter the encoding can't hold.
+    /// UTF-8 is copied once from the text's pieces.
+    fn encode(&self, text: &Text) -> Result<Vec<u8>, char> {
+        if !self.form.is_utf8() {
+            return self.form.encode(&text.whole());
         }
+        let mut v = Vec::with_capacity(text.len() + 3);
+        v.extend_from_slice(&self.form.encode("")?);
         for p in text.pieces() {
             v.extend_from_slice(p);
         }
-        v
+        Ok(v)
+    }
+
+    /// For a copy that is only kept: in UTF-8 when the encoding can't hold
+    /// the text, as a letter must never be lost.
+    fn encode_kept(&self, text: &Text) -> Vec<u8> {
+        self.encode(text).unwrap_or_else(|_| text.whole().into_bytes())
+    }
+
+    /// Other bytes from the disk, in this file's encoding.
+    fn read_as(&self, b: &[u8]) -> Option<String> {
+        Form::of(self.form.enc, b).decode(b)
     }
 
     /// True while the file looks on disk as it did when it was last found to
@@ -198,17 +233,17 @@ impl Doc {
     /// `dirty`, for a text of any length after every key: what it shares with
     /// one that was the same as the file is not read again.
     pub fn changed(&self, text: &Text) -> bool {
-        if self.locked == Some(Locked::NotUtf8) {
+        if self.locked == Some(Locked::NotText) {
             return false;
         }
-        let head = if self.bom { BOM.len() } else { 0 };
-        if self.base.len() != text.len() + head {
+        let head = self.form.head();
+        if self.form.is_utf8() && self.base.len() != text.len() + head {
             return true;
         }
         if let Some(t) = &*self.seen.borrow() {
             return t != text;
         }
-        let same = self.base.get(head..).is_some_and(|b| *text == *b);
+        let same = if self.form.is_utf8() { self.base.get(head..).is_some_and(|b| *text == *b) } else { self.encode(text).is_ok_and(|b| b == self.base) };
         if same {
             *self.seen.borrow_mut() = Some(text.clone());
         }
@@ -216,11 +251,13 @@ impl Doc {
     }
 
     pub fn dirty(&self, text: &str) -> bool {
-        if self.locked == Some(Locked::NotUtf8) {
+        if self.locked == Some(Locked::NotText) {
             return false;
         }
-        let head = if self.bom { BOM.len() } else { 0 };
-        self.base.get(head..) != Some(text.as_bytes())
+        if !self.form.is_utf8() {
+            return self.form.encode(text).ok().as_ref() != Some(&self.base);
+        }
+        self.base.get(self.form.head()..) != Some(text.as_bytes())
     }
 
     /// Looks at the disk and says what the window should do about it.
@@ -238,22 +275,25 @@ impl Doc {
             self.stamp = stamp;
             return Ok(Change::None);
         }
-        let Some(theirs) = decode(&disk) else {
-            return Ok(Change::Unreadable);
-        };
-        let theirs = theirs.to_owned();
-        if self.locked == Some(Locked::NotUtf8) {
+        if self.locked == Some(Locked::NotText) {
+            let Some((f, theirs)) = detect(&disk) else {
+                return Ok(Change::Unreadable);
+            };
+            self.form = f;
             self.locked = None;
             self.agree(disk, stamp);
             self.check_lock();
             return Ok(Change::Reload(theirs));
         }
+        let Some(theirs) = self.read_as(&disk) else {
+            return Ok(Change::Unreadable);
+        };
         if !self.changed(&text) {
             // A program that read the file before our last save and wrote it
             // after drops that save without knowing.
-            let undone = self.before.take().is_some_and(|(b, at)| at.elapsed() < RECENT && decode(&b).is_some_and(|b| crate::merge::merge(b, &text.whole(), &theirs).as_ref() != Some(&theirs)));
+            let undone = self.before.take().is_some_and(|(b, at)| at.elapsed() < RECENT && self.read_as(&b).is_some_and(|b| crate::merge::merge(&b, &text.whole(), &theirs).as_ref() != Some(&theirs)));
             if undone {
-                self.keep(&self.encode(&text))?;
+                self.keep(&self.encode_kept(&text))?;
             }
             self.agree(disk, stamp);
             return Ok(if undone { Change::Replaced(theirs) } else { Change::Reload(theirs) });
@@ -262,8 +302,8 @@ impl Doc {
             self.agree(disk, stamp);
             return Ok(Change::None);
         }
-        let base = decode(&self.base).unwrap_or_default();
-        match crate::merge::merge(base, &text.whole(), &theirs) {
+        let base = self.read_as(&self.base).unwrap_or_default();
+        match crate::merge::merge(&base, &text.whole(), &theirs) {
             Some(m) => {
                 self.agree(disk, stamp);
                 Ok(Change::Merged(m))
@@ -280,14 +320,14 @@ impl Doc {
     }
 
     fn agree(&mut self, disk: Vec<u8>, stamp: Option<Stamp>) {
-        self.bom = disk.starts_with(BOM);
+        self.form = Form::of(self.form.enc, &disk);
         self.set_base(disk);
         self.stamp = stamp;
     }
 
     pub fn save(&mut self, text: impl Into<Text>) -> io::Result<Saved> {
         let text = text.into();
-        if self.locked == Some(Locked::NotUtf8) {
+        if self.locked == Some(Locked::NotText) {
             return Ok(Saved::Locked);
         }
         // An early answer only: the swap compares again what it replaces.
@@ -305,7 +345,10 @@ impl Doc {
         if self.check_lock().is_some() {
             return Ok(Saved::Locked);
         }
-        let new = self.encode(&text);
+        let new = match self.encode(&text) {
+            Ok(b) => b,
+            Err(c) => return Ok(Saved::Unencodable(c)),
+        };
         match self.write(&new)? {
             Wrote::Done => {
                 let old = self.set_base(new);
@@ -355,7 +398,7 @@ impl Doc {
     /// The window's text wins. What was on disk is kept. A deleted file is written again.
     pub fn keep_mine(&mut self, text: impl Into<Text>) -> io::Result<Saved> {
         let text = text.into();
-        if self.locked == Some(Locked::NotUtf8) {
+        if self.locked == Some(Locked::NotText) {
             return Ok(Saved::Locked);
         }
         match read(&self.path) {
@@ -368,7 +411,10 @@ impl Doc {
                 self.save(text)
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                let new = self.encode(&text);
+                let new = match self.encode(&text) {
+                    Ok(b) => b,
+                    Err(c) => return Ok(Saved::Unencodable(c)),
+                };
                 // create_new: if something appeared here meanwhile, leave it alone.
                 let mut f = match OpenOptions::new().write(true).create_new(true).open(&self.path) {
                     Ok(f) => f,
@@ -390,7 +436,7 @@ impl Doc {
     pub fn save_as(&mut self, text: impl Into<Text>, to: &Path) -> io::Result<()> {
         // Through a link, to the real file.
         let to = fs::canonicalize(to).unwrap_or_else(|_| to.to_owned());
-        let new = self.encode(&text.into());
+        let new = self.encode(&text.into()).map_err(|c| self.cannot_hold(c))?;
         match read(&to) {
             Ok(old) => {
                 if old != new {
@@ -412,7 +458,7 @@ impl Doc {
     /// Puts a copy of the text next to the file under a free name.
     pub fn duplicate(&self, text: impl Into<Text>, dir: Option<&Path>) -> io::Result<PathBuf> {
         let dir = dir.or(self.path.parent()).ok_or(io::ErrorKind::InvalidInput)?;
-        let new = self.encode(&text.into());
+        let new = self.encode(&text.into()).map_err(|c| self.cannot_hold(c))?;
         for p in free_names(dir, &self.path) {
             match write_new(&p, &new, false) {
                 Ok(()) => return Ok(p),
@@ -433,10 +479,10 @@ impl Doc {
     /// The disk wins. The window's text is kept.
     pub fn use_disk(&mut self, text: impl Into<Text>) -> io::Result<Option<String>> {
         let (disk, stamp) = read_stamped(&self.path)?;
-        let Some(theirs) = decode(&disk).map(str::to_owned) else {
+        let Some(theirs) = self.read_as(&disk) else {
             return Ok(None);
         };
-        self.keep(&self.encode(&text.into()))?;
+        self.keep(&self.encode_kept(&text.into()))?;
         self.agree(disk, stamp);
         Ok(Some(theirs))
     }
@@ -462,7 +508,11 @@ impl Doc {
     }
 
     pub fn keep_text(&self, text: impl Into<Text>) -> io::Result<PathBuf> {
-        self.keep(&self.encode(&text.into()))
+        self.keep(&self.encode_kept(&text.into()))
+    }
+
+    fn cannot_hold(&self, c: char) -> io::Error {
+        io::Error::new(io::ErrorKind::InvalidData, format!("{} can’t hold “{c}”", self.form.enc.name()))
     }
 }
 
@@ -554,8 +604,10 @@ fn stamp() -> u128 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis())
 }
 
-fn decode(b: &[u8]) -> Option<&str> {
-    std::str::from_utf8(b.strip_prefix(BOM).unwrap_or(b)).ok()
+/// Whether most of the text's lines end in CR LF.
+fn crlf(text: &str) -> bool {
+    let lines = text.matches('\n').count();
+    lines > 0 && text.matches("\r\n").count() * 2 > lines
 }
 
 fn read(path: &Path) -> io::Result<Vec<u8>> {
@@ -1004,15 +1056,79 @@ mod tests {
     }
 
     #[test]
-    fn not_utf8_is_shown_but_never_saved() {
+    fn not_text_is_shown_but_never_saved() {
         let d = Dir::new();
-        let p = d.put(b"caf\xe9\n");
+        let p = d.put(b"\x89PNG\0\xff\n");
         let (mut doc, t) = d.open(&p);
-        assert_eq!(doc.locked(), Some(Locked::NotUtf8));
+        assert_eq!(doc.locked(), Some(Locked::NotText));
         assert!(!doc.dirty(&t));
         assert_eq!(doc.save(&t).unwrap(), Saved::Locked);
+        assert_eq!(doc.save("x").unwrap(), Saved::Locked);
         assert_eq!(doc.check(&t).unwrap(), Change::None);
-        assert_eq!(fs::read(&p).unwrap(), b"caf\xe9\n");
+        assert_eq!(fs::read(&p).unwrap(), b"\x89PNG\0\xff\n");
+        // Text written over it by another program is taken in.
+        fs::write(&p, b"caf\xe9\n").unwrap();
+        assert_eq!(doc.check(&t).unwrap(), Change::Reload("café\n".into()));
+        assert_eq!(doc.locked(), None);
+        assert_eq!(doc.encoding(), Encoding::Windows1252);
+    }
+
+    #[test]
+    fn other_encodings_are_edited_and_saved_in_their_own_bytes() {
+        let d = Dir::new();
+        let p = d.put(b"caf\xe9\r\n");
+        let (mut doc, t) = d.open(&p);
+        assert_eq!((doc.locked(), doc.encoding(), t.as_str(), doc.newline()), (None, Encoding::Windows1252, "café\r\n", "\r\n"));
+        assert!(!doc.dirty(&t));
+        assert!(!doc.changed(&Text::from(t.as_str())));
+        assert_eq!(doc.save(&t).unwrap(), Saved::Unchanged);
+        assert_eq!(doc.save("café crème\r\n").unwrap(), Saved::Written);
+        assert_eq!(fs::read(&p).unwrap(), b"caf\xe9 cr\xe8me\r\n");
+        assert!(!doc.dirty("café crème\r\n"));
+        // A letter the file can't hold is told, and nothing is written.
+        assert_eq!(doc.save("café 日本\r\n").unwrap(), Saved::Unencodable('日'));
+        assert_eq!(fs::read(&p).unwrap(), b"caf\xe9 cr\xe8me\r\n");
+        assert!(doc.dirty("café 日本\r\n"));
+        assert!(doc.duplicate("café 日本\r\n", None).is_err());
+        // A kept copy is never lost: it goes to UTF-8.
+        let k = doc.keep_text("café 日本\r\n").unwrap();
+        assert_eq!(fs::read(k).unwrap(), "café 日本\r\n".as_bytes());
+        // Another program's change is read in the same encoding. It drops
+        // the save a moment ago, which is kept.
+        fs::write(&p, b"th\xe9\r\n").unwrap();
+        assert_eq!(doc.check("café crème\r\n").unwrap(), Change::Replaced("thé\r\n".into()));
+        assert_eq!(doc.save("thé!\r\n").unwrap(), Saved::Written);
+        assert_eq!(fs::read(&p).unwrap(), b"th\xe9!\r\n");
+    }
+
+    #[test]
+    fn utf16_keeps_its_mark_and_byte_order() {
+        let d = Dir::new();
+        let f = Form { enc: Encoding::Utf16Be, bom: true };
+        let p = d.put(&f.encode("# 日本\n").unwrap());
+        let (mut doc, t) = d.open(&p);
+        assert_eq!((doc.encoding(), t.as_str()), (Encoding::Utf16Be, "# 日本\n"));
+        assert_eq!(doc.save(Text::from("# 日本 👩🏽‍💻\n")).unwrap(), Saved::Written);
+        assert_eq!(fs::read(&p).unwrap(), f.encode("# 日本 👩🏽‍💻\n").unwrap());
+    }
+
+    #[test]
+    fn reopening_in_another_encoding() {
+        let d = Dir::new();
+        let sjis = Form { enc: Encoding::ShiftJis, bom: false }.encode("日本語のテキストです。\n").unwrap();
+        let p = d.put(&sjis);
+        let (mut doc, t) = d.open(&p);
+        assert_eq!((doc.encoding(), t.as_str()), (Encoding::ShiftJis, "日本語のテキストです。\n"));
+        // UTF-8 can't read these bytes, so nothing changes.
+        assert_eq!(doc.reopen_as(Encoding::Utf8), None);
+        assert_eq!(doc.encoding(), Encoding::ShiftJis);
+        let wrong = doc.reopen_as(Encoding::Windows1252).unwrap();
+        assert_ne!(wrong, t);
+        assert_eq!(doc.encoding(), Encoding::Windows1252);
+        assert!(!doc.dirty(&wrong));
+        assert_eq!(doc.save(wrong.as_str()).unwrap(), Saved::Unchanged);
+        assert_eq!(doc.reopen_as(Encoding::ShiftJis).as_deref(), Some(t.as_str()));
+        assert_eq!(fs::read(&p).unwrap(), sjis);
     }
 
     fn stamp(len: u64, secs_ago: u64, now: SystemTime) -> Stamp {

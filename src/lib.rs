@@ -4,6 +4,7 @@ pub mod code;
 pub mod diagram;
 pub mod doc;
 pub mod edit;
+pub mod encoding;
 pub mod find;
 pub mod formulas;
 pub mod html;

@@ -79,7 +79,7 @@
 |  | Folder sidebar with tree and list | partly | A tree only, without the same folders as the search; it stays hidden until asked for |
 |  | Search in a folder | yes | A capital letter makes case count. Every Markdown file as it is on disk, of any size, and every line that matches; results show as they are found, newest files first, and a new search stops the one before. Hidden folders, folders more than 24 deep, linked ones and those that programs fill, such as `node_modules` and `build`, are left out |
 |  | Open quickly | yes | Shift-Command-O |
-|  | Several encodings | partly | UTF-8 only; other files open read-only |
+|  | Several encodings | yes | UTF-8, UTF-16, Windows-1252, Shift JIS, GB18030, Big5 and EUC-KR, found by themselves and saved in their own bytes; File > Reopen with Encoding when the guess is wrong. A letter the encoding can't hold stops the save and is named. Files no encoding reads exactly open read only |
 | **Views** |  |  |  |
 |  | Outline | yes | In the sidebar, or as a menu |
 |  | Focus mode | yes | F8; on most keyboards with fn |
