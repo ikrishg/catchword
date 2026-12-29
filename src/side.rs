@@ -326,7 +326,7 @@ define_class!(
         #[unsafe(method(tabThis:))]
         fn tab_this(&self, _s: Option<&AnyObject>) {
             if let Some(p) = self.target().filter(|p| p.is_file()) {
-                app::open_at(&p, app::Place::Tab);
+                app::open_at(&p, app::Place::Window);
             }
         }
 

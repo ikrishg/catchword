@@ -16,8 +16,6 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 thread_local! {
-    /// Focus mode hid the tab bar of some group of tabs.
-    pub static TABS_HID: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static PAGES: RefCell<Vec<Rc<Page>>> = const { RefCell::new(Vec::new()) };
     static QUITTING: Cell<bool> = const { Cell::new(false) };
     /// Files closed since the start, latest last.
@@ -31,9 +29,6 @@ fn mtm() -> MainThreadMarker {
 /// Turns Focus mode on or off in every window.
 pub fn focus_all(on: bool) {
     pages().iter().for_each(|p| p.set_focus(on));
-    if !on {
-        TABS_HID.set(false);
-    }
 }
 
 pub fn pages() -> Vec<Rc<Page>> {
@@ -97,7 +92,7 @@ pub fn drafts() -> PathBuf {
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Place {
-    /// As the Mac and the settings say.
+    /// A window of its own.
     Usual,
     Window,
     Tab,
@@ -129,25 +124,15 @@ pub fn open_at(path: &Path, place: Place) {
             PAGES.with_borrow_mut(|v| v.push(p.clone()));
             p.set_focus(on("Focus"));
             p.arrange();
-            match place {
-                Place::Tab => w.setTabbingMode(NSWindowTabbingMode::Preferred),
-                Place::Window => w.setTabbingMode(NSWindowTabbingMode::Disallowed),
-                Place::Usual if on("OpenInTabs") => w.setTabbingMode(NSWindowTabbingMode::Preferred),
-                Place::Usual => {}
-            }
-            if place == Place::Tab
-                && let Some(o) = &next_to
-            {
-                o.window.addTabbedWindow_ordered(w, NSWindowOrderingMode::Above);
-            }
+            // Every file is its own window, whatever the caller asked.
+            let _ = place;
+            w.setTabbingMode(NSWindowTabbingMode::Disallowed);
             if cfg!(feature = "dev") {
                 // Test windows stay out of the way.
                 w.orderBack(None);
             } else {
                 w.makeKeyAndOrderFront(None);
             }
-            // It decided only where this window starts.
-            w.setTabbingMode(NSWindowTabbingMode::Automatic);
             // Once more when the text has been laid out at its final width.
             let q = Rc::downgrade(&p);
             crate::window::later(0.0, move || {
@@ -200,7 +185,7 @@ pub fn open_beside(path: &Path, from: Option<&Page>) {
     let was = pages().iter().any(|p| p.path() == real);
     let show = from.and_then(|p| p.side()).map(|s| s.showing());
     let words = from.and_then(|p| p.side()).map(|s| s.words());
-    open_at(path, if from.is_some() { Place::Tab } else { Place::Usual });
+    open_at(path, Place::Window);
     let Some(new) = pages().into_iter().find(|p| p.path() == real) else { return };
     if was {
         return;
@@ -349,24 +334,10 @@ pub fn closed(p: &Rc<Page>) {
     }
 }
 
-/// The open files come back at the next start, in the same tabs.
+/// The open files come back at the next start, each in its own window.
 pub fn remember() {
-    let mut groups: Vec<Vec<PathBuf>> = Vec::new();
-    let all = pages();
-    let mut seen: Vec<usize> = Vec::new();
-    for p in &all {
-        if seen.contains(&p.id) {
-            continue;
-        }
-        let tabs: Vec<Rc<Page>> = match p.window.tabbedWindows() {
-            Some(t) => t.iter().filter_map(|w| all.iter().find(|q| q.window == w).cloned()).collect(),
-            None => vec![p.clone()],
-        };
-        seen.extend(tabs.iter().map(|p| p.id));
-        groups.push(tabs.iter().map(|p| p.path()).collect());
-    }
-    let files: Vec<_> = groups.iter().flatten().map(|p| NSString::from_str(&p.to_string_lossy())).collect();
-    let sizes: Vec<_> = groups.iter().map(|g| NSNumber::new_usize(g.len())).collect();
+    let files: Vec<_> = pages().iter().map(|p| NSString::from_str(&p.path().to_string_lossy())).collect();
+    let sizes: Vec<_> = files.iter().map(|_| NSNumber::new_usize(1)).collect();
     // SAFETY: arrays of strings and numbers are property lists.
     unsafe {
         settings().setObject_forKey(Some(&NSArray::from_retained_slice(&files)), ns_string!("Open"));
@@ -376,17 +347,8 @@ pub fn remember() {
 
 pub fn restore() {
     let files: Vec<PathBuf> = settings().stringArrayForKey(ns_string!("Open")).map(|a| a.iter().map(|s| PathBuf::from(s.to_string())).collect()).unwrap_or_default();
-    let mut sizes: Vec<usize> = settings().arrayForKey(ns_string!("Tabs")).map(|a| a.iter().filter_map(|n| n.downcast::<NSNumber>().ok().map(|n| n.as_usize())).collect()).unwrap_or_default();
-    if sizes.iter().sum::<usize>() != files.len() {
-        sizes = vec![1; files.len()];
-    }
-    let mut files = files.into_iter();
-    for n in sizes {
-        let mut place = Place::Window;
-        for p in files.by_ref().take(n).filter(|p| p.is_file()).collect::<Vec<_>>() {
-            open_at(&p, place);
-            place = Place::Tab;
-        }
+    for p in files.into_iter().filter(|p| p.is_file()) {
+        open_at(&p, Place::Window);
     }
 }
 
@@ -528,10 +490,10 @@ define_class!(
             new_file(Place::Window);
         }
 
-        /// Also what the plus in the tab bar asks for.
+        /// The Mac still asks for this; a new file is its own window.
         #[unsafe(method(newWindowForTab:))]
         fn new_tab(&self, _s: Option<&AnyObject>) {
-            new_file(Place::Tab);
+            new_file(Place::Window);
         }
 
         #[unsafe(method(reopenClosed:))]
@@ -547,10 +509,8 @@ define_class!(
 
         #[unsafe(method(closeAllTabs:))]
         fn close_tabs(&self, _s: Option<&AnyObject>) {
-            let Some(p) = front() else { return };
-            let all = p.window.tabbedWindows().map_or(vec![p.window.clone()], |t| t.to_vec());
-            for w in all {
-                w.performClose(None);
+            if let Some(p) = front() {
+                p.window.performClose(None);
             }
         }
 
@@ -978,7 +938,6 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
 
     let (i, m) = menu("File");
     add(&m, "New", sel!(newFile:), "n");
-    add(&m, "New Tab", sel!(newWindowForTab:), "t");
     add(&m, "New Window", sel!(newWindow:), "N");
     line(&m);
     add(&m, "Open…", sel!(openFile:), "o");
@@ -1142,11 +1101,6 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
     let (i, m) = menu("Window");
     add(&m, "Minimize", sel!(performMiniaturize:), "m");
     add(&m, "Zoom", sel!(performZoom:), "");
-    line(&m);
-    add(&m, "Show Previous Tab", sel!(selectPreviousTab:), "\t").setKeyEquivalentModifierMask(M::Control | M::Shift);
-    add(&m, "Show Next Tab", sel!(selectNextTab:), "\t").setKeyEquivalentModifierMask(M::Control);
-    add(&m, "Move Tab to New Window", sel!(moveTabToNewWindow:), "");
-    add(&m, "Merge All Windows", sel!(mergeAllWindows:), "");
     line(&m);
     add(&m, "Bring All to Front", sel!(arrangeInFront:), "");
     bar.addItem(&i);
