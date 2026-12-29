@@ -112,6 +112,18 @@ impl<'a> File<'a> {
     }
 }
 
+/// Less than this much of a line on a page, in points, is not something to read.
+const LEAST: f64 = 3.0;
+
+/// How many pages to keep: all but the empty ones at the end, and always one.
+///
+/// `sheets` are the top and height of each page, and `ink` the top and bottom
+/// of each line, picture or rule; all counted down from the top of the text.
+pub fn pages_with_ink(sheets: &[(f64, f64)], ink: &[(f64, f64)]) -> usize {
+    let shows = |(top, high): &(f64, f64)| ink.iter().any(|(a, z)| z.min(top + high) - a.max(*top) > LEAST);
+    sheets.iter().rposition(shows).map_or(sheets.len().min(1), |i| i + 1)
+}
+
 pub fn with_bookmarks(file: &[u8], marks: &[Mark]) -> Option<Vec<u8>> {
     if marks.is_empty() {
         return None;
@@ -222,6 +234,41 @@ mod tests {
         }
         o.extend(format!("trailer\n<< /Size 5 /Root 3 0 R /ID [ <aa> <bb> ] >>\nstartxref\n{x}\n%%EOF\n").bytes());
         o
+    }
+
+    // Pages of 700 points; AppKit has moved a line that would not fit to the
+    // next page, so the second starts at 690.
+    const SHEETS: [(f64, f64); 3] = [(0.0, 690.0), (690.0, 700.0), (1390.0, 700.0)];
+
+    #[test]
+    fn content_ending_at_the_foot_of_a_page_leaves_off_the_next() {
+        let ink = [(0.0, 20.0), (20.0, 690.0), (690.0, 1390.0)];
+        assert_eq!(pages_with_ink(&SHEETS, &ink), 2);
+        // Spacing below the last line is not ink.
+        assert_eq!(pages_with_ink(&SHEETS[..2], &[(0.0, 690.0)]), 1);
+    }
+
+    #[test]
+    fn one_line_on_a_new_page_keeps_it() {
+        assert_eq!(pages_with_ink(&SHEETS, &[(0.0, 690.0), (690.0, 1380.0), (1390.0, 1408.0)]), 3);
+        // Only a sliver over the edge, as the foot of a code block's ground.
+        assert_eq!(pages_with_ink(&SHEETS, &[(0.0, 690.0), (690.0, 1380.0), (1388.0, 1392.0)]), 2);
+    }
+
+    #[test]
+    fn one_empty_page_at_the_end_goes() {
+        assert_eq!(pages_with_ink(&SHEETS, &[(0.0, 690.0), (690.0, 1200.0)]), 2);
+        // An empty page between two that are not stays where it is.
+        assert_eq!(pages_with_ink(&SHEETS, &[(0.0, 690.0), (1390.0, 1410.0)]), 3);
+        // A file with nothing in it still makes one page.
+        assert_eq!(pages_with_ink(&SHEETS, &[]), 1);
+        assert_eq!(pages_with_ink(&[], &[(0.0, 10.0)]), 0);
+    }
+
+    #[test]
+    fn a_picture_or_rule_alone_on_the_last_page_keeps_it() {
+        assert_eq!(pages_with_ink(&SHEETS, &[(0.0, 690.0), (690.0, 1390.0), (1390.0, 1510.0)]), 3);
+        assert_eq!(pages_with_ink(&SHEETS, &[(0.0, 690.0), (690.0, 1390.0), (1390.0, 1400.0)]), 3);
     }
 
     #[test]

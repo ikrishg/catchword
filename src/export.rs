@@ -127,6 +127,9 @@ impl Page {
             CGPDFContextCreate(Some(&sink), &media, Some(&*Retained::as_ptr(&facts).cast::<CFDictionary>()))?
         };
         let (high, left) = (size.height - info.topMargin(), info.leftMargin());
+        // AppKit can start a page for the space under the last line (#55).
+        let spans: Vec<_> = sheets.iter().map(|s| (s.0.origin.y, s.0.size.height)).collect();
+        let sheets = &sheets[..catchword::pdf::pages_with_ink(&spans, &v.ink())];
         // Which page a height is on, and where on it, counted from the foot.
         let on = |y: f64| {
             let i = sheets.iter().position(|s| y < s.0.origin.y + s.0.size.height - 0.5).unwrap_or(sheets.len().saturating_sub(1));
