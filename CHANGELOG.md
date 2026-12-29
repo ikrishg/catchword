@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Escape closes the Open Quickly panel every time, with the cursor in the field or a row of the list in front (Command-Period too); while an input method is part way through a word, Escape still goes to it. Letters that match no file show "No matches" in the panel instead of an empty list (#80)
 - The Find bar moves the text down by its own height only, keeping the gap above the first line, instead of leaving about twice its height of blank space; Find and Replace the same, and Done puts the text back (#78)
 - Typing a table by hand forms a table: the pipe that closes the delimiter row (`|-|-|`, `|---|---|`, `| :--- | ---: |`) or ends any row goes in as it is instead of getting a backslash before it; a pipe typed inside a cell's text is still escaped (#79)
 - After Return at the end of the file the caret is normal size on the new empty line, after a heading or anything else, instead of the Mac's small 12 pt caret until you type (#96)
