@@ -83,6 +83,7 @@
 | **Views** |  |  |  |
 |  | Outline | yes | A heading popover from the outline button, View > Outline, or Go to Heading |
 |  | Focus mode | yes | F8; on most keyboards with fn |
+|  | Read only | yes | View > Read Only keeps a writable file from being changed; the foot says Read only |
 |  | Full screen | yes |  |
 |  | Zoom | yes | As text size |
 |  | Always on top | yes | View, Keep on Top |
