@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `$$` maths after an HTML block that has a code fence line inside it is drawn as maths again: a fence inside HTML is raw HTML, and the HTML block ends where CommonMark says (#43)
 - A right-click puts the cursor where it lands and selects nothing: beside a line, at the end of that line instead of selecting the line break; in a selection, the selection stays (#81)
 - Escape closes the Open Quickly panel every time, with the cursor in the field or a row of the list in front (Command-Period too); while an input method is part way through a word, Escape still goes to it. Letters that match no file show "No matches" in the panel instead of an empty list (#80)
 - The Find bar moves the text down by its own height only, keeping the gap above the first line, instead of leaving about twice its height of blank space; Find and Replace the same, and Done puts the text back (#78)

@@ -1257,10 +1257,20 @@ pub fn masked(text: &str) -> Cow<'_, str> {
     let mut out: Option<Vec<u8>> = None;
     let mut fence: Option<(u8, usize)> = None;
     let mut open: Option<usize> = None;
+    // The kind of HTML block the line is in: all raw text, no fence and no maths.
+    let mut html: Option<u8> = None;
+    // Whether the line before was paragraph text, which some HTML cannot break.
+    let mut prose = false;
     let mut at = 0;
     for line in text.split_inclusive('\n') {
         let (from, t) = (at, line.trim());
         at += line.len();
+        if let Some(k) = html {
+            if html_ends(k, line) {
+                html = None;
+            }
+            continue;
+        }
         if let Some(a) = open {
             if t.is_empty() {
                 // Maths ends with its paragraph; this was something else.
@@ -1280,6 +1290,8 @@ pub fn masked(text: &str) -> Cow<'_, str> {
         }
         let mark = t.bytes().next().filter(|c| matches!(c, b'`' | b'~'));
         let run = mark.map_or(0, |m| t.bytes().take_while(|c| *c == m).count());
+        let after = prose;
+        prose = false;
         match fence {
             Some((m, n)) => {
                 if mark == Some(m) && run >= n && t.len() == run {
@@ -1288,11 +1300,186 @@ pub fn masked(text: &str) -> Cow<'_, str> {
             }
             None if run >= 3 => fence = mark.map(|m| (m, run)),
             None if t.starts_with("$$") && !t[2..].contains("$$") => open = Some(from + line.find("$$").unwrap_or(0) + 2),
-            None => {}
+            None => match html_starts(line, after) {
+                Some(k) if !html_ends(k, line) => html = Some(k),
+                Some(_) => {}
+                None => prose = !t.is_empty() && !t.starts_with('#'),
+            },
         }
     }
     // Only ASCII letters were put in, whole characters at a time or byte by byte.
     out.map_or(Cow::Borrowed(text), |o| String::from_utf8(o).map_or(Cow::Borrowed(text), Cow::Owned))
+}
+
+/// The kind of HTML block, 1 to 7 as CommonMark numbers them, that `line`
+/// starts; `prose` says the line before was paragraph text, which kind 7 cannot break.
+fn html_starts(line: &str, prose: bool) -> Option<u8> {
+    let lead = line.bytes().take_while(|c| *c == b' ').count();
+    let t = line[lead..].trim_end_matches(['\n', '\r']);
+    if lead > 3 || !t.starts_with('<') {
+        return None;
+    }
+    let lower = t.to_ascii_lowercase();
+    let b = lower.as_bytes();
+    // A tag name ends at white space, `>`, `/>` or the end of the line.
+    let named = |n: &str, at: usize| {
+        lower[at..].starts_with(n)
+            && match &lower[at + n.len()..] {
+                "" => true,
+                r => r.starts_with([' ', '\t', '>']) || r.starts_with("/>"),
+            }
+    };
+    if ["script", "pre", "style", "textarea"].iter().any(|n| named(n, 1)) {
+        return Some(1);
+    }
+    if t.starts_with("<!--") {
+        return Some(2);
+    }
+    if t.starts_with("<?") {
+        return Some(3);
+    }
+    if t.starts_with("<![CDATA[") {
+        return Some(5);
+    }
+    if b.get(1) == Some(&b'!') && b.get(2).is_some_and(u8::is_ascii_alphabetic) {
+        return Some(4);
+    }
+    const BLOCK: [&str; 62] = [
+        "address",
+        "article",
+        "aside",
+        "base",
+        "basefont",
+        "blockquote",
+        "body",
+        "caption",
+        "center",
+        "col",
+        "colgroup",
+        "dd",
+        "details",
+        "dialog",
+        "dir",
+        "div",
+        "dl",
+        "dt",
+        "fieldset",
+        "figcaption",
+        "figure",
+        "footer",
+        "form",
+        "frame",
+        "frameset",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "head",
+        "header",
+        "hr",
+        "html",
+        "iframe",
+        "legend",
+        "li",
+        "link",
+        "main",
+        "menu",
+        "menuitem",
+        "nav",
+        "noframes",
+        "ol",
+        "optgroup",
+        "option",
+        "p",
+        "param",
+        "search",
+        "section",
+        "summary",
+        "table",
+        "tbody",
+        "td",
+        "tfoot",
+        "th",
+        "thead",
+        "title",
+        "tr",
+        "track",
+        "ul",
+    ];
+    let at = if b.get(1) == Some(&b'/') { 2 } else { 1 };
+    if BLOCK.iter().any(|n| named(n, at)) {
+        return Some(6);
+    }
+    (!prose && whole_tag(t.trim_end())).then_some(7)
+}
+
+/// Whether `t` is one whole open or closing tag and nothing else.
+fn whole_tag(t: &str) -> bool {
+    let b = t.as_bytes();
+    let name = |i: usize| if b.get(i).is_some_and(u8::is_ascii_alphabetic) { i + 1 + b[i + 1..].iter().take_while(|c| c.is_ascii_alphanumeric() || **c == b'-').count() } else { 0 };
+    let space = |i: usize| i + b[i..].iter().take_while(|c| matches!(c, b' ' | b'\t')).count();
+    if t.starts_with("</") {
+        let i = name(2);
+        return i > 0 && space(i) + 1 == b.len() && b[b.len() - 1] == b'>';
+    }
+    let mut i = name(1);
+    if i == 0 {
+        return false;
+    }
+    loop {
+        let s = space(i);
+        // An attribute needs white space before it.
+        let n = if s > i && b.get(s).is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, b'_' | b':')) {
+            s + 1 + b[s + 1..].iter().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b':' | b'-')).count()
+        } else {
+            0
+        };
+        if n == 0 {
+            i = s;
+            break;
+        }
+        i = n;
+        let e = space(i);
+        if b.get(e) != Some(&b'=') {
+            continue;
+        }
+        let v = space(e + 1);
+        i = match b.get(v) {
+            Some(q @ (b'"' | b'\'')) => match b[v + 1..].iter().position(|c| c == q) {
+                Some(p) => v + p + 2,
+                None => return false,
+            },
+            Some(_) => {
+                let p = b[v..].iter().take_while(|c| !c.is_ascii_whitespace() && !matches!(c, b'"' | b'\'' | b'=' | b'<' | b'>' | b'`')).count();
+                if p == 0 {
+                    return false;
+                }
+                v + p
+            }
+            None => return false,
+        };
+    }
+    if b.get(i) == Some(&b'/') {
+        i += 1;
+    }
+    b.get(i) == Some(&b'>') && i + 1 == b.len()
+}
+
+/// Whether `line` ends an HTML block of kind `k`.
+fn html_ends(k: u8, line: &str) -> bool {
+    match k {
+        1 => {
+            let lower = line.to_ascii_lowercase();
+            ["</script>", "</pre>", "</style>", "</textarea>"].iter().any(|e| lower.contains(e))
+        }
+        2 => line.contains("-->"),
+        3 => line.contains("?>"),
+        4 => line.contains('>'),
+        5 => line.contains("]]>"),
+        _ => line.trim().is_empty(),
+    }
 }
 
 /// The direction of the first letter that has one.
@@ -1597,6 +1784,30 @@ mod tests {
             assert_eq!(masked(t).len(), t.len());
         }
         assert!(parse_with("$x$", Extras { math: false, ..Extras::default() }).lines[0].objects.is_empty());
+    }
+
+    #[test]
+    fn masks_maths_after_html() {
+        // Whether the `- a` in `$$` was taken for maths and masked.
+        let found = |t: &str| !masked(t).contains("- a");
+        // A fence inside an HTML block is raw HTML; the block ends at the blank line (#43).
+        let t = "<div>\n```\n</div>\n\n$$\n- a * b *\n$$\n";
+        assert_eq!(masked(t), "<div>\n```\n</div>\n\n$$\nx x x x x\n$$\n");
+        assert_eq!(parse(t).lines[4].part, Part::First);
+        // The kinds that end on a line of their own.
+        for t in ["<pre>\n```\n\n</pre>\n", "<!--\n~~~\n-->\n", "<?x\n```\n?>\n", "<!X\n```\n>\n", "<![CDATA[\n```\n]]>\n"] {
+            assert!(found(&format!("{t}\n$$\n- a\n$$\n")), "{t}");
+        }
+        // A whole tag alone is a block, but not in the middle of a paragraph.
+        assert!(found("<my-box class=\"a\">\n```\n\n$$\n- a\n$$\n"));
+        assert!(!found("text\n<my-box>\n```\n\n$$\n- a\n$$\n"));
+        // A real fence still hides maths, and so does a fence after the HTML block.
+        assert!(!found("```\n$$\n- a\n$$\n```\n"));
+        assert!(!found("<div>\n</div>\n\n```\n$$\n- a\n$$\n```\n"));
+        // HTML with no fence: maths after it is found, and `$$` inside it is left alone.
+        assert_eq!(masked("<div>\n$$\n- b\n$$\n</div>\n\n$$\n- a\n$$\n"), "<div>\n$$\n- b\n$$\n</div>\n\n$$\nx x\n$$\n");
+        // Indented four spaces it is code, not HTML.
+        assert!(!found("    <div>\n```\n\n$$\n- a\n$$\n```\n"));
     }
 
     #[test]
