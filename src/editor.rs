@@ -2381,6 +2381,11 @@ define_class!(
             crate::seek::ask(self, self.mtm());
         }
 
+        #[unsafe(method(expandSnippet:))]
+        fn expand_snippet_action(&self, _s: Option<&AnyObject>) {
+            self.expand_snippet();
+        }
+
         #[unsafe(method(findPatternNext:))]
         fn find_pattern_next(&self, _s: Option<&AnyObject>) {
             crate::seek::again(self, self.mtm());
@@ -2602,7 +2607,7 @@ define_class!(
                 Some(a) if a == sel!(performTextFinderAction:) && self.is_long() => self.ivars().search.borrow().as_ref().is_some_and(|f| f.finder.validateAction(NSTextFinderAction(i.tag()))),
                 Some(a) if a == sel!(copyCode:) => self.code_here().is_some(),
                 Some(a) if a == sel!(copyCSV:) => self.in_table(),
-                Some(a) if [sel!(makeLink:), sel!(newTable:), sel!(frontMatter:), sel!(pastePlain:)].contains(&a) => self.isEditable(),
+                Some(a) if [sel!(makeLink:), sel!(newTable:), sel!(frontMatter:), sel!(pastePlain:), sel!(expandSnippet:)].contains(&a) => self.isEditable(),
                 Some(a) if [sel!(selectStyled:), sel!(tickLine:), sel!(findPattern:), sel!(findPatternNext:)].contains(&a) => true,
                 // SAFETY: the same call, passed on.
                 _ => unsafe { msg_send![super(self), validateMenuItem: i] },
