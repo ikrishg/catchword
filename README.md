@@ -9,7 +9,7 @@
 
 A Markdown file opens as a finished page. The marks of a span show only while the caret or selection is on that span.
 
-<p align="center"><img src="docs/assets/marks.webp" width="720" alt="The same note with the cursor in the first paragraph, which now shows its Markdown"></p>
+<p align="center"><img src="docs/assets/marks.webp" width="720" alt="The same note with the caret on Meridian, which now shows its italic marks while the bold time and the link stay drawn"></p>
 
 Printers used to set the first word of the next page at the foot of this one. They called it a catchword. Here the foot of the window shows the next heading, and a click takes you there.
 
