@@ -24,7 +24,7 @@ There is no download yet. The first signed release is on its way; until then, [b
 - **Draws maths and diagrams.** LaTeX and Mermaid, natively, in the page.
 - **Saves by itself**, about half a second after a change. A new file has no name until you want one.
 - **Shares the file.** If another program changes it, both sides are kept. If you both changed the same line, it asks.
-- **Stays out of the way.** The sidebar, outline, folder search, focus mode are in the menus until you want them.
+- **Stays out of the way.** Each file has its own window. The outline and focus mode are in the menus until you want them. The word count stays at the foot.
 - **Exports** PDF with bookmarks, HTML and PNG. With [Pandoc](https://pandoc.org) installed, Word, EPUB, LaTeX and more.
 - **Speaks and listens.** VoiceOver, input methods, and text that runs from right to left.
 - **Two looks.** Rose Pine Dawn in light appearance, Ayu Dark in dark, following the Mac or the Appearance menu.
@@ -45,8 +45,7 @@ It makes no network calls, with one exception: pictures from the web, in a file 
 | Plain Markdown | <kbd>⌘</kbd> <kbd>/</kbd> |
 | Open quickly | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>O</kbd> |
 | Go to a heading | <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>J</kbd> |
-| Outline, files | <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>1</kbd>, <kbd>2</kbd> |
-| Search the folder | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>F</kbd> |
+| Outline | <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>1</kbd> |
 | Focus | <kbd>F8</kbd> |
 
 The rest are in the menus.
@@ -66,7 +65,7 @@ The rest are in the menus.
 | `src/book.rs`, `text.rs`, `long.rs` | Long files: the text in pieces, where it can be cut, and the part that is in the view |
 | `src/editor.rs`, `undo.rs` | The text view, and undo that survives changes from outside |
 | `src/draw.rs`, `diagram.rs` | Maths and diagrams |
-| `src/window.rs`, `side.rs`, `app.rs` | Windows, sidebar, menus |
+| `src/window.rs`, `app.rs` | Windows, menus |
 | `src/export.rs`, `pdf.rs`, `pandoc.rs` | Export and import |
 | `src/dev.rs` | Runs the real window from a script, for tests |
 
