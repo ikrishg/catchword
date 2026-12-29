@@ -8,6 +8,7 @@ mod export;
 mod long;
 mod pictures;
 mod quick;
+mod seek;
 mod settings;
 mod side;
 mod theme;

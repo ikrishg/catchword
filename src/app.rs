@@ -1027,6 +1027,9 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
         i.setTag(tag.0);
         i.setKeyEquivalentModifierMask(mask);
     }
+    line(&fm);
+    add(&fm, "Find with Pattern…", sel!(findPattern:), "f").setKeyEquivalentModifierMask(M::Command | M::Control | M::Option);
+    add(&fm, "Next Pattern Match", sel!(findPatternNext:), "g").setKeyEquivalentModifierMask(M::Command | M::Control | M::Option);
     m.addItem(&fi);
     let (si, sm) = menu("Spelling");
     add(&sm, "Check Spelling While Typing", sel!(toggleContinuousSpellChecking:), "");

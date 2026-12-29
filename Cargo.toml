@@ -10,6 +10,7 @@ description = "A small Markdown reader and editor for the Mac"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 similar = "2"
 memchr = "2"
+regex = { version = "1.13", default-features = false, features = ["std", "perf", "unicode"] }
 libc = "0.2"
 objc2 = "0.6"
 objc2-foundation = "0.3"

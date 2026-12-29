@@ -2376,6 +2376,16 @@ define_class!(
             unsafe { msg_send![super(self), selectAll: s] }
         }
 
+        #[unsafe(method(findPattern:))]
+        fn find_pattern(&self, _s: Option<&AnyObject>) {
+            crate::seek::ask(self, self.mtm());
+        }
+
+        #[unsafe(method(findPatternNext:))]
+        fn find_pattern_next(&self, _s: Option<&AnyObject>) {
+            crate::seek::again(self, self.mtm());
+        }
+
         #[unsafe(method(performTextFinderAction:))]
         fn find_action(&self, s: Option<&AnyObject>) {
             if self.is_long()
@@ -2593,7 +2603,7 @@ define_class!(
                 Some(a) if a == sel!(copyCode:) => self.code_here().is_some(),
                 Some(a) if a == sel!(copyCSV:) => self.in_table(),
                 Some(a) if [sel!(makeLink:), sel!(newTable:), sel!(frontMatter:), sel!(pastePlain:)].contains(&a) => self.isEditable(),
-                Some(a) if [sel!(selectStyled:), sel!(tickLine:)].contains(&a) => true,
+                Some(a) if [sel!(selectStyled:), sel!(tickLine:), sel!(findPattern:), sel!(findPatternNext:)].contains(&a) => true,
                 // SAFETY: the same call, passed on.
                 _ => unsafe { msg_send![super(self), validateMenuItem: i] },
             }
