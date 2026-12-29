@@ -71,7 +71,7 @@
 |  | Tabs | yes | The Mac's own window tabs |
 |  | Files come back at the next start | yes | In the same tabs |
 |  | Folder sidebar with tree and list | partly | A tree only, without the same folders as the search; it stays hidden until asked for |
-|  | Search in a folder | yes | A capital letter makes case count. Markdown and text files as they are on disk, up to 20 MB each; hidden folders, linked ones and those that programs fill, such as `node_modules` and `build`, are left out |
+|  | Search in a folder | yes | A capital letter makes case count. Every Markdown file as it is on disk, of any size, and every line that matches; results show as they are found, newest files first, and a new search stops the one before. Hidden folders, folders more than 24 deep, linked ones and those that programs fill, such as `node_modules` and `build`, are left out |
 |  | Open quickly | yes | Shift-Command-O |
 |  | Several encodings | partly | UTF-8 only; other files open read-only |
 | **Views** |  |  |  |
