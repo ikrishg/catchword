@@ -9,6 +9,7 @@ use crate::pictures::{self, Place, State};
 use crate::theme::{self, Face, MONO, TEXT, colors, font, no_width};
 use catchword::book::Book;
 use catchword::code::{COMMENT, STRING, WORD};
+use catchword::formulas;
 use catchword::markdown::*;
 use catchword::markdown::{pair_live, parse_part};
 use catchword::peek;
@@ -271,7 +272,40 @@ struct Look {
     after: f64,
 }
 
+thread_local! {
+    /// The numbers of the formulas of the text last laid out, with the place
+    /// of each block by the address of its source.
+    static FORMULAS: RefCell<Option<(Rc<Parsed>, bool, Rc<Formulas>)>> = const { RefCell::new(None) };
+}
+
+struct Formulas {
+    at: HashMap<*const u8, usize>,
+    numbers: formulas::Numbers,
+}
+
 impl Core {
+    /// A formula as it is laid out: with its number, and references as the
+    /// numbers they refer to. The text keeps what was written.
+    fn maths(&self, t: &Rc<str>, display: bool) -> Rc<str> {
+        let p = self.parsed();
+        let all = crate::settings::formula_numbers();
+        let f = FORMULAS.with_borrow_mut(|c| {
+            if let Some((q, a, f)) = c.as_ref()
+                && Rc::ptr_eq(q, &p)
+                && *a == all
+            {
+                return f.clone();
+            }
+            let (b, numbers) = formulas::of(&p, all);
+            let f = Rc::new(Formulas { at: b.iter().enumerate().map(|(i, s)| (Rc::as_ptr(s) as *const u8, i)).collect(), numbers });
+            *c = Some((p.clone(), all, f.clone()));
+            f
+        });
+        let shown = if display { f.at.get(&(Rc::as_ptr(t) as *const u8)).and_then(|&i| f.numbers.shown[i].as_deref()) } else { None };
+        let s = formulas::prepare(t, shown, &f.numbers.labels);
+        if *s == **t { t.clone() } else { s.into() }
+    }
+
     fn host(&self) -> Option<Rc<dyn Host>> {
         self.host.borrow().as_ref()?.upgrade()
     }
@@ -474,7 +508,7 @@ impl Core {
                 return Drawn { size: NSSize::new(w.ceil(), (f.ascender() - f.descender()).ceil()), drop: -f.descender(), what: Show::Emoji(e, own) };
             }
             What::Math(t, display) => {
-                return match draw::formula(t, *display) {
+                return match draw::formula(&self.maths(t, *display), *display) {
                     Ok(f) => {
                         let k = own * if *display { 1.18 } else { 1.1 };
                         let k = k * (room / (f.width * k)).min(1.0);
@@ -3936,7 +3970,7 @@ impl TextView {
         let Some(k) = self.ivars().peek.borrow().clone() else { return "no preview".into() };
         let what = match &k.what {
             Peeked::Note(w) => format!("note {w:?}"),
-            Peeked::Maths(t, d) => draw::formula(t, *d).map_or_else(|e| peek::mistake(&e), |_| format!("maths {t:?}")),
+            Peeked::Maths(t, d) => draw::formula(&self.ivars().maths(t, *d), *d).map_or_else(|e| peek::mistake(&e), |_| format!("maths {t:?}")),
         };
         format!("{what} keep={:?} pointer={}", k.keep, k.pointer)
     }
@@ -4011,7 +4045,7 @@ impl TextView {
         let spoken = |k: &Option<Peek>| {
             k.as_ref().filter(|k| !k.pointer).and_then(|k| match &k.what {
                 Peeked::Note(w) => Some(format!("Footnote: {w}")),
-                Peeked::Maths(t, d) => draw::formula(t, *d).err().map(|e| peek::mistake(&e)),
+                Peeked::Maths(t, d) => draw::formula(&core.maths(t, *d), *d).err().map(|e| peek::mistake(&e)),
             })
         };
         if let Some(s) = spoken(&new).filter(|s| Some(s) != spoken(&old).as_ref()) {
@@ -4035,7 +4069,7 @@ impl TextView {
         let lines = |t: &str| peek::wrap(t, room - pad * 2.0, |x| theme::text_width(&NSString::from_str(x), &f));
         // What goes in the box, and its size inside the padding.
         let (shape, words, ink, size) = match &k.what {
-            Peeked::Maths(t, d) => match draw::formula(t, *d) {
+            Peeked::Maths(t, d) => match draw::formula(&self.ivars().maths(t, *d), *d) {
                 Ok(m) => {
                     let n = s * if *d { 1.18 } else { 1.1 };
                     let n = n.min((room - pad * 2.0) / m.width.max(0.01));

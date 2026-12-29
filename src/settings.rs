@@ -39,7 +39,12 @@ const GROUPS: &[(&str, &[Switch])] = &[
         ],
     ),
     ("Code", &[switch(NUMBERS, "Line numbers in code blocks", false)]),
+    ("Maths", &[switch(FORMULA_NUMBERS, "Number every formula block", false)]),
 ];
+
+/// Numbers beside every formula that stands on its own, not only those with a
+/// `\label`: drawn and exported, never part of the text.
+const FORMULA_NUMBERS: &str = "FormulaNumbers";
 
 /// Numbers beside lines of code: drawn only, never part of the text.
 const NUMBERS: &str = "LineNumbers";
@@ -47,6 +52,15 @@ const NUMBERS: &str = "LineNumbers";
 thread_local! {
     /// Asked for at each line laid out, so kept here until changed.
     static LINE_NUMBERS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    static ALL_FORMULAS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+pub fn formula_numbers() -> bool {
+    ALL_FORMULAS.get().unwrap_or_else(|| {
+        let v = on(FORMULA_NUMBERS);
+        ALL_FORMULAS.set(Some(v));
+        v
+    })
 }
 
 pub fn line_numbers() -> bool {
@@ -60,6 +74,7 @@ pub fn line_numbers() -> bool {
 /// Forgets what was kept, after a setting changes.
 pub fn reread() {
     LINE_NUMBERS.set(None);
+    ALL_FORMULAS.set(None);
 }
 
 fn all() -> impl Iterator<Item = &'static Switch> {
@@ -71,7 +86,7 @@ pub fn store() -> Retained<NSUserDefaults> {
 }
 
 pub fn extras() -> catchword::markdown::Extras {
-    catchword::markdown::Extras { highlight: on("Highlight"), scripts: on("Scripts"), emoji: on("Emoji"), math: on("Maths") }
+    catchword::markdown::Extras { highlight: on("Highlight"), scripts: on("Scripts"), emoji: on("Emoji"), math: on("Maths"), numbers: formula_numbers() }
 }
 
 pub fn on(key: &str) -> bool {

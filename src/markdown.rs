@@ -85,11 +85,13 @@ pub struct Extras {
     pub scripts: bool,
     pub emoji: bool,
     pub math: bool,
+    /// Every formula block numbered, not only those with a `\label`.
+    pub numbers: bool,
 }
 
 impl Default for Extras {
     fn default() -> Extras {
-        Extras { highlight: true, scripts: false, emoji: true, math: true }
+        Extras { highlight: true, scripts: false, emoji: true, math: true, numbers: false }
     }
 }
 
