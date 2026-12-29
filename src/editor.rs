@@ -101,6 +101,9 @@ struct Row {
     after: Option<(usize, f64)>,
 }
 
+/// The text and its reading before a change, where the change was and where it is now.
+type Before = (Rc<str>, Rc<Parsed>, Range<usize>, Range<usize>);
+
 #[derive(Default)]
 pub struct Core {
     pub text: RefCell<Rc<str>>,
@@ -110,6 +113,12 @@ pub struct Core {
     log: RefCell<Log>,
     /// The change under way is not something the person did.
     quiet: Cell<bool>,
+    /// The text and its reading before the last change the person made, with
+    /// where it was and where it is now, so that numbered lists can be put in
+    /// order after it.
+    before: RefCell<Option<Before>>,
+    /// Numbers are being put in order: that is not a change to put in order.
+    renumbering: Cell<bool>,
     tables: RefCell<Rc<Vec<Geo>>>,
     /// The selection as it was, to tell which end of it moved.
     chosen: Cell<(usize, usize)>,
@@ -1917,6 +1926,9 @@ define_class!(
             }
             if !core.quiet.get() {
                 core.record(st, &text, r, delta);
+                let old = (r.length as isize - delta).max(0) as usize;
+                let was = (core.text.borrow().clone(), core.parsed.borrow().clone());
+                *core.before.borrow_mut() = Some((was.0, was.1, r.location..r.location + old, r.location..r.location + r.length));
             }
             *core.text.borrow_mut() = text.into();
             let old = std::mem::replace(&mut *core.parsed.borrow_mut(), new);
@@ -1935,6 +1947,7 @@ define_class!(
         fn changed(&self, n: &NSNotification) {
             if let Some(v) = n.object().and_then(|o| o.downcast::<TextView>().ok()) {
                 v.refresh();
+                v.renumber();
                 v.type_at_end();
                 if let Some(h) = self.ivars().host() {
                     h.changed();
@@ -3613,6 +3626,34 @@ impl TextView {
             return self.change(at..at + r.length, new, name);
         }
         self.edit_here(r, new, name)
+    }
+
+    /// Puts in order the numbers of the lists the last change touched, as
+    /// part of the same step.
+    fn renumber(&self) {
+        let core = self.ivars();
+        let Some((was_text, was_p, was, now)) = core.before.take() else { return };
+        if core.renumbering.get() || self.composing() {
+            return;
+        }
+        let (text, p) = (core.text.borrow().clone(), core.parsed());
+        let (old, new): (Vec<u16>, Vec<u16>) = (was_text.encode_utf16().collect(), text.encode_utf16().collect());
+        let fixes = catchword::numbers::after((&old, &was_p), (&new, &p), was, now);
+        if fixes.is_empty() {
+            return;
+        }
+        let sel = self.sel();
+        let shift = |at: usize| {
+            let by: isize = fixes.iter().filter(|(r, _)| r.end <= at).map(|(r, n)| n.len() as isize - r.len() as isize).sum();
+            (at as isize + by).max(0) as usize
+        };
+        let (a, z) = (shift(sel.location), shift(sel.location + sel.length));
+        core.renumbering.set(true);
+        for (r, n) in fixes.iter().rev() {
+            self.edit_here(NSRange::new(r.start, r.len()), n, None);
+        }
+        core.renumbering.set(false);
+        self.setSelectedRange(NSRange::new(a, z.max(a) - a));
     }
 
     pub fn edit_here(&self, r: NSRange, new: &str, name: Option<&str>) -> bool {
