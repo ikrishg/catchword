@@ -79,6 +79,31 @@ pub fn narrow(old: &[u16], new: &[u16], was: Range<usize>, now: Range<usize>) ->
     (was.start + head..was.end - tail, now.start + head..now.end - tail)
 }
 
+/// Whether a line the change touched is code, or the edge of a code block.
+fn in_code(p: &Parsed, r: &Range<usize>) -> bool {
+    let lines = p.line_at(r.start)..p.line_at(r.end) + 1;
+    p.lines.get(lines).is_some_and(|ls| ls.iter().any(|l| matches!(l.kind, Kind::Code { .. } | Kind::Fence { .. } | Kind::Html | Kind::Meta)))
+}
+
+/// Whether the words put in or taken out could open or close a code block.
+fn fences(u: &[u16]) -> bool {
+    u.iter().any(|c| matches!(*c, 0x60 | 0x7e))
+}
+
+/// The fixes as one change: from the first to the last, with what lies
+/// between them as it is.
+pub fn batch(u: &[u16], fixes: &[(Range<usize>, String)]) -> Option<(Range<usize>, String)> {
+    let (first, last) = (fixes.first()?, fixes.last()?);
+    let mut new = String::new();
+    let mut at = first.0.start;
+    for (r, n) in fixes {
+        new.push_str(&String::from_utf16_lossy(&u[at..r.start]));
+        new.push_str(n);
+        at = r.end;
+    }
+    Some((first.0.start..last.0.end, new))
+}
+
 /// What puts the numbers in order after `was` in the old text became `now` in
 /// the new one, earliest first. Only lists with an item on a line the change
 /// touched, or on the line after, are put in order. A list keeps the start it
@@ -90,8 +115,12 @@ pub fn after(old: (&[u16], &Parsed), new: (&[u16], &Parsed), was: Range<usize>, 
     }
     let its = items(u, p);
     let (was, now) = narrow(old.0, u, was, now);
+    if in_code(old.1, &was) || in_code(p, &now) || fences(&old.0[was.clone()]) || fences(&u[now.clone()]) {
+        return Vec::new();
+    }
     let lines = p.line_at(now.start)..p.line_at(now.end) + 2;
     let mut lists: Vec<usize> = its.iter().filter(|t| lines.contains(&t.line)).map(|t| t.list).collect();
+    lists.sort_unstable();
     lists.dedup();
     if lists.is_empty() {
         return Vec::new();
@@ -110,7 +139,8 @@ pub fn after(old: (&[u16], &Parsed), new: (&[u16], &Parsed), was: Range<usize>, 
         let list: Vec<&Item> = its.iter().filter(|t| t.list == first).collect();
         let written: Vec<u64> = list.iter().map(|t| t.number).collect();
         for (t, n) in list.iter().zip(numbers(&written, start)) {
-            if t.number != n {
+            // Past nine digits it would no longer be a number: it is left as written.
+            if t.number != n && n < 1_000_000_000 {
                 out.push((t.digits.clone(), n.to_string()));
             }
         }
@@ -216,6 +246,46 @@ mod tests {
         let (a, b) = ("1. Z\n2. b\n", "3. Z\n2. b\n");
         let (ou, nu): (Vec<u16>, Vec<u16>) = (a.encode_utf16().collect(), b.encode_utf16().collect());
         assert_eq!(after((&ou, &parse(a)), (&nu, &parse(b)), 0..5, 0..5), [(5..6, "4".to_owned())]);
+    }
+
+    #[test]
+    fn code_is_never_numbered() {
+        // One backtick taken from the opening fence.
+        let text = "```\n1. x\n5. y\n```\n1. a\n2. b\n";
+        assert_eq!(change(text, 2..3, ""), "``\n1. x\n5. y\n```\n1. a\n2. b\n");
+        // A line inside a fence.
+        assert_eq!(change("```\n1. x\n5. y\n```\n", 8..8, "z"), "```\n1. xz\n5. y\n```\n");
+    }
+
+    #[test]
+    fn each_list_is_put_in_order_once() {
+        assert_eq!(change("9. a\n   1. x\n5. b\n", 0..12, "9. A\n   1. X"), "9. A\n   1. X\n10. b\n");
+    }
+
+    #[test]
+    fn a_number_never_grows_past_nine_digits() {
+        assert_eq!(change("999999998. a\n1. b\n", 12..12, "\n999999999. "), "999999998. a\n999999999. \n1. b\n");
+    }
+
+    #[test]
+    fn the_fixes_are_one_change() {
+        let mut text = String::new();
+        for k in 1..=10_000 {
+            text.push_str(&format!("{k}. a\n"));
+        }
+        let old: Vec<u16> = text.encode_utf16().collect();
+        let mut s = text.clone();
+        s.insert_str(4, "\n2. ");
+        let u: Vec<u16> = s.encode_utf16().collect();
+        let t = std::time::Instant::now();
+        let fixes = after((&old, &parse(&text)), (&u, &parse(&s)), 4..4, 4..9);
+        assert_eq!(fixes.len(), 9_999);
+        let (r, new) = batch(&u, &fixes).unwrap();
+        assert!(t.elapsed().as_secs() < 2, "{:?}", t.elapsed());
+        let mut out = u.clone();
+        out.splice(r, new.encode_utf16());
+        assert!(String::from_utf16(&out).unwrap().ends_with("\n10001. a\n"));
+        assert_eq!(batch(&u, &[]), None);
     }
 
     #[test]

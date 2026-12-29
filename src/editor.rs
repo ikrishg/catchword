@@ -3648,10 +3648,10 @@ impl TextView {
             (at as isize + by).max(0) as usize
         };
         let (a, z) = (shift(sel.location), shift(sel.location + sel.length));
+        // One change however many numbers, so a long list is quick.
+        let Some((r, n)) = catchword::numbers::batch(&new, &fixes) else { return };
         core.renumbering.set(true);
-        for (r, n) in fixes.iter().rev() {
-            self.edit_here(NSRange::new(r.start, r.len()), n, None);
-        }
+        self.edit_here(NSRange::new(r.start, r.len()), &n, None);
         core.renumbering.set(false);
         self.setSelectedRange(NSRange::new(a, z.max(a) - a));
     }
