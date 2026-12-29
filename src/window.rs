@@ -39,6 +39,8 @@ pub struct Page {
     scroll: Retained<NSScrollView>,
     foot: Foot,
     outline: Retained<NSButton>,
+    /// The headings, as a popover from the outline button.
+    popover: RefCell<Option<Retained<NSView>>>,
     /// The file's name in the title bar, in the page's own type.
     title: Retained<NSTextField>,
     /// The page itself, beside the sidebar.
@@ -189,6 +191,15 @@ define_class!(
         fn size_picture(&self, s: &NSMenuItem) {
             if let Some(p) = self.page() {
                 p.picked(s.tag());
+            }
+        }
+
+        #[unsafe(method(goHeading:))]
+        fn go_heading(&self, s: Option<&AnyObject>) {
+            let Some(b) = s.and_then(|s| s.downcast_ref::<NSButton>()) else { return };
+            if let Some(p) = self.page() {
+                p.hide_outline();
+                p.go_to(b.tag() as usize);
             }
         }
 
@@ -432,26 +443,6 @@ pub fn ask_name(mtm: MainThreadMarker, old: &str, ending: Option<String>) -> Opt
         Some(e) if Path::new(&name).extension().is_none() => format!("{name}.{e}"),
         _ => name,
     })
-}
-
-/// What asking for a part of the sidebar does.
-#[derive(Debug, PartialEq)]
-enum SideStep {
-    Keep,
-    Hide,
-    Show,
-}
-
-/// While Focus is on the sidebar stays closed; a toggle on the part already
-/// showing closes it; anything else opens it or switches its part.
-fn side_step(focus: bool, showing: Option<Show>, what: Show, toggle: bool) -> SideStep {
-    if focus {
-        SideStep::Keep
-    } else if toggle && showing == Some(what) {
-        SideStep::Hide
-    } else {
-        SideStep::Show
-    }
 }
 
 /// What the title bar shows besides the traffic lights.
@@ -1012,6 +1003,7 @@ impl Page {
                 scroll,
                 foot,
                 outline,
+                popover: RefCell::new(None),
                 title,
                 main: main.clone(),
                 side: RefCell::new(None),
@@ -1972,6 +1964,7 @@ impl Page {
         let was = self.focus.replace(on);
         if on {
             self.hide_side();
+            self.hide_outline();
         }
         for a in self.window.titlebarAccessoryViewControllers().iter() {
             a.setHidden(on);
@@ -1993,11 +1986,12 @@ impl Page {
         let hidden = self.window.titlebarAccessoryViewControllers().iter().filter(|a| a.isHidden()).count();
         let tabs = self.window.tabGroup().is_some_and(|t| t.isTabBarVisible());
         format!(
-            "side={} accessories_hidden={hidden} tab_bar={tabs} foot_note_hidden={} scroll_y={} bare={}",
+            "side={} accessories_hidden={hidden} tab_bar={tabs} foot_note_hidden={} scroll_y={} bare={} popover={}",
             self.side().is_some(),
             self.foot.note.isHidden(),
             self.scroll.frame().origin.y,
-            self.bare()
+            self.bare(),
+            self.popover.borrow().is_some()
         )
     }
 
@@ -2007,36 +2001,9 @@ impl Page {
         bare_foot(self.focus.get(), self.stuck.get().is_some())
     }
 
-    /// Shows the sidebar, or hides it when it shows this already.
-    pub fn show_side(&self, what: Show, toggle: bool) {
-        match side_step(self.focus.get(), self.side().map(|s| s.showing()), what, toggle) {
-            SideStep::Keep => return,
-            SideStep::Hide => {
-                self.hide_side();
-                return;
-            }
-            SideStep::Show => {}
-        }
-        let Some(all) = self.window.contentView() else { return };
-        if self.side.borrow().is_none() {
-            let h = all.bounds().size.height;
-            let s = Side::new(self.view.mtm(), self.me.clone(), NSRect::new(NSPoint::ZERO, NSSize::new(side_width(), h)));
-            // It keeps to the right edge as the window changes size.
-            s.setAutoresizingMask(NSAutoresizingMaskOptions::ViewHeightSizable | NSAutoresizingMaskOptions::ViewMinXMargin);
-            all.addSubview(&s);
-            all.addSubview(&self.grip);
-            self.side.replace(Some(s));
-            // A narrow window grows instead of squeezing the text.
-            let f = self.window.frame();
-            if f.size.width < side_width() + 420.0 {
-                self.window.setFrame_display(NSRect::new(f.origin, NSSize::new(side_width() + 520.0, f.size.height)), true);
-            }
-            self.split();
-        }
-        if let Some(s) = self.side() {
-            s.show(what);
-        }
-    }
+    /// Catchword has no sidebar. Files, outline and search stay in menus
+    /// and the heading popover.
+    pub fn show_side(&self, _what: Show, _toggle: bool) {}
 
     pub fn hide_side(&self) {
         if let Some(s) = self.side.take() {
@@ -2073,10 +2040,71 @@ impl Page {
         self.window.makeFirstResponder(Some(&self.view));
     }
 
-    /// The outline in the sidebar. The button toggles it; Go to Heading
+    /// The headings, as a popover. The button toggles it; Go to Heading
     /// (Control-Command-J) only shows it.
     pub fn show_outline(&self, toggle: bool) {
-        self.show_side(Show::Outline, toggle);
+        if self.focus.get() {
+            return;
+        }
+        if toggle && self.popover.borrow().is_some() {
+            self.hide_outline();
+            return;
+        }
+        let heads = self.view.heads();
+        if heads.is_empty() {
+            self.note("This file has no headings.");
+            return;
+        }
+        let mtm = self.view.mtm();
+        let least = heads.iter().map(|h| h.level).min().unwrap_or(1);
+        let here = self.view.around().0;
+        let row = 24.0;
+        let wide = 260.0;
+        let tall = (heads.len() as f64 * row + 12.0).min(320.0);
+        let doc_h = heads.len() as f64 * row + 12.0;
+        let doc = NSView::initWithFrame(NSView::alloc(mtm), NSRect::new(NSPoint::ZERO, NSSize::new(wide, doc_h.max(tall))));
+        let d = self.delegate.borrow();
+        let c = colors();
+        for (i, h) in heads.iter().enumerate() {
+            let mut t: String = h.text.chars().take(70).collect();
+            if t.trim().is_empty() {
+                t = "Untitled".into();
+            }
+            let pad = "    ".repeat(usize::from(h.level.saturating_sub(least)));
+            // SAFETY: the target and action are set below, before the button can be pressed.
+            let b = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str(&format!("{pad}{t}")), None, None, mtm) };
+            b.setBordered(false);
+            b.setAlignment(NSTextAlignment::Left);
+            b.setFont(Some(&font(13.0, TEXT)));
+            b.setContentTintColor(Some(if here == Some(i) { &c.ink } else { &c.soft }));
+            b.setTag(i as isize);
+            // SAFETY: the delegate implements the action and lives as long as the page.
+            unsafe {
+                b.setTarget(d.as_deref().map(|d| -> &AnyObject { d }));
+                b.setAction(Some(sel!(goHeading:)));
+            }
+            let y = doc_h - 6.0 - (i as f64 + 1.0) * row;
+            b.setFrame(NSRect::new(NSPoint::new(8.0, y), NSSize::new(wide - 16.0, row)));
+            doc.addSubview(&b);
+        }
+        let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), NSRect::new(NSPoint::ZERO, NSSize::new(wide, tall)));
+        scroll.setHasVerticalScroller(true);
+        scroll.setAutohidesScrollers(true);
+        scroll.setBorderType(NSBorderType::NoBorder);
+        scroll.setDrawsBackground(true);
+        scroll.setBackgroundColor(&c.wash);
+        scroll.setDocumentView(Some(&doc));
+        let Some(all) = self.window.contentView() else { return };
+        let b = all.bounds();
+        scroll.setFrame(NSRect::new(NSPoint::new((b.size.width - wide - 10.0).max(8.0), (b.size.height - tall - 8.0).max(8.0)), NSSize::new(wide, tall)));
+        all.addSubview(&scroll);
+        self.popover.replace(Some(scroll.into_super()));
+    }
+
+    fn hide_outline(&self) {
+        if let Some(p) = self.popover.borrow_mut().take() {
+            p.removeFromSuperview();
+        }
     }
 
     #[cfg(feature = "dev")]
@@ -2125,17 +2153,6 @@ mod tests {
     }
 
     #[test]
-    fn the_outline_opens_the_sidebar_and_only_the_button_closes_it() {
-        assert_eq!(side_step(false, None, Show::Outline, true), SideStep::Show);
-        assert_eq!(side_step(false, None, Show::Outline, false), SideStep::Show);
-        // Button again: closes. Control-Command-J again: stays open.
-        assert_eq!(side_step(false, Some(Show::Outline), Show::Outline, true), SideStep::Hide);
-        assert_eq!(side_step(false, Some(Show::Outline), Show::Outline, false), SideStep::Show);
-        // From Files it switches to the outline.
-        assert_eq!(side_step(false, Some(Show::Files), Show::Outline, true), SideStep::Show);
-    }
-
-    #[test]
     fn the_sidebar_stands_at_the_right_edge() {
         let (x, w) = side_place(1200.0, 230.0);
         assert_eq!((x, w), (970.0, 230.0));
@@ -2162,13 +2179,6 @@ mod tests {
         assert_eq!(dragged_width(1000.0, 700.0), 300.0);
         assert_eq!(dragged_width(1000.0, 100.0), 600.0);
         assert_eq!(dragged_width(1000.0, 990.0), 140.0);
-    }
-
-    #[test]
-    fn focus_keeps_the_sidebar_closed() {
-        assert_eq!(side_step(true, None, Show::Outline, true), SideStep::Keep);
-        assert_eq!(side_step(true, None, Show::Outline, false), SideStep::Keep);
-        assert_eq!(side_step(true, Some(Show::Files), Show::Files, true), SideStep::Keep);
     }
 
     #[test]

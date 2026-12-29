@@ -561,9 +561,6 @@ define_class!(
                 if front().is_none() {
                     new_file(Place::Usual);
                 }
-                if let Some(p) = front() {
-                    p.show_side(Show::Files, false);
-                }
             }
         }
 
@@ -577,7 +574,7 @@ define_class!(
         #[unsafe(method(sideOutline:))]
         fn side_outline(&self, _s: Option<&AnyObject>) {
             if let Some(p) = front() {
-                p.show_side(Show::Outline, true);
+                p.show_outline(true);
             }
         }
 
@@ -847,11 +844,8 @@ define_class!(
                     on(p.as_ref().is_some_and(|p| p.window.level() != NSNormalWindowLevel));
                     p.is_some()
                 }
-                Some(a) if [sel!(sideFiles:), sel!(sideOutline:), sel!(sideToggle:), sel!(sideSearch:)].contains(&a) => {
+                Some(a) if a == sel!(sideOutline:) => {
                     let p = front();
-                    let now = p.as_ref().and_then(|p| p.side()).map(|s| s.showing());
-                    on(now.is_some_and(|n| (n == Show::Files && a == sel!(sideFiles:)) || (n == Show::Outline && a == sel!(sideOutline:))));
-                    // Focus mode has no sidebar.
                     p.is_some_and(|p| !p.focused())
                 }
                 Some(a) if a == sel!(webPictures:) => {
@@ -1070,10 +1064,7 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
 
     let (i, m) = menu("View");
     let cc = M::Command | M::Control;
-    add(&m, "Sidebar", sel!(sideToggle:), "L");
     add(&m, "Outline", sel!(sideOutline:), "1").setKeyEquivalentModifierMask(cc);
-    add(&m, "Files", sel!(sideFiles:), "2").setKeyEquivalentModifierMask(cc);
-    add(&m, "Search in Folder", sel!(sideSearch:), "F");
     add(&m, "Go to Heading", sel!(outline:), "j").setKeyEquivalentModifierMask(cc);
     line(&m);
     add(&m, "Focus Mode", sel!(focusMode:), "\u{F70B}").setKeyEquivalentModifierMask(M::empty());
