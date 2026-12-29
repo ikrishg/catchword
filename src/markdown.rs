@@ -1837,10 +1837,10 @@ mod tests {
             let marks = shown(src, 0).len();
             assert!(marks >= 4, "{src}");
             let on_first = shown(src, src.find(first).unwrap());
-            assert_eq!(on_first, [true, true].into_iter().chain(std::iter::repeat(false).take(marks - 2)).collect::<Vec<_>>(), "{src} on {first}");
+            assert_eq!(on_first, [true, true].into_iter().chain(std::iter::repeat_n(false, marks - 2)).collect::<Vec<_>>(), "{src} on {first}");
             assert!(shown(src, src.find(between).unwrap()).iter().all(|x| !*x), "{src} on {between}");
             let on_second = shown(src, src.rfind(second).unwrap());
-            assert_eq!(on_second, std::iter::repeat(false).take(marks - 2).chain([true, true]).collect::<Vec<_>>(), "{src} on {second}");
+            assert_eq!(on_second, std::iter::repeat_n(false, marks - 2).chain([true, true]).collect::<Vec<_>>(), "{src} on {second}");
         }
         check("Press <kbd>S</kbd> and <kbd>T</kbd> end", "S", "and", "T");
         check("**boldone** and **boldtwo**", "boldone", "and", "boldtwo");
