@@ -2,7 +2,12 @@
 
 ## Unreleased
 
+<<<<<<< HEAD
 - Last saved files come back at the next start, each in its own window, even when Catchword is started by opening a file. A missing file is left out and the others still open (#102)
+||||||| parent of a0bcd60 (Keep a long file loading while a selection is dragged past the part in view.)
+=======
+- Dragging a selection in a long file keeps loading more text and growing the selection for as long as the drag goes on, past the part that was first in the view (#41)
+>>>>>>> a0bcd60 (Keep a long file loading while a selection is dragged past the part in view.)
 - Search in Folder is back, without a sidebar: Find > Search in Folder (Shift-Command-F) lists matching files and lines in the folder chosen with Open Folder, and choosing a result opens that file. If no folder is open, the panel says so.
 - Find is a small overlay in the top right. Command-F opens it, Option-Command-F shows Replace and Replace All, and Escape closes it.
 - View > Read Only keeps a writable file from being changed. The foot says Read only, and leaving Read Only brings the word count back.

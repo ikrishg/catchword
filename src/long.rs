@@ -356,6 +356,38 @@ impl TextView {
         a..a + self.storage().length()
     }
 
+    /// Remember where a drag of the selection began, in the whole text.
+    pub fn begin_drag(&self, at: NSPoint, shift: bool) {
+        let click = self.unit() + self.characterIndexForInsertionAtPoint(at);
+        let (a, h) = self.ends();
+        let from = if shift { if click.abs_diff(a) >= click.abs_diff(h) { a } else { h } } else { click };
+        self.core().drag_from.set(Some(from));
+    }
+
+    /// While a long file is dragged, keep the start in the whole text and
+    /// follow the pointer, even after the view has taken on another part.
+    pub fn drag_along(&self) {
+        let core = self.core();
+        let Some(from) = core.drag_from.get() else { return };
+        if core.along.replace(true) {
+            return;
+        }
+        // Follow the posted event, so a scripted drag uses the same point.
+        let mtm = self.mtm();
+        if let Some(e) = NSApplication::sharedApplication(mtm).currentEvent() {
+            let t = e.r#type();
+            if t == NSEventType::LeftMouseDragged || t == NSEventType::LeftMouseDown || t == NSEventType::LeftMouseUp {
+                let p = self.convertPoint_fromView(e.locationInWindow(), None);
+                let to = self.unit() + self.characterIndexForInsertionAtPoint(p);
+                let (a, h) = self.ends();
+                if a.min(h) != from.min(to) || a.max(h) != from.max(to) {
+                    self.choose(from, to);
+                }
+            }
+        }
+        core.along.set(false);
+    }
+
     /// The selection.
     pub fn chosen(&self) -> Range<usize> {
         let (a, h) = self.ends();
@@ -630,7 +662,9 @@ impl TextView {
     /// The page was scrolled: the text near what is in view has to be there.
     pub fn follow_page(&self) {
         let core = self.core();
-        if !self.is_long() || core.shifting.get() || self.busy() || core.styling() {
+        // A selection drag holds the mouse, but the page still has to follow
+        // so more of a long file can come into the view.
+        if !self.is_long() || core.shifting.get() || self.page_busy() || core.styling() {
             return;
         }
         let Some(scroll) = self.enclosingScrollView() else { return };

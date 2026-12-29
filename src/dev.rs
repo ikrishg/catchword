@@ -9,6 +9,8 @@ use objc2_foundation::*;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::path::Path;
+use std::ptr::NonNull;
+use std::rc::Rc;
 use std::time::Instant;
 
 thread_local! {
@@ -162,6 +164,55 @@ fn step(cmd: &str, rest: &str) -> f64 {
             click(at);
         }
         "click" => click(v.point_of(n()[0] as usize)),
+        "held" => {
+            let h = v.in_view();
+            println!("held view {:?} of {} units, long={}", h, v.units(), v.is_long());
+            println!("storage {} here unit {}", v.storage().length(), v.core().here.borrow().unit);
+        }
+        "drag" => {
+            // Drag from one view character to another, with real mouse events.
+            // `drag 20 4000` or `drag 20 foot` to the bottom of the view, then
+            // keep the button down so a long file can autoscroll.
+            let words: Vec<&str> = rest.split_whitespace().collect();
+            let from_ch = words[0].parse::<usize>().unwrap();
+            let foot = words.get(1) == Some(&"foot");
+            let hold = words.get(2).and_then(|s| s.parse().ok()).unwrap_or(if foot { 40 } else { 0 });
+            let start = v.point_of(from_ch);
+            v.scrollRectToVisible(NSRect::new(NSPoint::new(start.x - 5.0, start.y - 40.0), NSSize::new(10.0, 80.0)));
+            let vis = v.visibleRect();
+            let end = if foot {
+                NSPoint::new(start.x, vis.origin.y + vis.size.height + 24.0)
+            } else {
+                let to_ch = n()[1] as usize;
+                v.point_of(to_ch.min(v.storage().length().saturating_sub(1)))
+            };
+            let q0 = v.convertPoint_toView(start, None);
+            let q1 = v.convertPoint_toView(end, None);
+            let steps = 36;
+            let mut points = Vec::new();
+            for i in 1..=steps {
+                let t = i as f64 / steps as f64;
+                points.push((NSEventType::LeftMouseDragged, NSPoint::new(q0.x + (q1.x - q0.x) * t, q0.y + (q1.y - q0.y) * t)));
+            }
+            for _ in 0..hold {
+                points.push((NSEventType::LeftMouseDragged, q1));
+            }
+            points.push((NSEventType::LeftMouseUp, q1));
+            // Feed the events while mouseDown is tracking, so autoscroll can run.
+            let queue = Rc::new(RefCell::new(VecDeque::from(points)));
+            let win = (*w).clone();
+            let left = queue.clone();
+            let b = block2::RcBlock::new(move |_: NonNull<NSTimer>| {
+                let Some((kind, p)) = left.borrow_mut().pop_front() else { return };
+                NSApplication::sharedApplication(objc2::MainThreadMarker::new().unwrap()).postEvent_atStart(&mouse(&win, kind, p), false);
+            });
+            // SAFETY: the timer runs on the main run loop.
+            let timer = unsafe { NSTimer::timerWithTimeInterval_repeats_block(0.004, true, &b) };
+            unsafe { NSRunLoop::mainRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes) };
+            v.mouseDown(&mouse(w, NSEventType::LeftMouseDown, q0));
+            timer.invalidate();
+            println!("dragged chosen {:?} of {}", v.chosen(), v.units());
+        }
         "follow" => {
             // Follows a link as a click on it would; a test build only says where it leads.
             crate::editor::Host::follow(&*p, rest);
