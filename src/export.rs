@@ -68,6 +68,61 @@ fn carry(mut page: String, carried: &[(PathBuf, String, NSSize)]) -> String {
     page.replacen("</style>", &format!("{rules}img[data-picture] {{ -webkit-print-color-adjust: exact; print-color-adjust: exact; }}\n</style>"), 1)
 }
 
+/// How sharp an exported picture is, in pixels to a point.
+const SHARP: f64 = 2.0;
+/// The most pixels one exported picture is high; a longer text is cut into more.
+const TALLEST: f64 = 32_000.0;
+
+/// Where to cut a page `high` points high into pieces no higher than `most`,
+/// as each piece's top and height. A cut goes between two blocks of the text
+/// (`ink`, each block's top and foot) when one is in reach, half way across
+/// the space between them, and through the text only when no block ends in
+/// reach.
+fn cuts(high: f64, most: f64, ink: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let mut blocks = ink.to_vec();
+    blocks.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut gaps = Vec::new();
+    let mut foot: Option<f64> = None;
+    for (a, z) in blocks {
+        if let Some(f) = foot.filter(|f| a >= *f) {
+            gaps.push((f + a) / 2.0);
+        }
+        foot = Some(foot.map_or(z, |f| f.max(z)));
+    }
+    let mut pieces = Vec::new();
+    let mut top = 0.0;
+    while high - top > most {
+        let end = top + most;
+        let last = gaps.partition_point(|g| *g <= end);
+        let cut = gaps[..last].last().copied().filter(|g| *g > top + 1.0).unwrap_or(end);
+        pieces.push((top, cut - top));
+        top = cut;
+    }
+    pieces.push((top, high - top));
+    pieces
+}
+
+/// The file for piece `i` of `n`: the name chosen when there is one piece, and
+/// numbered from 1 when there are more, with as many digits each so they sort.
+fn numbered(to: &Path, i: usize, n: usize) -> PathBuf {
+    if n <= 1 {
+        return to.to_owned();
+    }
+    let stem = to.file_stem().unwrap_or_default().to_string_lossy();
+    let digits = n.to_string().len();
+    let end = to.extension().map_or(String::new(), |e| format!(".{}", e.to_string_lossy()));
+    to.with_file_name(format!("{stem}-{:0digits$}{end}", i + 1))
+}
+
+/// The first of several numbered files that is already there. One file is
+/// never taken: the Save panel has asked about it.
+fn first_taken(names: &[PathBuf]) -> Option<&PathBuf> {
+    if names.len() < 2 {
+        return None;
+    }
+    names.iter().find(|n| std::fs::symlink_metadata(n).is_ok())
+}
+
 /// Somewhere for a file on its way to its real place.
 fn aside(end: &str) -> PathBuf {
     std::env::temp_dir().join(format!("catchword-{}-{}.{end}", std::process::id(), app::next_id()))
@@ -189,7 +244,7 @@ impl Page {
                 let i = match all.iter().position(|c| c.0 == f) {
                     Some(i) => i,
                     None => {
-                        let bytes = std::fs::read(&f).ok().filter(|b| b.len() < 60 << 20)?;
+                        let bytes = std::fs::read(&f).ok()?;
                         let size = pictures::size(&Place::File(f.clone())).1;
                         all.push((f.clone(), data_address(kind_of(&f), &bytes), size));
                         all.len() - 1
@@ -219,8 +274,9 @@ impl Page {
         doc::write_new(to, carry(page, &carried.borrow()).as_bytes(), true)
     }
 
-    /// The whole text as one picture, as it looks in the window.
-    pub fn picture(&self, to: &Path) -> io::Result<()> {
+    /// The whole text as it looks in the window: one picture, or several in
+    /// order when it is too long for one. Says how many.
+    pub fn picture(&self, to: &Path) -> io::Result<usize> {
         self.view.finish_composing();
         let info = Self::print_info();
         // SAFETY: the two names are constants exported by AppKit.
@@ -238,19 +294,33 @@ impl Page {
         v.setFrameOrigin(NSPoint::new(pad, pad));
         holder.addSubview(&v);
         let size = holder.bounds().size;
-        // Twice as sharp, unless that makes more than a picture can hold.
-        let most = 32_000.0;
-        if size.height > most {
-            return Err(io::Error::other("the text is too long for one picture; a PDF will hold it"));
+        let ink: Vec<_> = v.ink().into_iter().map(|(a, z)| (a + pad, z + pad)).collect();
+        let pieces = cuts(size.height, TALLEST / SHARP, &ink);
+        // The Save panel only asked about the name chosen, so numbered pieces
+        // must not replace files of their own names: nothing is written.
+        let names: Vec<_> = (0..pieces.len()).map(|i| numbered(to, i, pieces.len())).collect();
+        if let Some(t) = first_taken(&names) {
+            let name = t.file_name().unwrap_or_default().to_string_lossy();
+            return Err(io::Error::other(format!("the text is cut into {} pictures, and “{name}” is already there; nothing was written. Choose another name, or move the old pictures", names.len())));
         }
-        let scale = (most / size.height).min(2.0);
+        for (i, (top, h)) in pieces.iter().enumerate() {
+            // The holder counts from its foot; the pieces from the top.
+            let rect = NSRect::new(NSPoint::new(0.0, size.height - top - h), NSSize::new(size.width, *h));
+            let png = Self::png(&holder, rect)?;
+            doc::write_new(&numbered(to, i, pieces.len()), &png, true)?;
+        }
+        Ok(pieces.len())
+    }
+
+    /// Part of a view as a PNG file's contents, twice as sharp as the screen.
+    fn png(holder: &NSView, rect: NSRect) -> io::Result<Vec<u8>> {
         // SAFETY: no planes are passed, so the bitmap makes its own.
         let rep = unsafe {
             NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
                 NSBitmapImageRep::alloc(),
                 std::ptr::null_mut(),
-                (size.width * scale) as isize,
-                (size.height * scale) as isize,
+                (rect.size.width * SHARP).ceil() as isize,
+                (rect.size.height * SHARP).ceil() as isize,
                 8,
                 4,
                 true,
@@ -261,21 +331,21 @@ impl Page {
             )
         }
         .ok_or_else(|| io::Error::other("there is not enough memory"))?;
-        rep.setSize(size);
+        rep.setSize(rect.size);
         let c = NSGraphicsContext::graphicsContextWithBitmapImageRep(&rep).ok_or_else(|| io::Error::other("the picture can’t be drawn"))?;
         NSGraphicsContext::saveGraphicsState_class();
         NSGraphicsContext::setCurrentContext(Some(&c));
         let paper = colors().paper.clone();
         let fill = block2::RcBlock::new(|| {
             paper.setFill();
-            NSRectFill(holder.bounds());
+            NSRectFill(NSRect::new(NSPoint::ZERO, rect.size));
         });
         holder.effectiveAppearance().performAsCurrentDrawingAppearance(&fill);
         NSGraphicsContext::restoreGraphicsState_class();
-        holder.cacheDisplayInRect_toBitmapImageRep(holder.bounds(), &rep);
+        holder.cacheDisplayInRect_toBitmapImageRep(rect, &rep);
         // SAFETY: no properties are passed.
         let d = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) };
-        doc::write_new(to, &d.ok_or_else(|| io::Error::other("the picture can’t be made"))?.to_vec(), true)
+        Ok(d.ok_or_else(|| io::Error::other("the picture can’t be made"))?.to_vec())
     }
 
     /// Asks where, then exports. `what` is an ending, or `html-plain`.
@@ -307,15 +377,21 @@ impl Page {
 
     pub fn export_to(&self, what: &str, to: &Path) {
         let name = to.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let mut said = format!("Exported “{name}”.");
         let done = match what {
             "pdf" => self.pdf(to),
             "html" => self.html(to, true),
             "html-plain" => self.html(to, false),
-            "png" => self.picture(to),
+            "png" => self.picture(to).map(|n| {
+                if n > 1 {
+                    let name = |i| numbered(to, i, n).file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    said = format!("Exported {n} pictures, “{}” to “{}”.", name(0), name(n - 1));
+                }
+            }),
             _ => return self.through_pandoc(what, to),
         };
         match done {
-            Ok(()) => self.note(&format!("Exported “{name}”.")),
+            Ok(()) => self.note(&said),
             Err(e) => app::alert("It can’t be exported.", &format!("{}.", explain(&e))),
         }
     }
@@ -359,4 +435,62 @@ pub fn import(file: &Path, to: &Path) {
             Err(e) => app::alert("It can’t be imported.", &format!("{}.", explain(&e))),
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_short_page_is_one_piece() {
+        assert_eq!(cuts(500.0, 16_000.0, &[(48.0, 452.0)]), vec![(0.0, 500.0)]);
+        assert_eq!(cuts(16_000.0, 16_000.0, &[]), vec![(0.0, 16_000.0)]);
+    }
+
+    #[test]
+    fn a_long_page_is_cut_between_blocks() {
+        // Blocks 40 high with 10 between them, from 0 to 1000.
+        let ink: Vec<_> = (0..20).map(|i| (i as f64 * 50.0, i as f64 * 50.0 + 40.0)).collect();
+        let p = cuts(1000.0, 300.0, &ink);
+        assert_eq!(p, vec![(0.0, 295.0), (295.0, 300.0), (595.0, 300.0), (895.0, 105.0)]);
+        // Every piece in reach, in order, and the whole page.
+        assert!(p.iter().all(|(_, h)| *h <= 300.0 && *h > 0.0));
+        assert!(p.windows(2).all(|w| w[0].0 + w[0].1 == w[1].0));
+        assert_eq!(p.last().map(|l| l.0 + l.1), Some(1000.0));
+        // No cut goes through a block.
+        assert!(p.iter().skip(1).all(|(t, _)| ink.iter().all(|(a, z)| t <= a || t >= z)));
+    }
+
+    #[test]
+    fn a_block_taller_than_a_piece_is_cut_through() {
+        assert_eq!(cuts(700.0, 300.0, &[(0.0, 700.0)]), vec![(0.0, 300.0), (300.0, 300.0), (600.0, 100.0)]);
+        // Blocks that overlap leave no space between them.
+        assert_eq!(cuts(500.0, 300.0, &[(0.0, 260.0), (250.0, 500.0)]), vec![(0.0, 300.0), (300.0, 200.0)]);
+    }
+
+    #[test]
+    fn numbered_pieces_do_not_replace_files_already_there() {
+        let dir = std::env::temp_dir().join(format!("catchword-taken-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let to = dir.join("notes.png");
+        let names: Vec<_> = (0..3).map(|i| numbered(&to, i, 3)).collect();
+        assert_eq!(first_taken(&names), None);
+        std::fs::write(&names[1], b"old").unwrap();
+        assert_eq!(first_taken(&names), Some(&names[1]));
+        // One picture has the name the Save panel asked about.
+        std::fs::write(&to, b"old").unwrap();
+        assert_eq!(first_taken(&[to.clone()]), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn pieces_are_numbered_so_they_sort() {
+        let to = Path::new("/a/notes.png");
+        assert_eq!(numbered(to, 0, 1), PathBuf::from("/a/notes.png"));
+        assert_eq!(numbered(to, 0, 3), PathBuf::from("/a/notes-1.png"));
+        assert_eq!(numbered(to, 2, 3), PathBuf::from("/a/notes-3.png"));
+        assert_eq!(numbered(to, 0, 12), PathBuf::from("/a/notes-01.png"));
+        assert_eq!(numbered(to, 11, 12), PathBuf::from("/a/notes-12.png"));
+        assert_eq!(numbered(Path::new("/a/notes"), 1, 2), PathBuf::from("/a/notes-2"));
+    }
 }

@@ -51,8 +51,8 @@
 |  | Find and replace | yes | The Mac's own find bar |
 |  | Find with regular expressions | not yet |  |
 | **Pictures** |  |  |  |
-|  | Local pictures | yes | GIFs show their first frame |
-|  | Pictures from the web | partly | Only after you allow it for that file |
+|  | Local pictures | yes | GIFs show their first frame. Any size of file: a large picture is read at screen size, so it does not fill the memory |
+|  | Pictures from the web | partly | Only after you allow it for that file. Any size of file: it is downloaded to a file and read at screen size |
 |  | `<img>` with a size | yes | Width, height and `zoom`; also from the picture's menu |
 |  | A folder for pictures, set in the front matter | yes |  |
 |  | Drop or paste a picture, choose where it goes | yes |  |
@@ -88,8 +88,8 @@
 |  | Print | yes |  |
 |  | Choose margins, header and footer for a PDF | not yet | It takes the paper from Page Setup |
 |  | PDF, with bookmarks | yes | Links work as well |
-|  | HTML, styled and plain | yes | A styled page carries its pictures; scripts in the text are not run |
-|  | Picture of the page | yes | PNG |
+|  | HTML, styled and plain | yes | A styled page carries its pictures, whatever their size; scripts in the text are not run |
+|  | Picture of the page | yes | PNG. A page too long for one picture becomes several, numbered in order and cut between blocks where it can be |
 |  | Word, EPUB, LaTeX and others through Pandoc | yes | If Pandoc is installed. Also OpenDocument, RTF, reStructuredText, MediaWiki, Textile and OPML |
 |  | Import through Pandoc | yes |  |
 | **The rest** |  |  |  |
