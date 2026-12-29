@@ -37,7 +37,7 @@
 |  | HTML blocks, video and embeds | partly | Shown as source, never run |
 |  | Emoji names, with completion | yes |  |
 | **Editing** |  |  |  |
-|  | Undo and redo | yes | Also after another program changed the file |
+|  | Undo and redo | yes | Back to when the file was opened, however many steps; also after another program changed the file |
 |  | Auto pair | yes |  |
 |  | Smart punctuation | yes | Off until turned on; changes what is in the file |
 |  | Shortcuts for headings, lists, quotes, code and styles | yes | Mostly the same keys. Text size keeps the Mac's own, so raising a heading is Control-Command-= |
