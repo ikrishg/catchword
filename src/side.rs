@@ -136,6 +136,8 @@ pub struct Ivars {
     show: Cell<Show>,
     /// A search that has been overtaken stops when this moves on.
     turn: Arc<AtomicUsize>,
+    /// The search whose results the list holds.
+    shown: Cell<usize>,
 }
 
 define_class!(
@@ -376,6 +378,7 @@ impl Side {
             roots: RefCell::default(),
             show: Cell::new(Show::Files),
             turn: Arc::default(),
+            shown: Cell::new(0),
         });
         // SAFETY: the designated initialiser.
         let s: Retained<Side> = unsafe { msg_send![super(s), initWithFrame: frame] };
@@ -661,36 +664,51 @@ impl Side {
             let old = || count.load(Ordering::Relaxed) != turn;
             // Wait for the rest of the word.
             std::thread::sleep(std::time::Duration::from_millis(120));
-            let mut found: Vec<(PathBuf, Vec<(usize, String)>)> = Vec::new();
-            if !old() {
-                for p in find::walk(&root, &old) {
-                    if old() || found.len() == 200 {
-                        break;
-                    }
-                    let small = std::fs::metadata(&p).is_ok_and(|m| m.len() < 20 << 20);
-                    let Some(t) = small.then(|| std::fs::read(&p).ok()).flatten() else { continue };
-                    let hits = find::search(&String::from_utf8_lossy(&t), words.trim());
-                    if !hits.is_empty() {
-                        found.push((p, hits));
-                    }
-                }
-            }
             if old() {
                 return;
             }
-            dispatch2::DispatchQueue::main().exec_async(move || {
-                if let Some(s) = app::pages().iter().find(|p| p.id == page).and_then(|p| p.side())
-                    && s.ivars().turn.load(Ordering::Relaxed) == turn
-                {
-                    s.found(found);
+            // Results go to the list as they are found, a batch at a time.
+            let send = move |found: Vec<(PathBuf, Vec<(usize, String)>)>, done: bool| {
+                dispatch2::DispatchQueue::main().exec_async(move || {
+                    if let Some(s) = app::pages().iter().find(|p| p.id == page).and_then(|p| p.side())
+                        && s.ivars().turn.load(Ordering::Relaxed) == turn
+                    {
+                        s.found(turn, found, done);
+                    }
+                });
+            };
+            let (mut found, mut since) = (Vec::new(), std::time::Instant::now());
+            for p in find::walk(&root, &old) {
+                if old() {
+                    return;
                 }
-            });
+                let Ok(f) = std::fs::File::open(&p) else { continue };
+                let size = f.metadata().map_or(0, |m| m.len());
+                if find::due(found.len(), since.elapsed(), size) {
+                    send(std::mem::take(&mut found), false);
+                    since = std::time::Instant::now();
+                }
+                let hits = find::search_in(std::io::BufReader::new(f), words.trim(), &old);
+                if !hits.is_empty() {
+                    found.push((p, hits));
+                }
+            }
+            if !old() {
+                send(found, true);
+            }
         });
     }
 
-    fn found(&self, all: Vec<(PathBuf, Vec<(usize, String)>)>) {
+    /// Adds a batch of results to the list. The first batch of a new search
+    /// takes the place of the old results; new rows are put in, not the whole
+    /// list read again, so it stays quick with many thousands.
+    fn found(&self, turn: usize, batch: Vec<(PathBuf, Vec<(usize, String)>)>, done: bool) {
         let (i, mtm) = (self.ivars(), self.mtm());
-        let nodes = all
+        if i.shown.replace(turn) != turn {
+            i.roots.borrow_mut().clear();
+            i.list.reloadData();
+        }
+        let nodes = batch
             .into_iter()
             .map(|(p, hits)| {
                 let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -700,12 +718,19 @@ impl Side {
                 n
             })
             .collect::<Vec<_>>();
+        let start = i.roots.borrow().len();
+        i.roots.borrow_mut().extend(nodes.iter().cloned());
+        if !nodes.is_empty() {
+            let at = NSIndexSet::indexSetWithIndexesInRange(NSRange::new(start, nodes.len()));
+            // SAFETY: the rows were added to the roots above, at these places.
+            unsafe { i.list.insertItemsAtIndexes_inParent_withAnimation(&at, None, NSTableViewAnimationOptions::empty()) };
+            for n in &nodes {
+                // SAFETY: the item is in this list.
+                unsafe { i.list.expandItem(Some(n)) };
+            }
+        }
         i.none.setStringValue(ns_string!("No results"));
-        i.none.setHidden(!nodes.is_empty());
-        i.roots.replace(nodes);
-        i.list.reloadData();
-        // SAFETY: nothing stands for every item.
-        unsafe { i.list.expandItem_expandChildren(None, true) };
+        i.none.setHidden(!(done && i.roots.borrow().is_empty()));
     }
 
     #[cfg(feature = "dev")]

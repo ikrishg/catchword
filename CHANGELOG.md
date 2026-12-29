@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Search in Folder leaves nothing out: every Markdown file is searched whatever its size, read a line at a time, and every matching line is listed, instead of stopping at 200 files, 50 lines a file, 20,000 files or 20 MB a file. Results appear in the sidebar as they are found instead of all at the end, and new rows are added to the list instead of the whole list being built again, so it stays quick with 100,000 results (#3)
 - Saving and comparing with the disk work on the text's pieces instead of first copying the whole text into one string, so each save of a long file makes one copy fewer; a file not changed for a few seconds is not read again until its size, time or identity on disk changes, and a file being written by another program is only read when its size still matches (part of #2)
 - PDF export no longer ends with an empty page when the text finishes near the foot of a page: a page at the end with no line, picture or rule on it is left out, and a page with only a picture or a rule stays (#55)
 - `$$` maths after an HTML block that has a code fence line inside it is drawn as maths again: a fence inside HTML is raw HTML, and the HTML block ends where CommonMark says (#43)

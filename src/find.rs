@@ -1,12 +1,12 @@
 //! Markdown files in a folder: listing, searching and matching names.
 
 use std::fs;
+use std::io::BufRead;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 /// Folders that hold other people's files, or none worth reading.
 const SKIP: [&str; 6] = ["node_modules", "target", "vendor", "dist", "build", "Pods"];
-const MOST: usize = 20_000;
 
 /// The extensions that count as Markdown: what the Open panel allows, what a folder lists and what a link may open.
 pub const MARKDOWN: [&str; 5] = ["md", "markdown", "mdown", "mkd", "mdx"];
@@ -39,7 +39,7 @@ pub fn walk(root: &Path, stop: &dyn Fn() -> bool) -> Vec<PathBuf> {
     let mut found: Vec<(PathBuf, SystemTime)> = Vec::new();
     let mut todo = vec![(root.to_owned(), 0)];
     while let Some((d, deep)) = todo.pop() {
-        if stop() || found.len() >= MOST {
+        if stop() {
             break;
         }
         for (p, dir) in list(&d) {
@@ -60,28 +60,58 @@ pub fn walk(root: &Path, stop: &dyn Fn() -> bool) -> Vec<PathBuf> {
 /// Lines that hold the words: the number of each and what to show of it. A
 /// capital letter in the query makes case count.
 pub fn search(text: &str, query: &str) -> Vec<(usize, String)> {
+    search_in(text.as_bytes(), query, &|| false)
+}
+
+/// The same for text read a line at a time, so a file of any size is read
+/// without holding all of it. Every line that holds the words is given;
+/// `stop` ends it early.
+pub fn search_in(mut r: impl BufRead, query: &str, stop: &dyn Fn() -> bool) -> Vec<(usize, String)> {
     let exact = query.chars().any(char::is_uppercase);
     let low = query.to_lowercase();
     let mut out = Vec::new();
-    for (n, line) in text.lines().enumerate() {
-        let hit = if exact { line.find(query) } else { line.to_lowercase().find(&low) };
-        let Some(at) = hit else { continue };
-        // Start a little before the words when they are far along.
-        let mut from = if at > 40 { at - 24 } else { 0 };
-        while from > 0 && !line.is_char_boundary(from) {
-            from -= 1;
-        }
-        let from = from.min(line.len());
-        let mut s: String = line[from..].trim().chars().take(160).collect();
-        if from > 0 {
-            s.insert(0, '…');
-        }
-        out.push((n, s));
-        if out.len() == 50 {
+    let mut buf = Vec::new();
+    for n in 0.. {
+        if n % 4096 == 0 && stop() {
             break;
+        }
+        buf.clear();
+        match r.read_until(b'\n', &mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        let raw = buf.strip_suffix(b"\n").unwrap_or(&buf);
+        let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
+        let line = String::from_utf8_lossy(raw);
+        let hit = if exact { line.find(query) } else { line.to_lowercase().find(&low) };
+        if let Some(at) = hit {
+            out.push((n, snippet(&line, at)));
         }
     }
     out
+}
+
+/// What to show of a line found at `at`: from a little before the words when
+/// they are far along.
+fn snippet(line: &str, at: usize) -> String {
+    let mut from = if at > 40 { at - 24 } else { 0 };
+    while from > 0 && !line.is_char_boundary(from) {
+        from -= 1;
+    }
+    let from = from.min(line.len());
+    let mut s: String = line[from..].trim().chars().take(160).collect();
+    if from > 0 {
+        s.insert(0, '…');
+    }
+    s
+}
+
+/// Whether results found so far go to the list before the next file is read:
+/// some are waiting, and the last ones went long enough ago or the next file
+/// is big enough to take a while. The list grows as results come without
+/// being redrawn for every file.
+pub fn due(waiting: usize, since: Duration, next: u64) -> bool {
+    waiting > 0 && (since >= Duration::from_millis(100) || next >= 1 << 20)
 }
 
 /// How well a name fits what was typed, or nothing if a letter is missing.
@@ -132,6 +162,26 @@ mod tests {
         let long = format!("{}needle", "é ".repeat(60));
         assert!(search(&long, "needle")[0].1.starts_with('…'));
         assert!(search("İstanbul x", "x").len() == 1);
+        assert_eq!(search("a one\r\nb\r\none", "one"), [(0, "a one".into()), (2, "one".into())]);
+    }
+
+    #[test]
+    fn every_line_is_found() {
+        let many = "hit\n".repeat(100_000);
+        assert_eq!(search(&many, "hit").len(), 100_000);
+        // A line that is not UTF-8 is still read, and so are the ones after it.
+        let mut bytes = b"x \xff hit\n".to_vec();
+        bytes.extend_from_slice(b"hit");
+        assert_eq!(search_in(&bytes[..], "hit", &|| false).len(), 2);
+        assert!(search_in(many.as_bytes(), "hit", &|| true).is_empty());
+    }
+
+    #[test]
+    fn results_go_in_batches() {
+        assert!(!due(0, Duration::from_secs(5), 1 << 30));
+        assert!(!due(3, Duration::from_millis(20), 4096));
+        assert!(due(1, Duration::from_millis(100), 0));
+        assert!(due(1, Duration::ZERO, 2 << 20));
     }
 
     #[test]
