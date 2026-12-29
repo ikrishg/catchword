@@ -480,6 +480,12 @@ fn heading_room(measure: f64, message: f64) -> Option<f64> {
     (room >= FOOT_LEAST).then_some(room)
 }
 
+/// The foot's standing word count, such as `12 words`, and not a message.
+fn standing_count(s: &str) -> bool {
+    let Some((n, rest)) = s.split_once(' ') else { return false };
+    n.chars().all(|c| c.is_ascii_digit() || c == ',') && matches!(rest, "word" | "words")
+}
+
 fn some(n: usize, one: &str) -> String {
     let mut s = n.to_string();
     let mut i = s.len();
@@ -574,6 +580,7 @@ impl Host for Page {
         self.read_soon();
         self.set_edited(self.doc.borrow().changed(&self.view.whole()));
         self.catchword();
+        self.show_count();
         match self.stuck.get() {
             None => self.save_soon(0.5),
             // What stopped the save may be over, such as a full disk.
@@ -1094,6 +1101,7 @@ impl Page {
         page.arrange();
         page.read_soon();
         page.doc.borrow().changed(&page.view.whole());
+        page.show_count();
         Ok(page)
     }
 
@@ -1557,6 +1565,7 @@ impl Page {
         self.read_soon();
         self.set_edited(self.doc.borrow().changed(&self.view.whole()));
         self.catchword();
+        self.show_count();
     }
 
     fn show_lock(&self) {
@@ -1570,7 +1579,7 @@ impl Page {
             match lock {
                 Some(Locked::Permission) => self.show("Read only"),
                 Some(Locked::NotText) => self.show("Read only: not text in an encoding Catchword knows. File > Reopen with Encoding can try one."),
-                None if self.foot.note.stringValue().to_string().starts_with("Read only") => self.show(""),
+                None if self.foot.note.stringValue().to_string().starts_with("Read only") => self.show_count(),
                 None => {}
             }
         }
@@ -1786,12 +1795,30 @@ impl Page {
             if let Some(p) = me.upgrade()
                 && p.stuck.get().is_none()
             {
-                p.show("");
+                p.note_timer.borrow_mut().take();
+                p.show_count();
                 p.show_lock();
             }
         })) {
             t.invalidate();
         }
+    }
+
+    /// The word count stays at the foot, without a shortcut.
+    fn show_count(&self) {
+        if self.stuck.get().is_some() || self.note_timer.borrow().is_some() {
+            return;
+        }
+        if self.foot.note.stringValue().to_string().starts_with("Read only") {
+            return;
+        }
+        if self.view.is_long() {
+            return self.count_long_into_foot();
+        }
+        let core = self.view.core();
+        let text = core.text.borrow().clone();
+        let n = words(&text, &core.parsed.borrow());
+        self.show(&some(n, "word"));
     }
 
     /// A long file is counted away from the window, and by its words and lines.
@@ -1817,6 +1844,29 @@ impl Page {
             dispatch2::DispatchQueue::main().exec_async(move || {
                 if let Some(p) = tag.page() {
                     p.note(&if all { s } else { format!("Selected: {s}") });
+                }
+            });
+        });
+    }
+
+    fn count_long_into_foot(&self) {
+        let text = self.view.whole();
+        let extras = crate::settings::extras();
+        let tag = crate::app::Tag::of(self);
+        dispatch2::DispatchQueue::global_queue(dispatch2::GlobalQueueIdentifier::QualityOfService(dispatch2::DispatchQoS::UserInitiated)).exec_async(move || {
+            let part = text.part(0..text.len());
+            let (mut n, mut at) = (0, 0);
+            for p in catchword::book::Book::new(part.clone(), extras).parts() {
+                let s = part.string(at..at + p.len);
+                at += p.len;
+                n += words(&s, &catchword::markdown::parse_part(&s, &if at > s.len() && p.lead().is_empty() { "\n".into() } else { p.lead().to_owned() }, extras));
+            }
+            dispatch2::DispatchQueue::main().exec_async(move || {
+                if let Some(p) = tag.page()
+                    && p.stuck.get().is_none()
+                    && p.note_timer.borrow().is_none()
+                {
+                    p.show(&some(n, "word"));
                 }
             });
         });
@@ -1853,7 +1903,8 @@ impl Page {
         if self.next.replace(below) == below && below.is_none() {
             return;
         }
-        let busy = !self.foot.note.stringValue().to_string().is_empty();
+        let note = self.foot.note.stringValue().to_string();
+        let busy = !note.is_empty() && !standing_count(&note);
         let word = &self.foot.word;
         let Some(h) = below else {
             word.setHidden(true);
@@ -2249,5 +2300,16 @@ mod tests {
     fn page_is_at_the_top_without_the_bar() {
         // A hidden bar is not asked about; one with no height moves nothing.
         assert_eq!(under_bar(0.0, 0.0, 0.0), (0.0, 0.0));
+    }
+
+    #[test]
+    fn the_standing_word_count_is_not_a_message() {
+        assert!(standing_count("1 word"));
+        assert!(standing_count("12 words"));
+        assert!(standing_count("1,200 words"));
+        assert!(!standing_count(""));
+        assert!(!standing_count("Counting…"));
+        assert!(!standing_count("Read only"));
+        assert!(!standing_count("12 words, 40 characters, 3 lines"));
     }
 }
