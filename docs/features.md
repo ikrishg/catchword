@@ -77,7 +77,7 @@
 |  | Tabs | no | Each file opens in its own window |
 |  | Files come back at the next start | yes | Each in its own window |
 |  | Folder sidebar with tree and list | no | Files open from File > Open, Open Quickly, or a folder chosen with Open Folder |
-|  | Search in a folder | not yet | The sidebar that held it is gone |
+|  | Search in a folder | yes | Find > Search in Folder (Shift-Command-F); matching files and lines, without a sidebar |
 |  | Open quickly | yes | Shift-Command-O; Catchword's type and colours |
 |  | Several encodings | yes | UTF-8, UTF-16, Windows-1252, Shift JIS, GB18030, Big5 and EUC-KR, found by themselves and saved in their own bytes; File > Reopen with Encoding when the guess is wrong. A letter the encoding can't hold stops the save and is named. Files no encoding reads exactly open read only |
 | **Views** |  |  |  |

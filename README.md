@@ -44,6 +44,7 @@ It makes no network calls, with one exception: pictures from the web, in a file 
 | Move a line or a table row | <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>↑</kbd> <kbd>↓</kbd> |
 | Plain Markdown | <kbd>⌘</kbd> <kbd>/</kbd> |
 | Open quickly | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>O</kbd> |
+| Search in Folder | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>F</kbd> |
 | Go to a heading | <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>J</kbd> |
 | Outline | <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>1</kbd> |
 | Focus | <kbd>F8</kbd> |
