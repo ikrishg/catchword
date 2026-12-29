@@ -493,4 +493,36 @@ mod tests {
         assert_eq!(numbered(to, 11, 12), PathBuf::from("/a/notes-12.png"));
         assert_eq!(numbered(Path::new("/a/notes"), 1, 2), PathBuf::from("/a/notes-2"));
     }
+
+    #[test]
+    fn a_picture_used_twice_is_carried_once() {
+        let red = "data:image/png;base64,UkVE";
+        let blue = "data:image/png;base64,QkxVRQ==";
+        let page = format!(
+            "<html><head><style></style></head><body>\
+             <img src=\"{0}\" alt=\"red\" /><img src=\"{1}\" alt=\"blue\" />\
+             <img src=\"{0}\" alt=\"red\" /><img src=\"{1}\" alt=\"blue\" />\
+             </body></html>",
+            stand_in(0),
+            stand_in(1)
+        );
+        let carried = [(PathBuf::from("red.png"), red.into(), NSSize::new(8.0, 6.0)), (PathBuf::from("blue.png"), blue.into(), NSSize::new(8.0, 6.0))];
+        let out = carry(page, &carried);
+        assert_eq!(out.matches(red).count(), 1, "{out}");
+        assert_eq!(out.matches(blue).count(), 1, "{out}");
+        assert_eq!(out.matches("<img").count(), 4, "{out}");
+        assert_eq!(out.matches("data-picture=\"0\" alt=").count(), 2, "{out}");
+        assert_eq!(out.matches("data-picture=\"1\" alt=").count(), 2, "{out}");
+        assert!(!out.contains("x-catchword-picture"), "{out}");
+    }
+
+    #[test]
+    fn a_picture_used_once_keeps_its_bytes_in_the_tag() {
+        let red = "data:image/png;base64,UkVE";
+        let page = format!("<html><head><style></style></head><body><img src=\"{}\" alt=\"red\" /></body></html>", stand_in(0));
+        let out = carry(page, &[(PathBuf::from("red.png"), red.into(), NSSize::new(8.0, 6.0))]);
+        assert!(out.contains(&format!("src=\"{red}\"")), "{out}");
+        assert!(!out.contains("data-picture"), "{out}");
+        assert_eq!(out.matches(red).count(), 1, "{out}");
+    }
 }
