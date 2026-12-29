@@ -52,11 +52,13 @@ struct Stamp {
     ino: u64,
     len: u64,
     modified: Option<SystemTime>,
+    /// Changes with every write, also when the time of change is put back.
+    changed: (i64, i64),
 }
 
 impl Stamp {
     fn of(m: &fs::Metadata) -> Stamp {
-        Stamp { dev: m.dev(), ino: m.ino(), len: m.len(), modified: m.modified().ok() }
+        Stamp { dev: m.dev(), ino: m.ino(), len: m.len(), modified: m.modified().ok(), changed: (m.ctime(), m.ctime_nsec()) }
     }
 }
 
@@ -312,7 +314,11 @@ impl Doc {
                 self.before = Some((first, Instant::now()));
                 Ok(Saved::Written)
             }
-            Wrote::DiskChanged | Wrote::Displaced(_) | Wrote::NoCopy => Ok(Saved::DiskChanged),
+            Wrote::DiskChanged | Wrote::Displaced(_) | Wrote::NoCopy => {
+                // The stamp said the file was as it was, and it was not.
+                self.stamp = None;
+                Ok(Saved::DiskChanged)
+            }
         }
     }
 
@@ -1010,7 +1016,7 @@ mod tests {
     }
 
     fn stamp(len: u64, secs_ago: u64, now: SystemTime) -> Stamp {
-        Stamp { dev: 1, ino: 2, len, modified: Some(now - Duration::from_secs(secs_ago)) }
+        Stamp { dev: 1, ino: 2, len, modified: Some(now - Duration::from_secs(secs_ago)), changed: (0, 0) }
     }
 
     #[test]
@@ -1020,6 +1026,7 @@ mod tests {
         // Changed while it was read.
         assert_eq!(trusted(stamp(5, 60, now), stamp(6, 60, now), now), None);
         assert_eq!(trusted(stamp(5, 60, now), Stamp { ino: 3, ..stamp(5, 60, now) }, now), None);
+        assert_eq!(trusted(stamp(5, 60, now), Stamp { changed: (1, 0), ..stamp(5, 60, now) }, now), None);
         // So new that a change in the same tick of a coarse clock could hide.
         assert_eq!(trusted(stamp(5, 1, now), stamp(5, 1, now), now), None);
         assert_eq!(trusted(Stamp { modified: None, ..stamp(5, 60, now) }, Stamp { modified: None, ..stamp(5, 60, now) }, now), None);
@@ -1064,19 +1071,44 @@ mod tests {
         assert_eq!(doc.stamp, None);
     }
 
+    /// Written in place, same size, with the time of change put back, as
+    /// `touch -r` or `cp -p` do.
+    fn rewrite_keeping_time(p: &Path, b: &str) {
+        let was = fs::metadata(p).unwrap().modified().unwrap();
+        // The inode's own change time moves on in whole steps of the clock.
+        std::thread::sleep(Duration::from_millis(20));
+        fs::write(p, b).unwrap();
+        OpenOptions::new().write(true).open(p).unwrap().set_modified(was).unwrap();
+    }
+
     #[test]
-    fn a_save_of_an_unmoved_file_finds_a_change_that_kept_the_stamp() {
+    fn a_rewrite_with_the_time_put_back_is_seen() {
         let d = Dir::new();
         let p = d.put("one\n");
         age(&p, 60);
-        let (mut doc, _) = d.open(&p);
-        let was = fs::metadata(&p).unwrap().modified().unwrap();
-        // Written in place with the time put back: the stamp cannot tell.
-        fs::write(&p, "two\n").unwrap();
-        OpenOptions::new().write(true).open(&p).unwrap().set_modified(was).unwrap();
+        let (mut doc, t) = d.open(&p);
+        assert!(doc.unmoved());
+        rewrite_keeping_time(&p, "two\n");
+        assert!(!doc.unmoved());
+        assert_eq!(doc.check(&t).unwrap(), Change::Reload("two\n".into()));
+    }
+
+    #[test]
+    fn a_save_that_finds_the_disk_changed_reads_it_next_time() {
+        let d = Dir::new();
+        let p = d.put("one\n");
+        age(&p, 60);
+        let (mut doc, t) = d.open(&p);
+        rewrite_keeping_time(&p, "two\n");
+        // As if the stamp could not tell: the swap still finds the change.
+        doc.stamp = Some(Stamp::of(&fs::metadata(&p).unwrap()));
         assert!(doc.unmoved());
         assert_eq!(doc.save("mine\n").unwrap(), Saved::DiskChanged);
         assert_eq!(fs::read(&p).unwrap(), b"two\n");
+        assert_eq!(doc.stamp, None);
+        // So the window is not left saving and finding nothing new.
+        assert_eq!(doc.check(&t).unwrap(), Change::Reload("two\n".into()));
+        assert_eq!(doc.save("two\n!").unwrap(), Saved::Written);
     }
 
     #[test]
