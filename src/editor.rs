@@ -4515,7 +4515,7 @@ impl TextView {
         }
     }
 
-    /// Backspace at the start of an item or heading takes its mark away.
+    /// Backspace at the start of an item, or among a heading's hashes, takes its mark away.
     fn unmark(&self) -> bool {
         let Some((p, i, rel)) = self.here() else { return false };
         let (l, at) = (&p.lines[i], p.starts[i]);
