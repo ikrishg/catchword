@@ -3105,6 +3105,29 @@ impl TextView {
     }
 
     /// The height of a heading in the view.
+    /// The top and bottom of every line that is not blank: words, a picture,
+    /// a rule. Pages with none of it are empty.
+    pub fn ink(&self) -> Vec<(f64, f64)> {
+        let (lm, p, o) = (self.layout(), self.parsed(), self.textContainerOrigin().y);
+        let n = lm.length();
+        if n == 0 {
+            return Vec::new();
+        }
+        // The last character of each line: its line break, or the end of the text.
+        let lasts = p.starts.iter().skip(1).map(|s| s.saturating_sub(1)).chain([n - 1]);
+        p.lines
+            .iter()
+            .zip(&p.starts)
+            .zip(lasts)
+            .filter(|((l, _), _)| l.kind != Kind::Blank)
+            .map(|((_, a), z)| {
+                let a = (*a).min(n - 1);
+                let (top, foot) = (lm.frag(a), lm.frag(z.clamp(a, n - 1)));
+                (top.origin.y + o, foot.origin.y + foot.size.height + o)
+            })
+            .collect()
+    }
+
     pub fn heading_y(&self, line: usize) -> f64 {
         self.layout().frag(self.parsed().starts[line]).origin.y + self.textContainerOrigin().y
     }

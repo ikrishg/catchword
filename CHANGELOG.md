@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- PDF export no longer ends with an empty page when the text finishes near the foot of a page: a page at the end with no line, picture or rule on it is left out, and a page with only a picture or a rule stays (#55)
 - `$$` maths after an HTML block that has a code fence line inside it is drawn as maths again: a fence inside HTML is raw HTML, and the HTML block ends where CommonMark says (#43)
 - A right-click puts the cursor where it lands and selects nothing: beside a line, at the end of that line instead of selecting the line break; in a selection, the selection stays (#81)
 - Escape closes the Open Quickly panel every time, with the cursor in the field or a row of the list in front (Command-Period too); while an input method is part way through a word, Escape still goes to it. Letters that match no file show "No matches" in the panel instead of an empty list (#80)
