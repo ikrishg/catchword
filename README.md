@@ -7,7 +7,7 @@
 
 <p align="center"><img src="docs/assets/hero.webp" width="720" alt="Catchword with a travel note open: a heading, a list with ticked boxes and a timetable, all as finished text"></p>
 
-A Markdown file opens as a finished page. The marks show only in the line you are writing.
+A Markdown file opens as a finished page. The marks of a span show only while the caret or selection is on that span.
 
 <p align="center"><img src="docs/assets/marks.webp" width="720" alt="The same note with the cursor in the first paragraph, which now shows its Markdown"></p>
 

@@ -7,7 +7,7 @@
 | Area | Feature | | Note |
 | --- | --- | --- | --- |
 | **Reading and writing** |  |  |  |
-|  | Live preview, marks show at the cursor | yes | Marks show for the whole line the cursor is in |
+|  | Live preview, marks show at the cursor | yes | Marks of a span show only while the caret or selection is on that span |
 |  | Plain Markdown view | yes |  |
 |  | Headings, `#` and underlined | yes |  |
 |  | Paragraphs and line breaks | yes |  |
