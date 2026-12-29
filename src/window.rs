@@ -63,6 +63,8 @@ pub struct Page {
     crowded: Cell<bool>,
     /// Focus mode: only the text shows.
     focus: Cell<bool>,
+    /// View > Read Only: a writable file is kept from being changed.
+    readonly: Cell<bool>,
     timer: RefCell<Option<Retained<NSTimer>>>,
     /// When the oldest unsaved change was made.
     since: Cell<Option<Instant>>,
@@ -1041,6 +1043,7 @@ impl Page {
                 stuck: Cell::new(None),
                 crowded: Cell::new(false),
                 focus: Cell::new(false),
+                readonly: Cell::new(false),
                 timer: RefCell::new(None),
                 since: Cell::new(None),
                 reading: Cell::new(false),
@@ -1587,7 +1590,7 @@ impl Page {
 
     fn show_lock(&self) {
         let lock = self.doc.borrow_mut().check_lock();
-        let edit = lock.is_none();
+        let edit = lock.is_none() && !self.readonly.get();
         if self.view.isEditable() != edit {
             self.view.setEditable(edit);
             self.view.setSelectable(true);
@@ -1596,10 +1599,24 @@ impl Page {
             match lock {
                 Some(Locked::Permission) => self.show("Read only"),
                 Some(Locked::NotText) => self.show("Read only: not text in an encoding Catchword knows. File > Reopen with Encoding can try one."),
+                None if self.readonly.get() => self.show("Read only"),
                 None if self.foot.note.stringValue().to_string().starts_with("Read only") => self.show_count(),
                 None => {}
             }
         }
+    }
+
+    /// View > Read Only keeps a writable file from being changed.
+    pub fn set_read_only(&self, on: bool) {
+        self.readonly.set(on);
+        self.show_lock();
+        if !on {
+            self.show_count();
+        }
+    }
+
+    pub fn read_only(&self) -> bool {
+        self.readonly.get()
     }
 
     fn hold(&self, s: Stuck, why: &str) {
@@ -1826,7 +1843,13 @@ impl Page {
         if self.stuck.get().is_some() || self.note_timer.borrow().is_some() {
             return;
         }
-        if self.foot.note.stringValue().to_string().starts_with("Read only") {
+        if self.readonly.get() {
+            if self.foot.note.stringValue().to_string() != "Read only" {
+                self.show("Read only");
+            }
+            return;
+        }
+        if self.doc.borrow_mut().check_lock().is_some() {
             return;
         }
         if self.view.is_long() {
@@ -1882,6 +1905,7 @@ impl Page {
                 if let Some(p) = tag.page()
                     && p.stuck.get().is_none()
                     && p.note_timer.borrow().is_none()
+                    && !p.readonly.get()
                 {
                     p.show(&some(n, "word"));
                 }
