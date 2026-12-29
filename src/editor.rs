@@ -11,7 +11,7 @@ use catchword::book::Book;
 use catchword::code::{COMMENT, STRING, WORD};
 use catchword::formulas;
 use catchword::markdown::*;
-use catchword::markdown::{pair_live, parse_part};
+use catchword::markdown::{pair_live, pair_span, parse_part};
 use catchword::peek;
 use catchword::text::Text;
 use catchword::undo::{Edit, Log};
@@ -174,6 +174,8 @@ pub struct Core {
     cell: Cell<Option<usize>>,
     /// Where the cursor is in the active line. Only the marks of the bold, italic and other spans it is in or touches show.
     caret: Cell<Option<usize>>,
+    /// The selection, so a span shows source when the selection covers it.
+    hold: Cell<(usize, usize)>,
     row: RefCell<Row>,
     pub size: Cell<f64>,
     pub source: Cell<bool>,
@@ -458,19 +460,52 @@ impl Core {
         p.lines[p.line_at(ci)].mixed
     }
 
-    /// Whether the marks at `rel` in line `i` show: the line is active and, in a
-    /// table row, the cursor is in the cell that holds `rel`.
+    /// Whether the marks at `rel` in line `i` show: the line is active, and the
+    /// cursor is in the span that holds those marks. A heading's `#`s show with
+    /// the line. In a table row the cursor must also be in the cell.
     fn live(&self, i: usize, rel: usize) -> bool {
         if !self.is_active(i) {
             return false;
         }
         let p = self.parsed.borrow();
         let Some(l) = p.lines.get(i) else { return true };
+        let held = |span: Range<usize>| {
+            if let Some(c) = self.caret.get() {
+                span.start <= c && c <= span.end && (c < span.end || span.end < l.len)
+            } else {
+                let (a, z) = self.hold.get();
+                let start = *p.starts.get(i).unwrap_or(&0);
+                let (a, z) = (a.min(z).saturating_sub(start), a.max(z).saturating_sub(start));
+                a < span.end && span.start < z && a != z
+            }
+        };
+        let on = match self.caret.get() {
+            Some(c) => pair_live(l, rel, c),
+            None => pair_span(l, rel).is_none_or(|span| held(span)),
+        };
         match (self.cell.get(), l.kind) {
-            (Some(c), Kind::Row(RowKind::Header | RowKind::Body)) if !l.odd => cell_at(l, rel) == c,
-            (_, Kind::Para) if self.active.get() == Some(i) && !l.odd => self.caret.get().is_none_or(|c| pair_live(l, rel, c)),
-            _ => true,
+            (Some(c), Kind::Row(RowKind::Header | RowKind::Body)) if !l.odd => cell_at(l, rel) == c && on,
+            _ => on,
         }
+    }
+
+    /// Whether an object's source shows. A glyph, formula, picture or break
+    /// stays drawn until the cursor is on it.
+    fn object_source(&self, i: usize, o: &Object, active: bool) -> bool {
+        if !active {
+            return false;
+        }
+        let p = self.parsed.borrow();
+        if self.caret.get().is_some_and(|c| {
+            let len = p.lines.get(i).map_or(0, |l| l.len);
+            o.range.start <= c && c <= o.range.end && (c < o.range.end || o.range.end < len)
+        }) {
+            return true;
+        }
+        let (a, z) = self.hold.get();
+        let start = *p.starts.get(i).unwrap_or(&0);
+        let (a, z) = (a.min(z).saturating_sub(start), a.max(z).saturating_sub(start));
+        a < o.range.end && o.range.start < z && a != z
     }
 
     /// The cursor is in the line, or in the drawing it is a part of.
@@ -763,8 +798,8 @@ impl Core {
             hide(l.prefix..l.len, NOTHING);
             return;
         }
-        if !active || l.objects.iter().any(|o| !self.live(i, o.range.start)) {
-            for o in l.objects.iter().filter(|o| !active || !self.live(i, o.range.start)) {
+        if !active || l.objects.iter().any(|o| !self.object_source(i, o, active)) {
+            for o in l.objects.iter().filter(|o| !active || !self.object_source(i, o, active)) {
                 hide(o.range.start..o.range.start + 1, if o.what == What::Break { BREAK } else { OBJECT });
                 hide(o.range.start + 1..o.range.end, NOTHING);
                 // Spaces after `<br>` do not indent the new line, as in a browser.
@@ -876,9 +911,9 @@ impl Core {
                         }
                         let (mut total, mut word) = (0.0, 0.0);
                         let mut at = cell.inner.start;
-                        let active = self.live(i, cell.inner.start);
+                        let active = self.is_active(i);
                         while at < cell.inner.end {
-                            if let Some(o) = l.objects.iter().find(|o| !active && o.range.contains(&at)) {
+                            if let Some(o) = l.objects.iter().find(|o| !self.object_source(i, o, active) && o.range.contains(&at)) {
                                 if o.what == What::Break {
                                     natural[n] = natural[n].max(total);
                                     least[n] = least[n].max(word);
@@ -892,7 +927,7 @@ impl Core {
                                 at = o.range.end;
                                 continue;
                             }
-                            let stop = l.objects.iter().map(|o| o.range.start).find(|a| !active && *a > at).unwrap_or(usize::MAX);
+                            let stop = l.objects.iter().filter(|o| !self.object_source(i, o, active)).map(|o| o.range.start).find(|a| *a > at).unwrap_or(usize::MAX);
                             while run < l.runs.len() && l.runs[run].range.end <= at {
                                 run += 1;
                             }
@@ -1095,7 +1130,7 @@ impl Core {
 
     /// A line of text that starts with `<br>` holds nothing else.
     fn breaks(&self, i: usize, l: &Line, rel: usize) -> bool {
-        !self.live(i, rel) && l.objects.iter().any(|o| o.range.start == rel && o.what == What::Break)
+        l.objects.iter().any(|o| o.range.start == rel && o.what == What::Break && !self.object_source(i, o, self.is_active(i)))
     }
 
     fn pad(&self) -> f64 {
@@ -1182,10 +1217,10 @@ impl Core {
         if extra > 0.0 && rect.size.height >= k.height {
             *base -= (extra / 2.0).round();
         }
-        if !l.objects.is_empty() && !self.source.get() && l.objects.iter().any(|o| !self.live(i, o.range.start)) {
+        if !l.objects.is_empty() && !self.source.get() && l.objects.iter().any(|o| !self.object_source(i, o, self.is_active(i))) {
             let at = parsed.starts[i];
             let (mut tall, mut low) = (0.0f64, 0.0f64);
-            for o in l.objects.iter().filter(|o| (ci..end).contains(&(at + o.range.start)) && !self.live(i, o.range.start)) {
+            for o in l.objects.iter().filter(|o| (ci..end).contains(&(at + o.range.start)) && !self.object_source(i, o, self.is_active(i))) {
                 let d = self.drawn(l, o, self.room(i, l, o.range.start));
                 let drop = if self.alone(l) { 0.0 } else { d.drop };
                 (tall, low) = (tall.max(d.size.height - drop), low.max(drop));
@@ -1554,14 +1589,18 @@ impl Layout {
         };
         if core.is_active(i) {
             let up = core.above(i, l);
-            if up == 0.0 {
-                return Vec::new();
+            if up > 0.0 {
+                let f = self.frag(at + l.prefix);
+                let d = core.drawn(l, &l.objects[0], core.room(i, l, 0));
+                return vec![(0, NSRect::new(NSPoint::new(across(f.origin.x, &d), f.origin.y - up), d.size))];
             }
-            let f = self.frag(at + l.prefix);
-            let d = core.drawn(l, &l.objects[0], core.room(i, l, 0));
-            return vec![(0, NSRect::new(NSPoint::new(across(f.origin.x, &d), f.origin.y - up), d.size))];
         }
+        let active = core.is_active(i);
         let place = |(n, o): (usize, &Object)| {
+            // Source that is showing is the drawing; a hidden object still needs its glyph.
+            if active && core.object_source(i, o, true) {
+                return None;
+            }
             let g = self.glyph(at + o.range.start)?;
             // SAFETY: a null range pointer is allowed.
             let f = unsafe { self.lineFragmentRectForGlyphAtIndex_effectiveRange(g, std::ptr::null_mut()) };
@@ -3499,6 +3538,7 @@ impl TextView {
         core.active.set(self.wanted_active(sel));
         core.cell.set(self.wanted_cell(sel));
         core.caret.set(self.wanted_caret(sel));
+        core.hold.set((sel.location, sel.location + sel.length));
         let moved = core.measure_tables(self.frame().size.width);
         let (old, was) = match core.styled.take() {
             Some((o, a)) => (o, a),
@@ -3592,6 +3632,8 @@ impl TextView {
         core.active.set(self.wanted_active(self.sel()));
         core.cell.set(self.wanted_cell(self.sel()));
         core.caret.set(self.wanted_caret(self.sel()));
+        let sel = self.sel();
+        core.hold.set((sel.location, sel.location + sel.length));
         let (st, p) = (self.storage(), core.parsed());
         st.beginEditing();
         // On clean text every style goes at the end of the list of styles. Put
@@ -3612,6 +3654,8 @@ impl TextView {
         let core = self.ivars();
         core.styled.take();
         core.edited.set(None);
+        let sel = self.sel();
+        core.hold.set((sel.location, sel.location + sel.length));
         let old = core.tables.borrow().clone();
         core.measure_tables(self.frame().size.width);
         let st = self.storage();
@@ -3728,16 +3772,22 @@ impl TextView {
             return;
         }
         self.set_peek(self.wanted_peek());
-        let new = self.wanted_active(self.sel());
+        let sel = self.sel();
+        core.hold.set((sel.location, sel.location + sel.length));
+        let new = self.wanted_active(sel);
         let old = core.active.replace(new);
-        let (was, now) = (core.cell.replace(self.wanted_cell(self.sel())), core.cell.get());
-        let caret = core.caret.replace(self.wanted_caret(self.sel()));
+        let (was, now) = (core.cell.replace(self.wanted_cell(sel)), core.cell.get());
+        let caret = core.caret.replace(self.wanted_caret(sel));
         let p = core.parsed();
         let spans = |c: Option<usize>, a: Option<usize>| {
             a.zip(c).and_then(|(a, c)| p.lines.get(a).map(|l| l.runs.iter().filter(|r| r.flags & MARK != 0).map(|r| pair_live(l, r.range.start, c)).collect::<Vec<_>>()))
         };
-        let same = spans(caret, old) == spans(core.caret.get(), new);
-        if old == new && was == now && same {
+        let glyphs = |c: Option<usize>, a: Option<usize>| a.zip(c).and_then(|(a, c)| p.lines.get(a).map(|l| l.objects.iter().map(|o| o.range.start <= c && c <= o.range.end).collect::<Vec<_>>()));
+        let same = spans(caret, old) == spans(core.caret.get(), new) && glyphs(caret, old) == glyphs(core.caret.get(), new);
+        // A selection sets the caret to none, so a change of what it covers
+        // must restyle even when the line stays the same.
+        let selecting = sel.length > 0;
+        if old == new && was == now && same && !selecting {
             return;
         }
         let (st, p) = (self.storage(), core.parsed());
@@ -3745,6 +3795,7 @@ impl TextView {
             && p.together(a).contains(&b)
             && was == now
             && same
+            && !selecting
         {
             return;
         }
