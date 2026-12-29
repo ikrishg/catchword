@@ -252,6 +252,7 @@ fn step(cmd: &str, rest: &str) -> f64 {
                 "down" => ('\u{F701}', 125, true),
                 "backspace" => ('\u{7f}', 51, false),
                 "delete" => ('\u{F728}', 117, true),
+                "escape" => ('\u{1b}', 53, false),
                 _ => panic!("no key {name}"),
             };
             if fkey {
@@ -494,6 +495,7 @@ fn step(cmd: &str, rest: &str) -> f64 {
                 );
                 b.setPropertyList_forType(&d, NSFindPanelSearchOptionsPboardType);
             }
+            p.find.set_query(&rest.replace("\\n", "\n"));
             let act = |tag: isize| {
                 let i = NSMenuItem::new(mtm);
                 i.setTag(tag);
@@ -506,6 +508,28 @@ fn step(cmd: &str, rest: &str) -> f64 {
             act(2);
             act(2);
         }
+        "findtype" => {
+            p.find.set_query(rest);
+            p.find.look(v, false, true);
+            println!("find {:?} chosen {:?}", p.find.query(), v.chosen());
+        }
+        "findescape" => {
+            let c = NSString::from_str("\u{1b}");
+            let e = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+                NSEventType::KeyDown,
+                NSPoint::ZERO,
+                NSEventModifierFlags::empty(),
+                NSProcessInfo::processInfo().systemUptime(),
+                w.windowNumber(),
+                None,
+                &c,
+                &c,
+                false,
+                53,
+            );
+            w.sendEvent(&e.unwrap());
+            println!("find shown={}", p.find.shown());
+        }
         "bar" => {
             fn walk(v: &NSView, depth: usize) {
                 let t = v.downcast_ref::<NSTextField>().map(|t| t.stringValue().to_string());
@@ -514,20 +538,19 @@ fn step(cmd: &str, rest: &str) -> f64 {
                     walk(&s, depth + 1);
                 }
             }
-            if let Some(b) = v.enclosingScrollView().and_then(|s| s.findBarView(mtm)) {
-                walk(&b, 0);
-            }
+            walk(&p.find.view, 0);
+            println!("find shown={} replace={}", p.find.shown(), p.find.replacing());
         }
         "under" => {
             // Where the top of the page sits in the scroll view, under the
             // find bar or not (#78).
             let s = v.enclosingScrollView().unwrap();
             let clip = s.contentView();
-            let bar = s.findBarView(mtm).filter(|_| s.isFindBarVisible()).map(|b| b.frame());
+            let bar = p.find.shown().then(|| p.find.view.frame());
             let top = v.convertPoint_toView(NSPoint::new(0.0, 0.0), Some(&s)).y;
             println!(
                 "under bar={:?} clip.y={} clip.h={} inset={} page top={}",
-                bar.map(|b| (b.origin.y, b.size.height)),
+                bar.map(|b| (b.origin.x, b.origin.y, b.size.width, b.size.height)),
                 clip.frame().origin.y,
                 clip.frame().size.height,
                 clip.contentInsets().top,
@@ -546,12 +569,8 @@ fn step(cmd: &str, rest: &str) -> f64 {
                     fields(&s, out);
                 }
             }
-            let mut f = Vec::new();
-            if let Some(b) = v.enclosingScrollView().and_then(|s| s.findBarView(mtm)) {
-                fields(&b, &mut f);
-            }
-            let r = f.get(1).expect("no replace field");
-            r.setStringValue(&NSString::from_str(&rest.replace("\\n", "\n")));
+            let _ = fields;
+            p.find.set_with(&rest.replace("\\n", "\n"));
         }
         "menu" => {
             // Any menu command, by its action.

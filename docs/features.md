@@ -54,7 +54,7 @@
 |  | Copy as Markdown, HTML, plain and rich text | yes |  |
 |  | Text snippets | yes | Type a snippet's word, then Edit > Snippets > Expand Snippet (Control-Option-Command-S); one undo step. Kept in a plain text file, `Snippets.txt` in Catchword's folder in Application Support, opened by Edit Snippets…, so it can be edited anywhere or be a link into a synced folder. A snippet can hold the date and time, the clipboard and where the cursor goes. Never expanded by itself |
 |  | Spelling | yes | The Mac's own |
-|  | Find and replace | yes | The Mac's own find bar |
+|  | Find and replace | yes | A small overlay in the top right, with Replace and Replace All |
 |  | Find with regular expressions | partly | Find > Find with Pattern… (Control-Option-Command-F) in the open file: Match Case, Whole Words and Regular Expression are switches, `$1` and `${name}` put groups in the replacement, and Replace All is one undo step. A pattern that is not valid is told in words; no pattern can freeze the app. Not yet in the Mac's find bar or in Search in a folder |
 | **Pictures** |  |  |  |
 |  | Local pictures | yes | GIFs show their first frame. Any size of file: a large picture is read at screen size, so it does not fill the memory |

@@ -5,6 +5,7 @@ mod dev;
 mod draw;
 mod editor;
 mod export;
+mod findbar;
 mod long;
 mod pictures;
 mod quick;

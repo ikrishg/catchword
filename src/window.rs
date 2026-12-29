@@ -1,6 +1,7 @@
 //! One window, one file: saving, outside changes and the strip at the foot.
 
 use crate::editor::{Host, TextDelegate, TextView};
+use crate::findbar::FindBar;
 use crate::pictures::{is_picture, percent_encode, relative};
 use crate::side::{Show, Side};
 use crate::theme::{TEXT, colors, font};
@@ -41,6 +42,8 @@ pub struct Page {
     outline: Retained<NSButton>,
     /// The headings, as a popover from the outline button.
     popover: RefCell<Option<Retained<NSView>>>,
+    /// Find, as a small overlay in the top right.
+    pub(crate) find: FindBar,
     /// The file's name in the title bar, in the page's own type.
     title: Retained<NSTextField>,
     /// The page itself, beside the sidebar.
@@ -640,6 +643,18 @@ impl Host for Page {
         self.go_to(h);
     }
 
+    fn find(&self, tag: isize) {
+        self.find_action(tag);
+    }
+
+    fn find_shown(&self) -> bool {
+        self.find.shown()
+    }
+
+    fn hide_find(&self) {
+        self.find.hide(&self.window, &self.view);
+    }
+
     fn drop_files(&self, urls: Vec<Retained<NSURL>>, at: usize) {
         let all: Vec<PathBuf> = urls.iter().filter_map(|u| u.path()).map(|p| PathBuf::from(p.to_string())).collect();
         let (pictures, others): (Vec<_>, Vec<_>) = all.into_iter().partition(|p| is_picture(p));
@@ -1011,6 +1026,7 @@ impl Page {
                 foot,
                 outline,
                 popover: RefCell::new(None),
+                find: FindBar::new(mtm, me.clone()),
                 title,
                 main: main.clone(),
                 side: RefCell::new(None),
@@ -1064,6 +1080,7 @@ impl Page {
         let w = page.scroll.contentSize();
         page.view.setFrame(NSRect::new(NSPoint::ZERO, w));
         content.addSubview(&page.scroll);
+        content.addSubview(&page.find.view);
         for v in [&page.foot.mine, &page.foot.disk, &page.foot.word] {
             content.addSubview(v);
         }
@@ -1893,7 +1910,7 @@ impl Page {
 
     /// The next heading, set at the foot of the page as printers did.
     fn catchword(&self) {
-        self.fade.setHidden(self.scroll.isFindBarVisible());
+        self.fade.setHidden(false);
         let (_, below) = self.view.around();
         if let Some(s) = self.side.borrow().as_ref()
             && s.showing() == Show::Outline
@@ -1985,6 +2002,8 @@ impl Page {
         let up = if under > 0.0 { 6.0 + under + high / 2.0 } else { row };
         place(note, left - 2.0, wide.max(40.0), up, high);
         self.place_heading();
+        self.find.wear();
+        self.find.place(self.main.bounds());
         self.catchword();
     }
 
@@ -2089,6 +2108,32 @@ impl Page {
     pub fn go_to(&self, h: usize) {
         self.view.go_to(h);
         self.window.makeFirstResponder(Some(&self.view));
+    }
+
+    /// Command-F, Option-Command-F, and the other Find menu items.
+    pub fn find_action(&self, tag: isize) {
+        match tag {
+            1 => self.find.show(&self.window, &self.view, false),
+            12 => self.find.show(&self.window, &self.view, true),
+            11 | 13 => self.hide_find(),
+            2 => {
+                if !self.find.shown() {
+                    self.find.show(&self.window, &self.view, self.find.replacing());
+                }
+                self.find.look(&self.view, false, false);
+            }
+            3 => {
+                if !self.find.shown() {
+                    self.find.show(&self.window, &self.view, self.find.replacing());
+                }
+                self.find.look(&self.view, true, false);
+            }
+            7 => self.find.take_selection(&self.view),
+            5 | 6 => self.find.put(&self.view),
+            4 | 8 => self.find.put_all(&self.view),
+            _ => {}
+        }
+        self.arrange();
     }
 
     /// The headings, as a popover. The button toggles it; Go to Heading
