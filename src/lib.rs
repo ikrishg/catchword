@@ -7,6 +7,7 @@ pub mod edit;
 pub mod find;
 pub mod formulas;
 pub mod html;
+pub mod link;
 pub mod look;
 pub mod markdown;
 pub mod merge;

@@ -162,6 +162,10 @@ fn step(cmd: &str, rest: &str) -> f64 {
             click(at);
         }
         "click" => click(v.point_of(n()[0] as usize)),
+        "follow" => {
+            // Follows a link as a click on it would; a test build only says where it leads.
+            crate::editor::Host::follow(&*p, rest);
+        }
         "diagramlinks" => {
             // Says each link in the diagrams, and presses the one asked for with Command.
             let all = v.diagram_links();
