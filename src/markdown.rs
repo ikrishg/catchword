@@ -593,6 +593,14 @@ pub fn pair_live(l: &Line, rel: usize, caret: usize) -> bool {
     span.map(flush).is_none_or(|r| r.start <= caret && caret <= r.end)
 }
 
+/// The hidden mark a caret at `rel` in the line stands inside of, if any.
+/// `shows` says whether the marks at a place in the line show. A caret at
+/// either edge of a mark is outside it.
+pub fn hidden_mark_at(l: &Line, rel: usize, shows: impl Fn(usize) -> bool) -> Option<Range<usize>> {
+    let r = l.runs.iter().find(|r| r.flags & MARK != 0 && r.range.start < rel && rel < r.range.end)?;
+    (!shows(r.range.start)).then(|| r.range.clone())
+}
+
 pub fn parse(text: &str) -> Parsed {
     parse_with(text, Extras::default())
 }
@@ -1893,6 +1901,26 @@ mod tests {
         assert_eq!(shown("#"), ["#"]);
         assert_eq!(shown("[](x)"), ["[](x)"]);
         assert_eq!(shown("a *b \\* c* d"), ["a b * c d"]);
+    }
+
+    #[test]
+    fn a_caret_is_inside_a_hidden_mark_only_between_its_characters() {
+        let p = parse("a **bold** c");
+        let l = &p.lines[0];
+        let hidden = |_: usize| false;
+        // Right before the closing `**`, and right after the opening one.
+        assert_eq!(hidden_mark_at(l, 8, hidden), None);
+        assert_eq!(hidden_mark_at(l, 4, hidden), None);
+        // In plain text, and at the edges of the marks.
+        assert_eq!(hidden_mark_at(l, 1, hidden), None);
+        assert_eq!(hidden_mark_at(l, 2, hidden), None);
+        assert_eq!(hidden_mark_at(l, 10, hidden), None);
+        // Between the two `*` of a mark.
+        assert_eq!(hidden_mark_at(l, 3, hidden), Some(2..4));
+        assert_eq!(hidden_mark_at(l, 9, hidden), Some(8..10));
+        // A mark that shows is not in the way.
+        assert_eq!(hidden_mark_at(l, 9, |_| true), None);
+        assert_eq!(hidden_mark_at(l, 9, |at| pair_live(l, at, 9)), None);
     }
 
     #[test]

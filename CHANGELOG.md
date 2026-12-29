@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- In a long file, scrolling to another part looks at the cursor's line again, so its marks show beside the cursor; a cursor left inside a hidden mark, such as between the two `*` of a closing `**`, moves to the nearer edge of it and stays put anywhere else (#93)
 - PDF export no longer ends with an empty page when the text finishes near the foot of a page: a page at the end with no line, picture or rule on it is left out, and a page with only a picture or a rule stays (#55)
 - `$$` maths after an HTML block that has a code fence line inside it is drawn as maths again: a fence inside HTML is raw HTML, and the HTML block ends where CommonMark says (#43)
 - A right-click puts the cursor where it lands and selects nothing: beside a line, at the end of that line instead of selecting the line break; in a selection, the selection stays (#81)

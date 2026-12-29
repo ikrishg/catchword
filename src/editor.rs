@@ -10,7 +10,7 @@ use crate::theme::{self, Face, MONO, TEXT, colors, font, no_width};
 use catchword::book::Book;
 use catchword::code::{COMMENT, STRING, WORD};
 use catchword::markdown::*;
-use catchword::markdown::{pair_live, parse_part};
+use catchword::markdown::{hidden_mark_at, pair_live, parse_part};
 use catchword::text::Text;
 use catchword::undo::{Edit, Log};
 use objc2::rc::Retained;
@@ -3580,6 +3580,28 @@ impl TextView {
         }
         st.endEditing();
         self.redraw();
+    }
+
+    /// After the text around the cursor was taken in anew, its line shows its
+    /// marks again. A cursor that stands inside a mark that is still hidden is
+    /// moved to the nearer edge of it; anywhere else it stays where it is.
+    pub fn settle_caret(&self) {
+        self.update_active();
+        let core = self.ivars();
+        let sel = self.sel();
+        if sel.length != 0 || core.wide.get().is_some() {
+            return;
+        }
+        let p = core.parsed();
+        let i = p.line_at(sel.location);
+        let (Some(l), Some(&start)) = (p.lines.get(i), p.starts.get(i)) else { return };
+        let Some(rel) = sel.location.checked_sub(start) else { return };
+        let Some(m) = hidden_mark_at(l, rel, |at| core.live(i, at)) else { return };
+        let to = start + if rel - m.start <= m.end - rel { m.start } else { m.end };
+        let held = core.shifting.replace(true);
+        self.setSelectedRange(NSRange::new(to, 0));
+        core.shifting.set(held);
+        self.update_active();
     }
 
     fn wear(&self) {

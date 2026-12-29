@@ -648,15 +648,17 @@ impl TextView {
             let all = self.sheet().map_or(1.0, |s| s.frame().size.height) - see.size.height;
             let unit = ((top / all.max(1.0)).clamp(0.0, 1.0) * self.units() as f64) as usize;
             self.jump(unit, 0.0, Some(top));
-            return;
+        } else {
+            let at = self.unit() + self.top().0;
+            let to = {
+                let b = core.book.borrow();
+                let Some(b) = b.as_ref() else { return };
+                b.around(b.text.byte_of(at), PART)
+            };
+            self.shift(to);
         }
-        let at = self.unit() + self.top().0;
-        let to = {
-            let b = core.book.borrow();
-            let Some(b) = b.as_ref() else { return };
-            b.around(b.text.byte_of(at), PART)
-        };
-        self.shift(to);
+        // The part was styled anew: the cursor's line and its marks are looked at again.
+        self.settle_caret();
     }
 
     /// Another part, with a line of it `offset` under the top edge. `keep` is
