@@ -454,18 +454,6 @@ fn side_step(focus: bool, showing: Option<Show>, what: Show, toggle: bool) -> Si
     }
 }
 
-/// What Focus does to a tab bar: `Some(true)` hides it, `Some(false)` brings
-/// back one that Focus hid, in a group of two or more tabs.
-fn tab_bar(on: bool, shown: bool, tabs: usize, hid: bool) -> Option<bool> {
-    if on && shown {
-        Some(true)
-    } else if !on && hid && !shown && tabs >= 2 {
-        Some(false)
-    } else {
-        None
-    }
-}
-
 /// What the title bar shows besides the traffic lights.
 #[derive(Debug, PartialEq, Eq)]
 struct Bar {
@@ -967,7 +955,7 @@ impl Page {
         window.setTitlebarSeparatorStyle(NSTitlebarSeparatorStyle::None);
         window.setBackgroundColor(Some(&c.paper));
         window.setContentMinSize(NSSize::new(340.0, 260.0));
-        window.setTabbingIdentifier(ns_string!("page"));
+        window.setTabbingMode(NSWindowTabbingMode::Disallowed);
         let content = window.contentView().expect("a new window has a content view");
         let b = content.bounds();
         let main = NSView::initWithFrame(NSView::alloc(mtm), b);
@@ -1978,7 +1966,7 @@ impl Page {
         self.side.borrow().clone()
     }
 
-    /// Focus mode leaves only the text: no sidebar, outline button, tab bar or
+    /// Focus mode leaves only the text: no sidebar, outline button or
     /// foot strip. Nothing is dimmed.
     pub fn set_focus(&self, on: bool) {
         let was = self.focus.replace(on);
@@ -1989,17 +1977,6 @@ impl Page {
             a.setHidden(on);
         }
         self.show_bar();
-        // The tab bar belongs to the group of tabs, not to this page, so what
-        // Focus hid is remembered for the whole app.
-        let tabs = self.window.tabGroup();
-        let shown = tabs.as_ref().is_some_and(|t| t.isTabBarVisible());
-        let count = tabs.as_ref().map_or(1, |t| t.windows().len());
-        if let Some(hide) = tab_bar(on, shown, count, crate::app::TABS_HID.get()) {
-            if hide {
-                crate::app::TABS_HID.set(true);
-            }
-            self.window.toggleTabBar(None);
-        }
         self.arrange();
         // Only when Focus really turns off, not for each new window.
         if was && !on {
@@ -2192,17 +2169,6 @@ mod tests {
         assert_eq!(side_step(true, None, Show::Outline, true), SideStep::Keep);
         assert_eq!(side_step(true, None, Show::Outline, false), SideStep::Keep);
         assert_eq!(side_step(true, Some(Show::Files), Show::Files, true), SideStep::Keep);
-    }
-
-    #[test]
-    fn focus_off_brings_back_a_tab_bar_it_hid_in_any_group_of_tabs() {
-        assert_eq!(tab_bar(true, true, 3, false), Some(true));
-        assert_eq!(tab_bar(true, false, 3, false), None);
-        // The page that hid the bar was closed: the others still get it back.
-        assert_eq!(tab_bar(false, false, 2, true), Some(false));
-        assert_eq!(tab_bar(false, false, 1, true), None);
-        assert_eq!(tab_bar(false, true, 2, true), None);
-        assert_eq!(tab_bar(false, false, 2, false), None);
     }
 
     #[test]
