@@ -34,6 +34,8 @@ pub trait Host {
     fn step(&self);
     fn follow(&self, link: &str);
     fn go_heading(&self, h: usize);
+    /// A click on Contents opens the heading popover.
+    fn contents(&self);
     fn find(&self, tag: isize);
     fn find_shown(&self) -> bool;
     fn hide_find(&self);
@@ -55,9 +57,6 @@ const PIPE: isize = 3;
 const OBJECT: isize = 4;
 /// `<br>`: the line ends here.
 const BREAK: isize = 5;
-
-/// Height of a line in the table of contents, in text sizes.
-const TOC_ROW: f64 = 1.5;
 
 fn hide_key() -> &'static NSString {
     ns_string!("CatchwordHide")
@@ -631,7 +630,7 @@ impl Core {
         match l.kind {
             _ if l.part == Part::First && !active => look(1.0, TEXT, 1.58, 0.0, 0.0),
             _ if l.part != Part::None && !active => sliver,
-            Kind::Toc if !active => look(1.0, TEXT, TOC_ROW * self.parsed().list().len().max(1) as f64, 0.0, 0.0),
+            Kind::Toc if !active => look(1.0, TEXT, 1.58, 0.0, 0.0),
             Kind::Blank => look(1.0, TEXT, blank_height(l.tight, active), 0.0, 0.0),
             Kind::Heading(1) => look(1.72, bold, 2.15, 0.3, 0.0),
             Kind::Heading(2) => look(1.3, bold, 1.75, 1.4, 0.0),
@@ -1747,7 +1746,7 @@ impl Layout {
                     let ink = if n > 2 { &c.red } else { &c.ink };
                     text(ALERTS[n as usize], NSPoint::new(left + core.indent(l) + o.x, y + o.y), &f, ink);
                 }
-                Kind::Toc if !core.is_active(i) => self.contents(&p, rect(left, y0, measure, y1 - y0)),
+                Kind::Toc if !core.is_active(i) => self.contents(rect(left, y0, measure, y1 - y0)),
                 Kind::Row(k) if k != RowKind::Delimiter => {
                     if let Some((t, g)) = core.geo(i) {
                         let b = self.row_bottom(at, l, core.pad());
@@ -1821,31 +1820,17 @@ impl Layout {
         }
     }
 
-    /// The table of contents that stands for `[toc]`.
-    fn contents(&self, p: &Parsed, r: NSRect) {
+    /// The Contents line that stands for `[toc]`. A click opens the heading popover.
+    fn contents(&self, r: NSRect) {
         let core = self.ivars();
         let (s, c) = (core.size.get(), colors());
-        let list = p.list();
-        let step = r.size.height / list.len().max(1) as f64;
-        let least = list.iter().map(|h| h.level).min().unwrap_or(1);
-        let style = NSMutableParagraphStyle::new();
-        style.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
-        let draw = |t: &str, x: f64, y: f64, ink: &NSColor| {
-            let f = font(s * 0.94, TEXT);
-            // SAFETY: each key is given the class AppKit documents for it.
-            unsafe {
-                let a =
-                    NSDictionary::<NSAttributedStringKey, AnyObject>::from_slices(&[NSFontAttributeName, NSForegroundColorAttributeName, NSParagraphStyleAttributeName], &[&***f, &**ink, &***style]);
-                let h = f.ascender() - f.descender();
-                NSString::from_str(t).drawInRect_withAttributes(NSRect::new(NSPoint::new(x, y + ((step - h) / 2.0).round()), NSSize::new(r.origin.x + r.size.width - x, h + 4.0)), Some(&a));
-            }
-        };
-        if list.is_empty() {
-            draw("No headings yet", r.origin.x, r.origin.y, &c.soft);
-        }
-        for (n, h) in list.iter().enumerate() {
-            let deep = h.level - least;
-            draw(&h.text, r.origin.x + f64::from(deep) * s * 1.3, r.origin.y + n as f64 * step, if deep == 0 { &c.ink } else { &c.soft });
+        let f = font(s, TEXT);
+        let h = f.ascender() - f.descender();
+        let y = r.origin.y + ((r.size.height - h) / 2.0).round();
+        // SAFETY: each key is given the class AppKit documents for it.
+        unsafe {
+            let a = NSDictionary::<NSAttributedStringKey, AnyObject>::from_slices(&[NSFontAttributeName, NSForegroundColorAttributeName], &[&***f, &**c.ink]);
+            NSString::from_str("Contents").drawAtPoint_withAttributes(NSPoint::new(r.origin.x, y), Some(&a));
         }
     }
 
@@ -2391,10 +2376,10 @@ define_class!(
                 h.follow(&u);
                 return;
             }
-            if let Some(n) = self.contents_at(at)
+            if self.contents_at(at)
                 && let Some(h) = core.host()
             {
-                h.go_heading(n);
+                h.contents();
                 return;
             }
             if let Some((_, _, o)) = self.object_at(at)
@@ -2534,7 +2519,7 @@ define_class!(
                 NSCursor::arrowCursor().set();
                 return;
             }
-            if self.contents_at(at).is_some() || self.diagram_link_at(at).is_some() {
+            if self.contents_at(at) || self.diagram_link_at(at).is_some() {
                 NSCursor::pointingHandCursor().set();
                 return;
             }
@@ -3277,23 +3262,13 @@ impl TextView {
         }
     }
 
-    /// Every link, with the places of its words. A row of the contents is a
-    /// link to `#` and the number of its heading.
+    /// Every link, with the places of its words.
     pub fn link_places(&self) -> Vec<(NSRect, Rc<str>)> {
         let core = self.ivars();
         let (lm, o, p) = (self.layout(), self.textContainerOrigin(), core.parsed());
         let Some(tc) = lm.container() else { return Vec::new() };
-        let area = |x, y, w, h| NSRect::new(NSPoint::new(x, y), NSSize::new(w, h));
         let out: Rc<RefCell<Vec<(NSRect, Rc<str>)>>> = Rc::default();
         for (i, l) in p.lines.iter().enumerate() {
-            if l.kind == Kind::Toc {
-                let f = lm.frag(p.starts[i]);
-                let list = p.contents();
-                let h = f.size.height / list.len().max(1) as f64;
-                for (n, k) in list.enumerate() {
-                    out.borrow_mut().push((area(f.origin.x + o.x, f.origin.y + o.y + n as f64 * h, f.size.width, h), Rc::from(format!("#\0{k}"))));
-                }
-            }
             for r in &l.runs {
                 let Some(link) = &r.link else { continue };
                 // SAFETY: a null range pointer is allowed.
@@ -3312,7 +3287,7 @@ impl TextView {
                             last.size.width = last.size.width.max(r.origin.x + o.x + r.size.width - last.origin.x);
                             return;
                         }
-                        all.push((area(r.origin.x + o.x, r.origin.y + o.y, r.size.width, r.size.height), link.clone()));
+                        all.push((NSRect::new(NSPoint::new(r.origin.x + o.x, r.origin.y + o.y), NSSize::new(r.size.width, r.size.height)), link.clone()));
                     }
                 });
                 lm.enumerateEnclosingRectsForGlyphRange_withinSelectedGlyphRange_inTextContainer_usingBlock(g, NSRange::new(NSNotFound as usize, 0), &tc, &b);
@@ -3508,8 +3483,7 @@ impl TextView {
                 let i = p.line_at(at);
                 let l = &p.lines[i];
                 if l.kind == Kind::Toc && at < p.starts[i] + l.len {
-                    out.extend("Contents: ".encode_utf16());
-                    out.extend(p.list().iter().map(|h| h.text.as_str()).collect::<Vec<_>>().join(", ").encode_utf16());
+                    out.extend("Contents".encode_utf16());
                     at = stop;
                     continue;
                 }
@@ -4004,29 +3978,20 @@ impl TextView {
         self.redraw();
     }
 
-    /// The heading named in the table of contents at a point.
-    fn contents_at(&self, at: NSPoint) -> Option<usize> {
+    /// Whether a point is on the Contents line that stands for `[toc]`.
+    fn contents_at(&self, at: NSPoint) -> bool {
         let core = self.ivars();
         let (lm, o, p) = (self.layout(), self.textContainerOrigin(), core.parsed());
-        if core.source.get() || lm.length() == 0 || p.list().is_empty() {
-            return None;
+        if core.source.get() || lm.length() == 0 {
+            return false;
         }
         let q = NSPoint::new(at.x - o.x, at.y - o.y);
-        let i = self.line_near(q)?;
+        let Some(i) = self.line_near(q) else { return false };
         if p.lines[i].kind != Kind::Toc || core.is_active(i) {
-            return None;
+            return false;
         }
         let f = lm.frag(p.starts[i]);
-        let list = p.contents();
-        let row = (q.y - f.origin.y) / (f.size.height / list.len() as f64);
-        let n = (row >= 0.0).then_some(row as usize).map(|n| n + list.start).filter(|n| list.contains(n))?;
-        // Beside the words, a click puts the cursor in the line instead.
-        let s = core.size.get();
-        let h = &p.list()[n - list.start];
-        let least = p.list().iter().map(|h| h.level).min().unwrap_or(1);
-        let x = core.column(self.frame().size.width).0 + f64::from(h.level - least) * s * 1.3;
-        let w = theme::text_width(&NSString::from_str(&h.text), &font(s * 0.94, TEXT));
-        (q.x > x - s * 0.5 && q.x < x + w + s * 0.5).then_some(n)
+        q.y >= f.origin.y && q.y < f.origin.y + f.size.height
     }
 
     /// The source line at a height, whatever the horizontal position.
