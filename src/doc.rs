@@ -40,6 +40,49 @@ pub struct Doc {
     kept: PathBuf,
     /// What the file held before our recent saves, and when the last one was.
     before: Option<(Vec<u8>, Instant)>,
+    /// How the file looked on disk when it was last read and found to be
+    /// `base`. While it still looks so, it is not read again.
+    stamp: Option<Stamp>,
+}
+
+/// What the disk says about a file without reading it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Stamp {
+    dev: u64,
+    ino: u64,
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+impl Stamp {
+    fn of(m: &fs::Metadata) -> Stamp {
+        Stamp { dev: m.dev(), ino: m.ino(), len: m.len(), modified: m.modified().ok() }
+    }
+}
+
+/// Some disks keep the time of change to two seconds. A change made within
+/// that time of the last can leave the stamp as it was.
+const COARSE: Duration = Duration::from_secs(3);
+
+/// A stamp taken before and after reading can stand for the bytes read only if
+/// nothing changed meanwhile, and if a later change is sure to show in it.
+fn trusted(before: Stamp, after: Stamp, now: SystemTime) -> Option<Stamp> {
+    let old = after.modified.and_then(|t| now.duration_since(t).ok()).is_some_and(|age| age > COARSE);
+    (before == after && old).then_some(after)
+}
+
+/// Whether a file that was changed `age` ago may still be being written, and
+/// `None` when only its bytes can say.
+fn settling_by(len: u64, base: usize, age: Duration) -> Option<bool> {
+    // Many programs empty a file first and fill it after.
+    let wait = if len == 0 && base > 0 { 2000 } else { 150 };
+    if age >= Duration::from_millis(wait) {
+        Some(false)
+    } else if len != base as u64 {
+        Some(true)
+    } else {
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,14 +132,14 @@ impl Doc {
     pub fn open(path: &Path, kept: &Path) -> io::Result<(Doc, String)> {
         // Saving replaces the real file, not a link that points to it.
         let path = fs::canonicalize(path)?;
-        let base = read(&path)?;
+        let (base, stamp) = read_stamped(&path)?;
         let (text, locked) = match decode(&base) {
             Some(t) => (t.to_owned(), None),
             None => (String::from_utf8_lossy(&base).into_owned(), Some(Locked::NotUtf8)),
         };
         let lines = text.matches('\n').count();
         let mut doc =
-            Doc { path, bom: base.starts_with(BOM), seen: RefCell::new(None), crlf: lines > 0 && text.matches("\r\n").count() * 2 > lines, base, locked, kept: kept.to_owned(), before: None };
+            Doc { path, bom: base.starts_with(BOM), seen: RefCell::new(None), crlf: lines > 0 && text.matches("\r\n").count() * 2 > lines, base, locked, kept: kept.to_owned(), before: None, stamp };
         doc.check_lock();
         Ok((doc, text))
     }
@@ -126,17 +169,27 @@ impl Doc {
         self.path = to.to_owned();
     }
 
-    fn encode(&self, text: &str) -> Vec<u8> {
+    /// The bytes for the disk, copied once from the text's pieces.
+    fn encode(&self, text: &Text) -> Vec<u8> {
         let mut v = Vec::with_capacity(text.len() + 3);
         if self.bom {
             v.extend_from_slice(BOM);
         }
-        v.extend_from_slice(text.as_bytes());
+        for p in text.pieces() {
+            v.extend_from_slice(p);
+        }
         v
+    }
+
+    /// True while the file looks on disk as it did when it was last found to
+    /// be `base`.
+    fn unmoved(&self) -> bool {
+        self.stamp.is_some() && fs::metadata(&self.path).ok().map(|m| Stamp::of(&m)) == self.stamp
     }
 
     fn set_base(&mut self, b: Vec<u8>) -> Vec<u8> {
         self.seen.take();
+        self.stamp = None;
         std::mem::replace(&mut self.base, b)
     }
 
@@ -169,13 +222,18 @@ impl Doc {
     }
 
     /// Looks at the disk and says what the window should do about it.
-    pub fn check(&mut self, text: &str) -> io::Result<Change> {
-        let disk = match read(&self.path) {
+    pub fn check(&mut self, text: impl Into<Text>) -> io::Result<Change> {
+        let text = text.into();
+        if self.unmoved() {
+            return Ok(Change::None);
+        }
+        let (disk, stamp) = match read_stamped(&self.path) {
             Ok(d) => d,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Change::Missing),
             Err(e) => return Err(e),
         };
         if disk == self.base {
+            self.stamp = stamp;
             return Ok(Change::None);
         }
         let Some(theirs) = decode(&disk) else {
@@ -184,28 +242,28 @@ impl Doc {
         let theirs = theirs.to_owned();
         if self.locked == Some(Locked::NotUtf8) {
             self.locked = None;
-            self.agree(disk);
+            self.agree(disk, stamp);
             self.check_lock();
             return Ok(Change::Reload(theirs));
         }
-        if !self.dirty(text) {
+        if !self.changed(&text) {
             // A program that read the file before our last save and wrote it
             // after drops that save without knowing.
-            let undone = self.before.take().is_some_and(|(b, at)| at.elapsed() < RECENT && decode(&b).is_some_and(|b| crate::merge::merge(b, text, &theirs).as_ref() != Some(&theirs)));
+            let undone = self.before.take().is_some_and(|(b, at)| at.elapsed() < RECENT && decode(&b).is_some_and(|b| crate::merge::merge(b, &text.whole(), &theirs).as_ref() != Some(&theirs)));
             if undone {
-                self.keep(&self.encode(text))?;
+                self.keep(&self.encode(&text))?;
             }
-            self.agree(disk);
+            self.agree(disk, stamp);
             return Ok(if undone { Change::Replaced(theirs) } else { Change::Reload(theirs) });
         }
-        if theirs == text {
-            self.agree(disk);
+        if text == *theirs.as_bytes() {
+            self.agree(disk, stamp);
             return Ok(Change::None);
         }
         let base = decode(&self.base).unwrap_or_default();
-        match crate::merge::merge(base, text, &theirs) {
+        match crate::merge::merge(base, &text.whole(), &theirs) {
             Some(m) => {
-                self.agree(disk);
+                self.agree(disk, stamp);
                 Ok(Change::Merged(m))
             }
             None => Ok(Change::Conflict),
@@ -216,36 +274,40 @@ impl Doc {
     pub fn settling(&self) -> bool {
         let Ok(m) = fs::metadata(&self.path) else { return false };
         let age = m.modified().ok().and_then(|t| t.elapsed().ok()).unwrap_or(Duration::MAX);
-        // Many programs empty a file first and fill it after.
-        let wait = if m.len() == 0 && !self.base.is_empty() { 2000 } else { 150 };
-        age < Duration::from_millis(wait) && read(&self.path).is_ok_and(|d| d != self.base)
+        settling_by(m.len(), self.base.len(), age).unwrap_or_else(|| read(&self.path).is_ok_and(|d| d != self.base))
     }
 
-    fn agree(&mut self, disk: Vec<u8>) {
+    fn agree(&mut self, disk: Vec<u8>, stamp: Option<Stamp>) {
         self.bom = disk.starts_with(BOM);
         self.set_base(disk);
+        self.stamp = stamp;
     }
 
-    pub fn save(&mut self, text: &str) -> io::Result<Saved> {
+    pub fn save(&mut self, text: impl Into<Text>) -> io::Result<Saved> {
+        let text = text.into();
         if self.locked == Some(Locked::NotUtf8) {
             return Ok(Saved::Locked);
         }
-        match read(&self.path) {
-            Ok(d) if d == self.base => {}
-            Ok(_) => return Ok(Saved::DiskChanged),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Saved::Missing),
-            Err(e) => return Err(e),
+        // An early answer only: the swap compares again what it replaces.
+        if !self.unmoved() {
+            match read(&self.path) {
+                Ok(d) if d == self.base => {}
+                Ok(_) => return Ok(Saved::DiskChanged),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Saved::Missing),
+                Err(e) => return Err(e),
+            }
         }
-        let new = self.encode(text);
-        if new == self.base {
+        if !self.changed(&text) {
             return Ok(Saved::Unchanged);
         }
         if self.check_lock().is_some() {
             return Ok(Saved::Locked);
         }
+        let new = self.encode(&text);
         match self.write(&new)? {
             Wrote::Done => {
                 let old = self.set_base(new);
+                *self.seen.borrow_mut() = Some(text);
                 let first = self.before.take().filter(|(_, at)| at.elapsed() < RECENT).map_or(old, |(b, _)| b);
                 self.before = Some((first, Instant::now()));
                 Ok(Saved::Written)
@@ -285,7 +347,8 @@ impl Doc {
     }
 
     /// The window's text wins. What was on disk is kept. A deleted file is written again.
-    pub fn keep_mine(&mut self, text: &str) -> io::Result<Saved> {
+    pub fn keep_mine(&mut self, text: impl Into<Text>) -> io::Result<Saved> {
+        let text = text.into();
         if self.locked == Some(Locked::NotUtf8) {
             return Ok(Saved::Locked);
         }
@@ -299,7 +362,7 @@ impl Doc {
                 self.save(text)
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                let new = self.encode(text);
+                let new = self.encode(&text);
                 // create_new: if something appeared here meanwhile, leave it alone.
                 let mut f = match OpenOptions::new().write(true).create_new(true).open(&self.path) {
                     Ok(f) => f,
@@ -318,10 +381,10 @@ impl Doc {
     /// Writes the text to another file and goes on with that one. A file that
     /// is replaced is kept first: the person agreed to lose its place, but may
     /// have picked the wrong name.
-    pub fn save_as(&mut self, text: &str, to: &Path) -> io::Result<()> {
+    pub fn save_as(&mut self, text: impl Into<Text>, to: &Path) -> io::Result<()> {
         // Through a link, to the real file.
         let to = fs::canonicalize(to).unwrap_or_else(|_| to.to_owned());
-        let new = self.encode(text);
+        let new = self.encode(&text.into());
         match read(&to) {
             Ok(old) => {
                 if old != new {
@@ -341,9 +404,9 @@ impl Doc {
     }
 
     /// Puts a copy of the text next to the file under a free name.
-    pub fn duplicate(&self, text: &str, dir: Option<&Path>) -> io::Result<PathBuf> {
+    pub fn duplicate(&self, text: impl Into<Text>, dir: Option<&Path>) -> io::Result<PathBuf> {
         let dir = dir.or(self.path.parent()).ok_or(io::ErrorKind::InvalidInput)?;
-        let new = self.encode(text);
+        let new = self.encode(&text.into());
         for p in free_names(dir, &self.path) {
             match write_new(&p, &new, false) {
                 Ok(()) => return Ok(p),
@@ -362,13 +425,13 @@ impl Doc {
     }
 
     /// The disk wins. The window's text is kept.
-    pub fn use_disk(&mut self, text: &str) -> io::Result<Option<String>> {
-        let disk = read(&self.path)?;
+    pub fn use_disk(&mut self, text: impl Into<Text>) -> io::Result<Option<String>> {
+        let (disk, stamp) = read_stamped(&self.path)?;
         let Some(theirs) = decode(&disk).map(str::to_owned) else {
             return Ok(None);
         };
-        self.keep(&self.encode(text))?;
-        self.agree(disk);
+        self.keep(&self.encode(&text.into()))?;
+        self.agree(disk, stamp);
         Ok(Some(theirs))
     }
 
@@ -392,8 +455,8 @@ impl Doc {
         Err(io::Error::other("no free name in the kept folder"))
     }
 
-    pub fn keep_text(&self, text: &str) -> io::Result<PathBuf> {
-        self.keep(&self.encode(text))
+    pub fn keep_text(&self, text: impl Into<Text>) -> io::Result<PathBuf> {
+        self.keep(&self.encode(&text.into()))
     }
 }
 
@@ -490,6 +553,11 @@ fn decode(b: &[u8]) -> Option<&str> {
 }
 
 fn read(path: &Path) -> io::Result<Vec<u8>> {
+    read_stamped(path).map(|(v, _)| v)
+}
+
+/// The bytes, and a stamp that stands for them if one can.
+fn read_stamped(path: &Path) -> io::Result<(Vec<u8>, Option<Stamp>)> {
     // Asked first: opening a pipe would wait for its other end.
     if !fs::metadata(path)?.is_file() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a file"));
@@ -500,11 +568,14 @@ fn read(path: &Path) -> io::Result<Vec<u8>> {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a file"));
     }
     let mut v = Vec::with_capacity(meta.len().min(most()) as usize + 1);
-    f.take(most() + 1).read_to_end(&mut v)?;
+    (&f).take(most() + 1).read_to_end(&mut v)?;
     if v.len() as u64 > most() {
         return Err(io::Error::new(io::ErrorKind::FileTooLarge, "over 32 MB"));
     }
-    Ok(v)
+    // The path, not the open file: the stamp is compared with the path later.
+    let now = fs::metadata(path).ok().filter(|m| m.ino() == meta.ino() && m.dev() == meta.dev());
+    let stamp = now.and_then(|m| trusted(Stamp::of(&meta), Stamp::of(&m), SystemTime::now())).filter(|s| s.len == v.len() as u64);
+    Ok((v, stamp))
 }
 
 fn c(path: &Path) -> io::Result<CString> {
@@ -936,5 +1007,91 @@ mod tests {
         assert_eq!(doc.save(&t).unwrap(), Saved::Locked);
         assert_eq!(doc.check(&t).unwrap(), Change::None);
         assert_eq!(fs::read(&p).unwrap(), b"caf\xe9\n");
+    }
+
+    fn stamp(len: u64, secs_ago: u64, now: SystemTime) -> Stamp {
+        Stamp { dev: 1, ino: 2, len, modified: Some(now - Duration::from_secs(secs_ago)) }
+    }
+
+    #[test]
+    fn a_stamp_stands_for_the_bytes_only_when_it_is_safe() {
+        let now = SystemTime::now();
+        assert_eq!(trusted(stamp(5, 60, now), stamp(5, 60, now), now), Some(stamp(5, 60, now)));
+        // Changed while it was read.
+        assert_eq!(trusted(stamp(5, 60, now), stamp(6, 60, now), now), None);
+        assert_eq!(trusted(stamp(5, 60, now), Stamp { ino: 3, ..stamp(5, 60, now) }, now), None);
+        // So new that a change in the same tick of a coarse clock could hide.
+        assert_eq!(trusted(stamp(5, 1, now), stamp(5, 1, now), now), None);
+        assert_eq!(trusted(Stamp { modified: None, ..stamp(5, 60, now) }, Stamp { modified: None, ..stamp(5, 60, now) }, now), None);
+    }
+
+    #[test]
+    fn settling_needs_the_bytes_only_for_a_new_file_of_the_same_size() {
+        let ms = Duration::from_millis;
+        assert_eq!(settling_by(10, 10, ms(5000)), Some(false));
+        assert_eq!(settling_by(11, 10, ms(50)), Some(true));
+        assert_eq!(settling_by(10, 10, ms(50)), None);
+        // Emptied: the other program gets longer to fill it again.
+        assert_eq!(settling_by(0, 10, ms(1000)), Some(true));
+        assert_eq!(settling_by(0, 10, ms(3000)), Some(false));
+        assert_eq!(settling_by(0, 0, ms(1000)), Some(false));
+    }
+
+    fn age(p: &Path, secs: u64) {
+        let f = OpenOptions::new().write(true).open(p).unwrap();
+        f.set_modified(SystemTime::now() - Duration::from_secs(secs)).unwrap();
+    }
+
+    #[test]
+    fn an_old_file_is_not_read_again_until_it_changes() {
+        let d = Dir::new();
+        let p = d.put("one\n");
+        age(&p, 60);
+        let (mut doc, t) = d.open(&p);
+        assert!(doc.stamp.is_some() && doc.unmoved());
+        assert_eq!(doc.check(&t).unwrap(), Change::None);
+        // Same size, other bytes, and an old time again but not the same one.
+        fs::write(&p, "two\n").unwrap();
+        assert!(!doc.unmoved());
+        assert_eq!(doc.check(&t).unwrap(), Change::Reload("two\n".into()));
+        assert_eq!(doc.stamp, None, "too new to stand for its bytes");
+        age(&p, 30);
+        assert_eq!(doc.check("two\n").unwrap(), Change::None);
+        assert!(doc.unmoved());
+        // A save of an unmoved file still compares what it replaces.
+        assert_eq!(doc.save("three\n").unwrap(), Saved::Written);
+        assert_eq!(fs::read(&p).unwrap(), b"three\n");
+        assert_eq!(doc.stamp, None);
+    }
+
+    #[test]
+    fn a_save_of_an_unmoved_file_finds_a_change_that_kept_the_stamp() {
+        let d = Dir::new();
+        let p = d.put("one\n");
+        age(&p, 60);
+        let (mut doc, _) = d.open(&p);
+        let was = fs::metadata(&p).unwrap().modified().unwrap();
+        // Written in place with the time put back: the stamp cannot tell.
+        fs::write(&p, "two\n").unwrap();
+        OpenOptions::new().write(true).open(&p).unwrap().set_modified(was).unwrap();
+        assert!(doc.unmoved());
+        assert_eq!(doc.save("mine\n").unwrap(), Saved::DiskChanged);
+        assert_eq!(fs::read(&p).unwrap(), b"two\n");
+    }
+
+    #[test]
+    fn text_in_pieces_is_saved_and_compared_without_a_string() {
+        let d = Dir::new();
+        let p = d.put("\u{feff}start\n");
+        let (mut doc, _) = d.open(&p);
+        let big = "é and more\n".repeat(20_000);
+        let mut t = Text::from("start\n");
+        t.replace(6..6, big.as_bytes());
+        assert!(t.pieces().count() > 1);
+        assert_eq!(doc.save(&t).unwrap(), Saved::Written);
+        assert_eq!(fs::read(&p).unwrap(), [b"\xEF\xBB\xBF".as_slice(), b"start\n", big.as_bytes()].concat());
+        assert!(!doc.changed(&t));
+        assert_eq!(doc.save(&t).unwrap(), Saved::Unchanged);
+        assert_eq!(doc.check(&t).unwrap(), Change::None);
     }
 }

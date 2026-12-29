@@ -1068,7 +1068,7 @@ impl Page {
             crate::app::alert("That file is open in another window.", "Close it first, or choose another name.");
             return false;
         }
-        let r = self.doc.borrow_mut().save_as(&self.view.whole().whole(), &to);
+        let r = self.doc.borrow_mut().save_as(self.view.whole(), &to);
         if let Err(e) = r {
             crate::app::alert("The file can’t be saved there.", &format!("{}.", reason(&e)));
             return false;
@@ -1091,7 +1091,7 @@ impl Page {
 
     pub fn duplicate(&self) {
         self.view.finish_composing();
-        let r = self.doc.borrow().duplicate(&self.view.whole().whole(), None);
+        let r = self.doc.borrow().duplicate(self.view.whole(), None);
         match r {
             Ok(p) => crate::app::open(&p),
             Err(e) => crate::app::alert("The file can’t be duplicated.", &format!("{}.", reason(&e))),
@@ -1259,7 +1259,7 @@ impl Page {
             self.since.set(None);
             return true;
         }
-        let r = self.doc.borrow_mut().save(&text.whole());
+        let r = self.doc.borrow_mut().save(&text);
         match r {
             Ok(Saved::Written | Saved::Unchanged) => {
                 self.since.set(None);
@@ -1305,7 +1305,7 @@ impl Page {
             return;
         }
         let text = self.view.whole();
-        let r = self.doc.borrow_mut().check(&text.whole());
+        let r = self.doc.borrow_mut().check(&text);
         match r {
             Ok(Change::None) => {
                 if self.stuck.get().is_some() {
@@ -1461,7 +1461,7 @@ impl Page {
         text.pieces().for_each(|p| std::hash::Hasher::write(&mut h, p));
         let h = std::hash::Hasher::finish(&h);
         if self.kept.get() != Some(h) {
-            self.doc.borrow().keep_text(&text.whole())?;
+            self.doc.borrow().keep_text(&text)?;
             self.kept.set(Some(h));
         }
         Ok(())
@@ -1485,7 +1485,7 @@ impl Page {
             self.save();
             return;
         }
-        let r = self.doc.borrow_mut().keep_mine(&self.view.whole().whole());
+        let r = self.doc.borrow_mut().keep_mine(self.view.whole());
         match r {
             Ok(Saved::Written | Saved::Unchanged) => {
                 self.free();
@@ -1502,7 +1502,7 @@ impl Page {
 
     fn use_disk(&self) {
         self.view.finish_composing();
-        let r = self.doc.borrow_mut().use_disk(&self.view.whole().whole());
+        let r = self.doc.borrow_mut().use_disk(self.view.whole());
         match r {
             Ok(Some(t)) => {
                 self.free();
@@ -1578,7 +1578,7 @@ impl Page {
 
     pub fn drop_draft(&self) -> bool {
         // The copy comes first; without it nothing is removed.
-        if self.doc.borrow().keep_text(&self.view.whole().whole()).is_err() {
+        if self.doc.borrow().keep_text(self.view.whole()).is_err() {
             self.note("No copy could be made, so the file stays.");
             return false;
         }

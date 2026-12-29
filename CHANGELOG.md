@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Saving and comparing with the disk work on the text's pieces instead of first copying the whole text into one string, so each save of a long file makes one copy fewer; a file not changed for a few seconds is not read again until its size, time or identity on disk changes, and a file being written by another program is only read when its size still matches (part of #2)
 - PDF export no longer ends with an empty page when the text finishes near the foot of a page: a page at the end with no line, picture or rule on it is left out, and a page with only a picture or a rule stays (#55)
 - `$$` maths after an HTML block that has a code fence line inside it is drawn as maths again: a fence inside HTML is raw HTML, and the HTML block ends where CommonMark says (#43)
 - A right-click puts the cursor where it lands and selects nothing: beside a line, at the end of that line instead of selecting the line break; in a selection, the selection stays (#81)
