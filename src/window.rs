@@ -603,10 +603,14 @@ impl Host for Page {
     }
 
     fn follow(&self, link: &str) {
-        use catchword::link::{Target, look, target};
+        use catchword::link::{Target, look_with, target};
         let dir = self.path().parent().unwrap_or(Path::new("/")).to_path_buf();
         let home = PathBuf::from(NSHomeDirectory().to_string());
-        let to = target(link, &dir, &home, look);
+        let ws = NSWorkspace::sharedWorkspace();
+        // Aliases are followed as the Mac would follow them on opening, and
+        // the Mac says which folders are apps and other packages.
+        let seen = |p: &Path| look_with(p, resolve_alias, |d| ws.isFilePackageAtPath(&NSString::from_str(&d.to_string_lossy())));
+        let to = target(link, &dir, &home, seen);
         if cfg!(feature = "dev") {
             // A test build says where the link leads and opens nothing.
             println!("follow {link} -> {to:?}");
@@ -725,7 +729,13 @@ pub fn later(seconds: f64, f: impl Fn() + 'static) -> Retained<NSTimer> {
     }
 }
 
-/// A path without its `.` and `..`, so that it says where it leads.
+/// Where a Finder alias leads; any other path as it is.
+fn resolve_alias(p: &Path) -> PathBuf {
+    let url = NSURL::fileURLWithPath(&NSString::from_str(&p.to_string_lossy()));
+    let how = NSURLBookmarkResolutionOptions::WithoutUI | NSURLBookmarkResolutionOptions::WithoutMounting;
+    NSURL::URLByResolvingAliasFileAtURL_options_error(&url, how).ok().and_then(|u| u.path()).map_or_else(|| p.to_path_buf(), |s| PathBuf::from(s.to_string()))
+}
+
 /// Asks before opening a file that runs, saying what it is. Cancel is the
 /// default, so Return does not run it.
 fn ask_to_run(mtm: MainThreadMarker, path: &Path, what: &str) -> bool {
@@ -739,6 +749,7 @@ fn ask_to_run(mtm: MainThreadMarker, path: &Path, what: &str) -> bool {
     a.runModal() == NSAlertSecondButtonReturn
 }
 
+/// A path without its `.` and `..`, so that it says where it leads.
 fn clear(p: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for c in p.components() {
