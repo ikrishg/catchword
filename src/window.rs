@@ -2170,9 +2170,11 @@ impl Page {
         if self.focus.get() {
             return;
         }
-        if toggle && self.popover.borrow().is_some() {
+        if self.popover.borrow().is_some() {
             self.hide_outline();
-            return;
+            if toggle {
+                return;
+            }
         }
         let heads = self.view.heads();
         if heads.is_empty() {
