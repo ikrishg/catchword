@@ -2343,7 +2343,7 @@ define_class!(
                 return;
             }
             if e.modifierFlags().contains(NSEventModifierFlags::Command)
-                && let Some(u) = self.link_at(at)
+                && let Some(u) = self.link_at(at).or_else(|| self.diagram_link_at(at))
                 && let Some(h) = core.host()
             {
                 h.follow(&u);
@@ -2497,7 +2497,7 @@ define_class!(
                 NSCursor::arrowCursor().set();
                 return;
             }
-            if self.contents_at(self.convertPoint_fromView(e.locationInWindow(), None)).is_some() {
+            if self.contents_at(at).is_some() || self.diagram_link_at(at).is_some() {
                 NSCursor::pointingHandCursor().set();
                 return;
             }
@@ -3891,6 +3891,11 @@ impl TextView {
 
     /// The drawing at a point: its line, its number there, and itself.
     fn object_at(&self, at: NSPoint) -> Option<(usize, usize, Object)> {
+        self.object_place_at(at).map(|(i, n, o, _)| (i, n, o))
+    }
+
+    /// The drawing at a point, with where the point is on it, from its top left.
+    fn object_place_at(&self, at: NSPoint) -> Option<(usize, usize, Object, NSRect)> {
         let (lm, o, p) = (self.layout(), self.textContainerOrigin(), self.ivars().parsed());
         if lm.length() == 0 {
             return None;
@@ -3899,9 +3904,19 @@ impl TextView {
         let i = self.line_near(q)?;
         // The drawing above an active line is nearest to the line before it.
         [Some(i), Some(i + 1).filter(|j| *j < p.lines.len())].into_iter().flatten().find_map(|i| {
-            let (n, _) = lm.places(&p, i).into_iter().find(|(_, r)| q.x >= r.origin.x && q.x < r.origin.x + r.size.width && q.y >= r.origin.y && q.y < r.origin.y + r.size.height)?;
-            Some((i, n, p.lines[i].objects[n].clone()))
+            let (n, r) = lm.places(&p, i).into_iter().find(|(_, r)| q.x >= r.origin.x && q.x < r.origin.x + r.size.width && q.y >= r.origin.y && q.y < r.origin.y + r.size.height)?;
+            Some((i, n, p.lines[i].objects[n].clone(), NSRect::new(NSPoint::new(q.x - r.origin.x, q.y - r.origin.y), r.size)))
         })
+    }
+
+    /// The link in a diagram at a point.
+    fn diagram_link_at(&self, at: NSPoint) -> Option<Rc<str>> {
+        let (_, _, o, r) = self.object_place_at(at)?;
+        let What::Diagram(lang, t) = &o.what else { return None };
+        let core = self.ivars();
+        let d = draw::diagram(lang, t, if core.paper.get() { core.night.get() } else { theme::dark() }).ok()?;
+        let (x, y) = (r.origin.x * d.size.width / r.size.width.max(1.0), r.origin.y * d.size.height / r.size.height.max(1.0));
+        catchword::diagram::link_at(&d.links, x, y).map(Rc::from)
     }
 
     /// A picture was read. Lays the text out again if its size was not known.
@@ -4663,6 +4678,24 @@ impl TextView {
     pub fn box_points(&self) -> Vec<(usize, NSPoint)> {
         let (lm, p, o) = (self.layout(), self.ivars().parsed(), self.textContainerOrigin());
         (0..p.lines.len()).flat_map(|i| lm.boxes(&p, i)).map(|(ch, _, r)| (ch, NSPoint::new(r.origin.x + o.x + r.size.width / 2.0, r.origin.y + o.y + r.size.height / 2.0))).collect()
+    }
+
+    /// The middle of each link in a diagram on the page, with where it leads.
+    pub fn diagram_links(&self) -> Vec<(NSPoint, Rc<str>)> {
+        let (lm, o, p) = (self.layout(), self.textContainerOrigin(), self.ivars().parsed());
+        let core = self.ivars();
+        let mut out = Vec::new();
+        for i in 0..p.lines.len() {
+            for (n, r) in lm.places(&p, i) {
+                let What::Diagram(lang, t) = &p.lines[i].objects[n].what else { continue };
+                let Ok(d) = draw::diagram(lang, t, if core.paper.get() { core.night.get() } else { theme::dark() }) else { continue };
+                let k = r.size.width / d.size.width;
+                for ([x, y, w, h], to) in &d.links {
+                    out.push((NSPoint::new(o.x + r.origin.x + (x + w / 2.0) * k, o.y + r.origin.y + (y + h / 2.0) * k), Rc::from(&**to)));
+                }
+            }
+        }
+        out
     }
 
     pub fn point_of(&self, ch: usize) -> NSPoint {
