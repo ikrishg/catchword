@@ -140,23 +140,36 @@ pub fn detect(bytes: &[u8]) -> Option<(Form, String)> {
     if let Ok(t) = std::str::from_utf8(bytes) {
         return Some((Form::UTF8, t.to_owned()));
     }
-    if let Some(e) = utf16_without_mark(bytes) {
+    // The guess is made from the start of the file, and the whole file is
+    // then held to it.
+    let sample = &bytes[..bytes.len().min(SAMPLE)];
+    if let Some(e) = utf16_without_mark(&sample[..sample.len() & !1]) {
         let f = Form { enc: e, bom: false };
         if let Some(t) = f.decode(bytes) {
             return Some((f, t));
         }
     }
     // Other files with a zero byte are not text.
-    if bytes.contains(&0) {
+    if memchr::memchr(0, bytes).is_some() {
         return None;
     }
-    [Encoding::Windows1252, Encoding::ShiftJis, Encoding::EucKr, Encoding::Gb18030, Encoding::Big5]
+    // A line break is never part of a letter in these encodings, so the
+    // sample ends after one.
+    let sample = if sample.len() < bytes.len() { memchr::memrchr(b'\n', sample).map_or(sample, |i| &sample[..=i]) } else { sample };
+    let mut ranked: Vec<(i64, Encoding)> = [Encoding::Windows1252, Encoding::ShiftJis, Encoding::EucKr, Encoding::Gb18030, Encoding::Big5]
         .into_iter()
-        .filter_map(|e| Form { enc: e, bom: false }.decode(bytes).map(|t| (score(e, &t), Form { enc: e, bom: false }, t)))
-        // The first of equal scores wins.
-        .fold(None, |best: Option<(i64, Form, String)>, c| if best.as_ref().is_some_and(|b| b.0 >= c.0) { best } else { Some(c) })
-        .map(|(_, f, t)| (f, t))
+        .filter_map(|e| Form { enc: e, bom: false }.decode(sample).map(|t| (score(e, &t), e)))
+        .collect();
+    // Best first; the first of equal scores wins.
+    ranked.sort_by_key(|&(s, _)| std::cmp::Reverse(s));
+    ranked.into_iter().find_map(|(_, e)| {
+        let f = Form { enc: e, bom: false };
+        f.decode(bytes).map(|t| (f, t))
+    })
 }
+
+/// How much of a file the guess of its encoding is made from.
+const SAMPLE: usize = 64 << 10;
 
 /// Text in UTF-16 without a mark has a zero byte in every other place, beside
 /// letters that ASCII has.
@@ -311,6 +324,21 @@ mod tests {
     fn binary_and_broken_files_are_not_text() {
         assert_eq!(form(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\xff\xfe"), None);
         assert_eq!(form(&[0u8, 0xFF, 0x00, 0x01, 0x80]), None);
+    }
+
+    #[test]
+    fn a_long_file_is_guessed_from_its_start_and_held_to_it_whole() {
+        let line = "これは日本語のテキストです。カタカナも漢字も。\n";
+        let b = bytes(Encoding::ShiftJis, &line.repeat(2_000_000 / line.len()));
+        assert!(b.len() > 4 * SAMPLE);
+        let t = std::time::Instant::now();
+        assert_eq!(form(&b), Some(Form { enc: Encoding::ShiftJis, bom: false }));
+        eprintln!("{} bytes of Shift JIS in {:?}", b.len(), t.elapsed());
+        // A Korean letter far past the sample: Shift JIS can't read the
+        // whole, so the next guess that can is used.
+        let mut b = bytes(Encoding::EucKr, &"abc\n".repeat(SAMPLE));
+        b.extend(bytes(Encoding::EucKr, "한국어\n"));
+        assert!(matches!(form(&b), Some(f) if f.decode(&b).is_some()));
     }
 
     #[test]

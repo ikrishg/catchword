@@ -285,7 +285,7 @@ impl Doc {
             self.check_lock();
             return Ok(Change::Reload(theirs));
         }
-        let Some(theirs) = self.read_as(&disk) else {
+        let Some((form, theirs)) = self.read_disk(&disk) else {
             return Ok(Change::Unreadable);
         };
         if !self.changed(&text) {
@@ -295,17 +295,17 @@ impl Doc {
             if undone {
                 self.keep(&self.encode_kept(&text))?;
             }
-            self.agree(disk, stamp);
+            self.agree_as(form, disk, stamp);
             return Ok(if undone { Change::Replaced(theirs) } else { Change::Reload(theirs) });
         }
         if text == *theirs.as_bytes() {
-            self.agree(disk, stamp);
+            self.agree_as(form, disk, stamp);
             return Ok(Change::None);
         }
         let base = self.read_as(&self.base).unwrap_or_default();
         match crate::merge::merge(&base, &text.whole(), &theirs) {
             Some(m) => {
-                self.agree(disk, stamp);
+                self.agree_as(form, disk, stamp);
                 Ok(Change::Merged(m))
             }
             None => Ok(Change::Conflict),
@@ -317,6 +317,26 @@ impl Doc {
         let Ok(m) = fs::metadata(&self.path) else { return false };
         let age = m.modified().ok().and_then(|t| t.elapsed().ok()).unwrap_or(Duration::MAX);
         settling_by(m.len(), self.base.len(), age).unwrap_or_else(|| read(&self.path).is_ok_and(|d| d != self.base))
+    }
+
+    /// New bytes from the disk, and the encoding they are now in.
+    fn agree_as(&mut self, form: Form, disk: Vec<u8>, stamp: Option<Stamp>) {
+        self.form = form;
+        self.set_base(disk);
+        self.stamp = stamp;
+    }
+
+    /// Bytes another program wrote, and the encoding to read them in. The
+    /// file's own encoding is kept when it reads them exactly, unless they are
+    /// now plainly UTF-8 or UTF-16; then the encoding is found again, as on
+    /// opening. The old encoding is never put around bytes in a new one.
+    fn read_disk(&self, disk: &[u8]) -> Option<(Form, String)> {
+        let found = detect(disk);
+        let plain = |f: &Form| matches!(f.enc, Encoding::Utf8 | Encoding::Utf16Le | Encoding::Utf16Be) && (f.bom || !disk.is_ascii());
+        match found {
+            Some((f, t)) if f.enc == self.form.enc || plain(&f) => Some((f, t)),
+            found => self.read_as(disk).map(|t| (Form::of(self.form.enc, disk), t)).or(found),
+        }
     }
 
     fn agree(&mut self, disk: Vec<u8>, stamp: Option<Stamp>) {
@@ -479,11 +499,11 @@ impl Doc {
     /// The disk wins. The window's text is kept.
     pub fn use_disk(&mut self, text: impl Into<Text>) -> io::Result<Option<String>> {
         let (disk, stamp) = read_stamped(&self.path)?;
-        let Some(theirs) = self.read_as(&disk) else {
+        let Some((form, theirs)) = self.read_disk(&disk) else {
             return Ok(None);
         };
         self.keep(&self.encode_kept(&text.into()))?;
-        self.agree(disk, stamp);
+        self.agree_as(form, disk, stamp);
         Ok(Some(theirs))
     }
 
@@ -1099,6 +1119,36 @@ mod tests {
         assert_eq!(doc.check("café crème\r\n").unwrap(), Change::Replaced("thé\r\n".into()));
         assert_eq!(doc.save("thé!\r\n").unwrap(), Saved::Written);
         assert_eq!(fs::read(&p).unwrap(), b"th\xe9!\r\n");
+    }
+
+    #[test]
+    fn a_file_rewritten_in_utf8_by_another_program_is_read_as_utf8() {
+        let d = Dir::new();
+        let p = d.put(b"caf\xe9\n");
+        let (mut doc, t) = d.open(&p);
+        assert_eq!((doc.encoding(), t.as_str()), (Encoding::Windows1252, "café\n"));
+        fs::write(&p, "café\n").unwrap();
+        assert_eq!(doc.check(t.as_str()).unwrap(), Change::Reload("café\n".into()));
+        assert_eq!(doc.encoding(), Encoding::Utf8);
+        assert!(!doc.dirty("café\n"));
+        assert_eq!(doc.save("café crème 日本\n").unwrap(), Saved::Written);
+        assert_eq!(std::str::from_utf8(&fs::read(&p).unwrap()).unwrap(), "café crème 日本\n");
+        // And back: bytes that are not UTF-8 are found again too.
+        fs::write(&p, b"th\xe9\n").unwrap();
+        assert!(matches!(doc.check("café crème 日本\n").unwrap(), Change::Reload(t) | Change::Replaced(t) if t == "thé\n"));
+        assert_eq!(doc.encoding(), Encoding::Windows1252);
+        // Between two legacy encodings a guess is not changed while the
+        // file's own reads the bytes exactly, as it may have been chosen by
+        // hand; the whole file is then in that one encoding.
+        let sj = Form { enc: Encoding::ShiftJis, bom: false }.encode("日本語のテキストです。\n").unwrap();
+        fs::write(&p, &sj).unwrap();
+        let t = match doc.check("thé\n").unwrap() {
+            Change::Reload(t) | Change::Replaced(t) => t,
+            c => panic!("{c:?}"),
+        };
+        assert_eq!(doc.encoding(), Encoding::Windows1252);
+        assert_eq!(Form { enc: Encoding::Windows1252, bom: false }.encode(&t).unwrap(), sj);
+        assert_eq!(doc.reopen_as(Encoding::ShiftJis).as_deref(), Some("日本語のテキストです。\n"));
     }
 
     #[test]

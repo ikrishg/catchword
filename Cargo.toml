@@ -26,7 +26,7 @@ ratex-layout = "0.1.16"
 ratex-types = "0.1.16"
 ratex-katex-fonts = "0.1.16"
 emojis = "0.9.1"
-encoding_rs = "0.8"
+encoding_rs = { version = "0.8", features = ["fast-legacy-encode"] }
 serde_json = "1"
 naiad = { version = "0.2.2", default-features = false, features = ["pie", "flowchart", "sequence", "class", "state", "er", "journey", "timeline", "quadrant", "info", "packet", "sankey", "radar", "mindmap", "treemap", "kanban", "gitgraph", "xychart", "gantt", "architecture", "requirement", "block", "c4", "venn", "ishikawa", "treeview"] }
 
