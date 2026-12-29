@@ -208,6 +208,29 @@ fn step(cmd: &str, rest: &str) -> f64 {
             let i = t.find(rest).unwrap();
             click(v.point_of(t[..i].encode_utf16().count()));
         }
+        "cmdclickon" => {
+            let t = v.text();
+            let i = t.find(rest).unwrap();
+            let at = v.point_of(t[..i].encode_utf16().count());
+            v.scrollRectToVisible(NSRect::new(NSPoint::new(at.x - 5.0, at.y - 40.0), NSSize::new(10.0, 80.0)));
+            let q = v.convertPoint_toView(at, None);
+            let down = |kind| {
+                NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                    kind,
+                    q,
+                    NSEventModifierFlags::Command,
+                    NSProcessInfo::processInfo().systemUptime(),
+                    w.windowNumber(),
+                    None,
+                    0,
+                    1,
+                    1.0,
+                )
+                .unwrap()
+            };
+            app.postEvent_atStart(&down(NSEventType::LeftMouseUp), false);
+            v.mouseDown(&down(NSEventType::LeftMouseDown));
+        }
         "type" => {
             for c in rest.replace("\\s", " ").chars() {
                 let t = Instant::now();
