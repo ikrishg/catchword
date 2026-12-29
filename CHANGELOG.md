@@ -4,6 +4,7 @@
 
 - Find is a small overlay in the top right. Command-F opens it, Option-Command-F shows Replace and Replace All, and Escape closes it.
 - View > Read Only keeps a writable file from being changed. The foot says Read only, and leaving Read Only brings the word count back.
+- Open Quickly uses Catchword's type and colours.
 - Each file opens in its own window. There is no tab bar, and Settings no longer offers opening files in tabs. Files come back at the next start each in its own window (#145)
 - There is no sidebar. The outline button and View > Outline open a heading popover; Go to Heading does the same. Files open from File > Open, Open Quickly, or a folder chosen with Open Folder (#145)
 - The word count stays at the foot of the window, without a shortcut. View > Word Count still gives characters, lines and reading time, and a selection's count (#145)

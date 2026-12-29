@@ -670,6 +670,7 @@ fn step(cmd: &str, rest: &str) -> f64 {
             unsafe { crate::settings::store().setObject_forKey(Some(&NSString::from_str(rest)), objc2_foundation::ns_string!("Folder")) };
         }
         "quick" => crate::quick::show(mtm),
+        "quickshot" => crate::quick::shot(rest),
         "letters" => println!("{:#?}", crate::quick::test(rest)),
         // `escape field` or `escape list`: shown before, shown after.
         "escape" => println!("escape on {rest}: {:?}", crate::quick::test_escape(rest)),

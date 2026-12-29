@@ -1,6 +1,7 @@
 //! Open Quickly: a few letters of a file's name, then Return.
 
 use crate::app;
+use crate::theme::{TEXT, colors, font};
 use catchword::find::{fits, walk};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject, Sel};
@@ -12,6 +13,38 @@ use std::path::PathBuf;
 
 const ROW: f64 = 30.0;
 const WIDE: f64 = 560.0;
+
+define_class!(
+    // SAFETY: NSTableRowView may be subclassed; no Drop is implemented.
+    #[unsafe(super(NSTableRowView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "CWQuickRow"]
+    struct Row;
+
+    /// The row in front has the page's own selection colour.
+    impl Row {
+        #[unsafe(method(drawBackgroundInRect:))]
+        fn ground(&self, _r: NSRect) {
+            if !self.isSelected() {
+                return;
+            }
+            let b = self.visibleRect();
+            let r = NSRect::new(NSPoint::new(b.origin.x + 8.0, 1.0), NSSize::new((b.size.width - 16.0).max(0.0), self.bounds().size.height - 2.0));
+            colors().select.setFill();
+            NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(r, 4.0, 4.0).fill();
+        }
+
+        #[unsafe(method(drawSelectionInRect:))]
+        fn selection(&self, _r: NSRect) {}
+
+        #[unsafe(method(setSelected:))]
+        fn set_selected(&self, on: bool) {
+            // SAFETY: the same call, passed on.
+            let _: () = unsafe { msg_send![super(self), setSelected: on] };
+            self.setNeedsDisplay(true);
+        }
+    }
+);
 
 pub struct Ivars {
     field: Retained<NSTextField>,
@@ -62,12 +95,13 @@ define_class!(
             let dir = app::folder().and_then(|f| dir.strip_prefix(f).ok().map(|d| d.display().to_string())).unwrap_or_else(|| app::tilde(dir));
             let mtm = self.mtm();
             let holder = NSView::initWithFrame(NSView::alloc(mtm), NSRect::new(NSPoint::ZERO, NSSize::new(WIDE, ROW)));
+            let c = colors();
             let label = |s: &str, x: f64, w: f64, size: f64, soft: bool| {
                 let t = NSTextField::labelWithString(&NSString::from_str(s), mtm);
-                t.setFont(Some(&NSFont::systemFontOfSize(size)));
+                t.setFont(Some(&font(size, TEXT)));
                 t.setLineBreakMode(NSLineBreakMode::ByTruncatingMiddle);
+                t.setTextColor(Some(if soft { &c.soft } else { &c.ink }));
                 if soft {
-                    t.setTextColor(Some(&NSColor::secondaryLabelColor()));
                     t.setAlignment(NSTextAlignment::Right);
                 }
                 t.setFrame(NSRect::new(NSPoint::new(x, 6.0), NSSize::new(w, 18.0)));
@@ -76,6 +110,13 @@ define_class!(
             label(&name, 4.0, WIDE * 0.55, 13.5, false);
             label(&dir, WIDE * 0.56, WIDE * 0.44 - 44.0, 11.5, true);
             Some(holder)
+        }
+
+        #[unsafe(method_id(tableView:rowViewForRow:))]
+        fn row_view(&self, _t: &NSTableView, _row: isize) -> Option<Retained<NSTableRowView>> {
+            // SAFETY: a plain initialiser of the superclass.
+            let r: Retained<Row> = unsafe { msg_send![Row::alloc(self.mtm()), init] };
+            Some(Retained::into_super(r))
         }
 
         #[unsafe(method(pick:))]
@@ -137,6 +178,7 @@ impl Quick {
         q.setTitleVisibility(NSWindowTitleVisibility::Hidden);
         q.setTitlebarAppearsTransparent(true);
         q.setMovableByWindowBackground(true);
+        q.wear();
         for b in [NSWindowButton::CloseButton, NSWindowButton::MiniaturizeButton, NSWindowButton::ZoomButton] {
             if let Some(b) = q.standardWindowButton(b) {
                 b.setHidden(true);
@@ -147,7 +189,7 @@ impl Quick {
         f.setBordered(false);
         f.setDrawsBackground(false);
         f.setFocusRingType(NSFocusRingType::None);
-        f.setFont(Some(&NSFont::systemFontOfSize(20.0)));
+        f.setFont(Some(&font(20.0, TEXT)));
         f.setPlaceholderString(Some(ns_string!("Open Quickly")));
         f.setFrame(NSRect::new(NSPoint::new(20.0, frame.size.height - 44.0), NSSize::new(WIDE - 40.0, 28.0)));
         let l = &i.list;
@@ -156,7 +198,8 @@ impl Quick {
         l.addTableColumn(&col);
         l.setHeaderView(None);
         l.setRowHeight(ROW);
-        l.setStyle(NSTableViewStyle::Inset);
+        l.setStyle(NSTableViewStyle::Plain);
+        l.setSelectionHighlightStyle(NSTableViewSelectionHighlightStyle::None);
         l.setBackgroundColor(&NSColor::clearColor());
         // SAFETY: the panel implements what these ask of it and holds them.
         unsafe {
@@ -172,8 +215,8 @@ impl Quick {
         s.setDrawsBackground(false);
         s.setDocumentView(Some(l));
         let none = &i.none;
-        none.setFont(Some(&NSFont::systemFontOfSize(15.0)));
-        none.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        none.setFont(Some(&font(15.0, TEXT)));
+        none.setTextColor(Some(&colors().soft));
         none.setAlignment(NSTextAlignment::Center);
         none.setFrame(NSRect::new(NSPoint::new(20.0, ROW * 9.0 - 60.0), NSSize::new(WIDE - 40.0, 22.0)));
         none.setHidden(true);
@@ -183,6 +226,18 @@ impl Quick {
             v.addSubview(none);
         }
         q
+    }
+
+    fn wear(&self) {
+        let c = colors();
+        self.setBackgroundColor(Some(&c.paper));
+        self.setAppearance(NSApplication::sharedApplication(self.mtm()).appearance().as_deref());
+        let f = &self.ivars().field;
+        f.setFont(Some(&font(20.0, TEXT)));
+        f.setTextColor(Some(&c.ink));
+        self.ivars().none.setFont(Some(&font(15.0, TEXT)));
+        self.ivars().none.setTextColor(Some(&c.soft));
+        self.ivars().list.reloadData();
     }
 
     fn press(&self, s: Sel) -> bool {
@@ -265,6 +320,7 @@ pub fn show(mtm: MainThreadMarker) {
     let recent = app::recent();
     q.ivars().all.replace(recent.clone());
     q.ivars().field.setStringValue(ns_string!(""));
+    q.wear();
     q.sift();
     q.center();
     if !cfg!(feature = "dev") {
@@ -290,6 +346,24 @@ pub fn show(mtm: MainThreadMarker) {
             });
         });
     }
+}
+
+/// A picture of the Open Quickly panel, for the test script.
+#[cfg(feature = "dev")]
+pub fn shot(path: &str) {
+    PANEL.with_borrow(|q| {
+        let Some(q) = q else { return };
+        q.displayIfNeeded();
+        let Some(c) = q.contentView() else { return };
+        // SAFETY: the frame view is only read.
+        let f = unsafe { c.superview() }.unwrap_or(c);
+        let r = f.bounds();
+        let Some(rep) = f.bitmapImageRepForCachingDisplayInRect(r) else { return };
+        f.cacheDisplayInRect_toBitmapImageRep(r, &rep);
+        // SAFETY: no properties are passed.
+        let d = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) }.unwrap();
+        d.writeToFile_atomically(&NSString::from_str(path), true);
+    });
 }
 
 #[cfg(feature = "dev")]
