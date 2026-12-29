@@ -645,6 +645,10 @@ impl Host for Page {
         self.go_to(h);
     }
 
+    fn contents(&self) {
+        self.show_outline(false);
+    }
+
     fn find(&self, tag: isize) {
         self.find_action(tag);
     }

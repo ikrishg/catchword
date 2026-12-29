@@ -32,7 +32,7 @@
 |  | Footnotes | yes | A click goes to the text of the note; pointing at a reference, or the cursor on it, shows the note's words beside the line |
 |  | Horizontal rules | yes |  |
 |  | YAML front matter | yes | TOML as well |
-|  | `[toc]` | partly | Leaves out a title that stands alone at the top |
+|  | `[toc]` | yes | A Contents line; a click opens the heading popover. Leaves out a title that stands alone at the top |
 |  | Callouts (GitHub alerts) | yes |  |
 |  | Links, reference links, bare addresses | yes |  |
 |  | Links to headings and other Markdown files | yes | A link to a missing file offers to make it |
@@ -81,7 +81,7 @@
 |  | Open quickly | yes | Shift-Command-O; Catchword's type and colours |
 |  | Several encodings | yes | UTF-8, UTF-16, Windows-1252, Shift JIS, GB18030, Big5 and EUC-KR, found by themselves and saved in their own bytes; File > Reopen with Encoding when the guess is wrong. A letter the encoding can't hold stops the save and is named. Files no encoding reads exactly open read only |
 | **Views** |  |  |  |
-|  | Outline | yes | A heading popover from the outline button, View > Outline, or Go to Heading |
+|  | Outline | yes | A heading popover from the outline button, View > Outline, Go to Heading, or a click on Contents |
 |  | Focus mode | yes | F8; on most keyboards with fn |
 |  | Read only | yes | View > Read Only keeps a writable file from being changed; the foot says Read only |
 |  | Full screen | yes |  |
