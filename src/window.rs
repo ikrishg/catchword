@@ -5,7 +5,6 @@ use crate::pictures::{is_picture, percent_encode, relative};
 use crate::side::{Show, Side};
 use crate::theme::{TEXT, colors, font};
 use catchword::doc::{Change, Doc, Locked, Saved};
-use catchword::find::is_markdown;
 use catchword::markdown::{Marker, front_matter, words, words_in};
 use catchword::watch::{Seen, Watch, watch};
 use objc2::rc::Retained;
@@ -604,36 +603,45 @@ impl Host for Page {
     }
 
     fn follow(&self, link: &str) {
+        use catchword::link::{Target, look, target};
+        let dir = self.path().parent().unwrap_or(Path::new("/")).to_path_buf();
+        let home = PathBuf::from(NSHomeDirectory().to_string());
+        let to = target(link, &dir, &home, look);
         if cfg!(feature = "dev") {
-            println!("follow {link}");
+            // A test build says where the link leads and opens nothing.
+            println!("follow {link} -> {to:?}");
             return;
         }
-        let lower = link.to_ascii_lowercase();
-        if ["https://", "http://", "mailto:"].iter().any(|s| lower.starts_with(s)) {
-            let url = NSURL::URLWithString(&NSString::from_str(link));
-            if !url.is_some_and(|u| NSWorkspace::sharedWorkspace().openURL(&u)) {
+        let open = |u: Option<Retained<NSURL>>| {
+            if !u.is_some_and(|u| NSWorkspace::sharedWorkspace().openURL(&u)) {
                 self.note("That link can’t be opened.");
             }
-        } else if let Some(slug) = link.strip_prefix('#') {
-            self.go_name(&crate::pictures::percent_decode(slug));
-        } else {
-            // Another Markdown file next to this one. Nothing else is opened.
-            let (file, name) = link.split_once('#').unwrap_or((link, ""));
-            let mut path = self.path().parent().unwrap_or(Path::new("/")).join(crate::pictures::percent_decode(file));
-            if path.extension().is_none() && !path.exists() {
-                path.set_extension("md");
-            }
-            if !is_markdown(&path) {
-                self.note("That link can’t be opened.");
-            } else if path.is_file() {
+        };
+        let file_url = |p: &Path| Some(NSURL::fileURLWithPath(&NSString::from_str(&p.to_string_lossy())));
+        match to {
+            Target::Web(s) => open(NSURL::URLWithString(&NSString::from_str(&s))),
+            Target::Heading(name) => self.go_name(&name),
+            Target::Markdown(path, name) => {
                 crate::app::open(&path);
                 let real = std::fs::canonicalize(&path).unwrap_or(path);
                 if let Some(p) = crate::app::pages().iter().find(|p| p.path() == real && !name.is_empty()) {
-                    p.go_name(&crate::pictures::percent_decode(name));
+                    p.go_name(&name);
                 }
-            } else {
-                self.offer(&path);
             }
+            Target::NewMarkdown(path) => self.offer(&path),
+            // A folder opens in a Finder window; a file in the app the Mac has for its kind.
+            Target::Folder(path) | Target::File(path) => open(file_url(&path)),
+            Target::Program(path, what) => {
+                if ask_to_run(self.view.mtm(), &path, what) {
+                    open(file_url(&path));
+                }
+            }
+            Target::Missing(path) => {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let place = path.parent().map(|d| crate::app::tilde(&clear(d))).unwrap_or_default();
+                self.note(&format!("“{name}” isn’t there. The link leads to it in {place}."));
+            }
+            Target::Refused => self.note("That link can’t be opened."),
         }
     }
 
@@ -718,6 +726,19 @@ pub fn later(seconds: f64, f: impl Fn() + 'static) -> Retained<NSTimer> {
 }
 
 /// A path without its `.` and `..`, so that it says where it leads.
+/// Asks before opening a file that runs, saying what it is. Cancel is the
+/// default, so Return does not run it.
+fn ask_to_run(mtm: MainThreadMarker, path: &Path, what: &str) -> bool {
+    let a = NSAlert::new(mtm);
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    a.setMessageText(&NSString::from_str(&format!("Open “{name}”?")));
+    a.setInformativeText(&NSString::from_str(&format!("It is {what}. Opening it may run it, and it can do anything you can on this Mac. Open it only if you trust where it came from.")));
+    a.setAlertStyle(NSAlertStyle::Warning);
+    a.addButtonWithTitle(ns_string!("Cancel"));
+    a.addButtonWithTitle(ns_string!("Open"));
+    a.runModal() == NSAlertSecondButtonReturn
+}
+
 fn clear(p: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for c in p.components() {
