@@ -872,8 +872,9 @@ pub fn end_quote(text: &str, p: &Parsed, i: usize) -> Option<Change> {
     Some(set_apart(&t, i, out, out.trim_end(), i > 0 && p.lines[i - 1].quote >= l.quote))
 }
 
-/// Backspace where the words of a heading begin makes it a paragraph. `at` is
-/// the cursor.
+/// Backspace among a heading's hashes, or where its words begin, makes it a
+/// paragraph. `at` is the cursor. The start of the line is left alone, so
+/// Backspace there still joins with the line above.
 pub fn unhead(text: &str, p: &Parsed, at: usize) -> Option<Change> {
     let i = p.line_at(at);
     let l = p.lines.get(i)?;
@@ -887,7 +888,8 @@ pub fn unhead(text: &str, p: &Parsed, at: usize) -> Option<Change> {
     // The indent, the #s and the spaces after them.
     let marks = rest.trim_start_matches(' ').trim_start_matches('#').trim_start_matches([' ', '\t']);
     let from = p.starts[i] + start;
-    (n > 0 && at == from + rest.len() - marks.len()).then(|| Change { range: from..p.starts[i] + l.len, new: body, select: from..from })
+    let words = from + rest.len() - marks.len();
+    (n > 0 && at > from && at <= words).then(|| Change { range: from..p.starts[i] + l.len, new: body, select: from..from })
 }
 
 /// Control-Return: a line break that Markdown reads as one. `<br>` where a
@@ -1899,6 +1901,9 @@ mod tests {
         assert_eq!(back("> > ### ^a"), "> > ^a");
         assert_eq!(back("- # ^a"), "- ^a");
         assert_eq!(back("## ^"), "^");
+        assert_eq!(back("#^# a\n"), "^a\n");
+        assert_eq!(back("##^ a\n"), "^a\n");
+        assert_eq!(back("^## a\n"), "none");
         assert_eq!(back("## a^"), "none");
         assert_eq!(back("a\n^===\n"), "none");
         assert_eq!(back("```\n## ^a\n```"), "none");
