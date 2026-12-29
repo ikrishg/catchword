@@ -16,8 +16,6 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 thread_local! {
-    /// Focus mode hid the tab bar of some group of tabs.
-    pub static TABS_HID: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static PAGES: RefCell<Vec<Rc<Page>>> = const { RefCell::new(Vec::new()) };
     static QUITTING: Cell<bool> = const { Cell::new(false) };
     /// Files closed since the start, latest last.
@@ -31,9 +29,12 @@ fn mtm() -> MainThreadMarker {
 /// Turns Focus mode on or off in every window.
 pub fn focus_all(on: bool) {
     pages().iter().for_each(|p| p.set_focus(on));
-    if !on {
-        TABS_HID.set(false);
-    }
+}
+
+/// Every window's tab strip, once the Mac has finished moving windows between
+/// groups of tabs.
+pub fn retab_soon() {
+    crate::window::later(0.0, || pages().iter().for_each(|p| p.retab()));
 }
 
 pub fn pages() -> Vec<Rc<Page>> {
@@ -153,6 +154,7 @@ pub fn open_at(path: &Path, place: Place) {
             crate::window::later(0.0, move || {
                 for p in pages() {
                     p.arrange();
+                    p.retab();
                 }
                 if let Some(p) = q.upgrade() {
                     p.arrange();
@@ -346,6 +348,7 @@ pub fn closed(p: &Rc<Page>) {
     }
     if !QUITTING.get() {
         remember();
+        retab_soon();
     }
 }
 
@@ -543,6 +546,23 @@ define_class!(
                 }
             }
             NSBeep();
+        }
+
+        /// The Mac moves the windows; every strip and plus follows.
+        #[unsafe(method(mergeAll:))]
+        fn merge_all(&self, _s: Option<&AnyObject>) {
+            if let Some(p) = front() {
+                p.window.mergeAllWindows(None);
+            }
+            retab_soon();
+        }
+
+        #[unsafe(method(moveTabOut:))]
+        fn move_tab_out(&self, _s: Option<&AnyObject>) {
+            if let Some(p) = front() {
+                p.window.moveTabToNewWindow(None);
+            }
+            retab_soon();
         }
 
         #[unsafe(method(closeAllTabs:))]
@@ -870,6 +890,9 @@ define_class!(
                     front().is_some() && (matches!(&*what, "pdf" | "html" | "html-plain" | "png") || catchword::pandoc::find().is_some())
                 }
                 Some(a) if a == sel!(importFile:) => catchword::pandoc::find().is_some(),
+                // As the Mac's own items were: only with a tab to move, or windows to merge.
+                Some(a) if a == sel!(moveTabOut:) => front().is_some_and(|p| p.window.tabbedWindows().is_some_and(|t| t.count() >= 2)),
+                Some(a) if a == sel!(mergeAll:) => pages().len() >= 2,
                 Some(a) if a == sel!(focusMode:) => {
                     on(crate::settings::on("Focus"));
                     true
@@ -1123,8 +1146,8 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
     line(&m);
     add(&m, "Show Previous Tab", sel!(selectPreviousTab:), "\t").setKeyEquivalentModifierMask(M::Control | M::Shift);
     add(&m, "Show Next Tab", sel!(selectNextTab:), "\t").setKeyEquivalentModifierMask(M::Control);
-    add(&m, "Move Tab to New Window", sel!(moveTabToNewWindow:), "");
-    add(&m, "Merge All Windows", sel!(mergeAllWindows:), "");
+    add(&m, "Move Tab to New Window", sel!(moveTabOut:), "");
+    add(&m, "Merge All Windows", sel!(mergeAll:), "");
     line(&m);
     add(&m, "Bring All to Front", sel!(arrangeInFront:), "");
     bar.addItem(&i);

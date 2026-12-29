@@ -634,7 +634,7 @@ fn step(cmd: &str, rest: &str) -> f64 {
         "tabs" => {
             for p in pages() {
                 let t = p.window.tabbedWindows().map_or(1, |t| t.count());
-                println!("{:?} title={:?} tabs={t} draft={}", p.path().file_name().unwrap(), p.window.title().to_string(), p.is_draft());
+                println!("{:?} title={:?} tabs={t} draft={} {}", p.path().file_name().unwrap(), p.window.title().to_string(), p.is_draft(), p.shown());
             }
         }
         "side" => match rest {
