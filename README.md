@@ -20,7 +20,7 @@ There is no download yet. The first signed release is on its way; until then, [b
 ## What it does
 
 - **Reads well.** Headings, lists, tables, callouts, footnotes, pictures and code in colour, in light and dark.
-- **Edits in place.** Tick a box with a click. Change a table cell where it stands. Return, Tab and the arrows do what you expect in lists and tables.
+- **Edits in place.** Tick a box with a click. Change a table cell where it stands. Choose a new table's size from a grid, and drag a table's corner to add or take away rows and columns. Return, Tab and the arrows do what you expect in lists and tables.
 - **Draws maths and diagrams.** LaTeX and Mermaid, natively, in the page.
 - **Saves by itself**, about half a second after a change. A new file has no name until you want one.
 - **Shares the file.** If another program changes it, both sides are kept. If you both changed the same line, it asks.
