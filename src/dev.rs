@@ -645,6 +645,18 @@ fn step(cmd: &str, rest: &str) -> f64 {
         }
         "settings" => crate::settings::show(mtm),
         "save" => println!("saved {}", p.save()),
+        "pattern" => {
+            // Find with Pattern without its panel: `pattern case,words,regex
+            // query` selects the next match, `... query => with` replaces
+            // them all; `-` for no switches. `\n` in either is a line break.
+            let (flags, q) = rest.split_once(' ').unwrap_or((rest, ""));
+            let how = catchword::pattern::How { case: flags.contains("case"), words: flags.contains("words"), regex: flags.contains("regex") };
+            let q = q.replace("\\n", "\n");
+            match q.split_once(" => ") {
+                Some((q, with)) => println!("pattern all {:?}, chosen {:?}", crate::seek::replace_all(v, q, with, how), v.chosen()),
+                None => println!("pattern find {:?}, chosen {:?}", crate::seek::find(v, &q, how, false), v.chosen()),
+            }
+        }
         "dump" => std::fs::write(rest, v.whole().whole()).unwrap(),
         "text" => println!("{:?}", v.whole().whole()),
         "paste" => {

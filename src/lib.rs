@@ -12,6 +12,7 @@ pub mod merge;
 pub mod numbers;
 pub mod pandoc;
 pub mod paste;
+pub mod pattern;
 pub mod pdf;
 pub mod text;
 pub mod undo;

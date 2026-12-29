@@ -55,7 +55,7 @@
 |  | Text snippets | not yet |  |
 |  | Spelling | yes | The Mac's own |
 |  | Find and replace | yes | The Mac's own find bar |
-|  | Find with regular expressions | not yet |  |
+|  | Find with regular expressions | partly | Find > Find with Pattern… (Control-Option-Command-F) in the open file: Match Case, Whole Words and Regular Expression are switches, `$1` and `${name}` put groups in the replacement, and Replace All is one undo step. A pattern that is not valid is told in words; no pattern can freeze the app. Not yet in the Mac's find bar or in Search in a folder |
 | **Pictures** |  |  |  |
 |  | Local pictures | yes | GIFs show their first frame. Any size of file: a large picture is read at screen size, so it does not fill the memory |
 |  | Pictures from the web | partly | Only after you allow it for that file. Any size of file: it is downloaded to a file and read at screen size |
