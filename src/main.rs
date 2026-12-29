@@ -9,6 +9,7 @@ mod findbar;
 mod long;
 mod pictures;
 mod quick;
+mod search;
 mod seek;
 mod settings;
 mod side;

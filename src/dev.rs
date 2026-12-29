@@ -695,6 +695,11 @@ fn step(cmd: &str, rest: &str) -> f64 {
         "quick" => crate::quick::show(mtm),
         "quickshot" => crate::quick::shot(rest),
         "letters" => println!("{:#?}", crate::quick::test(rest)),
+        "hunt" => crate::search::show(mtm),
+        "huntfor" => crate::search::look_for(rest),
+        "huntrows" => println!("{:#?}", crate::search::rows()),
+        "huntrow" => crate::search::press_row(rest.parse().unwrap()),
+        "huntshot" => crate::search::shot(rest),
         // `escape field` or `escape list`: shown before, shown after.
         "escape" => println!("escape on {rest}: {:?}", crate::quick::test_escape(rest)),
         "focus" => {
