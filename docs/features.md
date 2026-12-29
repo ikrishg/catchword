@@ -20,9 +20,13 @@
 |  | Code blocks: copy the contents | yes | Edit > Copy As > Code Block |
 |  | Tables, with alignment | yes |  |
 |  | Table: add, delete and move rows and columns | yes | Return adds a row, and so does Tab in the last cell |
-|  | Table: choose its size when it is made | partly | A new one is three by three |
+|  | Table: choose its size when it is made | yes | From a grid, by pointer or arrow keys |
 |  | Table: set the alignment | yes |  |
-|  | Table: drag to change its size | partly | Rows and columns are added one at a time |
+|  | Table: drag to change its size | yes | A handle at the far corner adds or takes away rows and columns |
+|  | Table: wide ones scroll sideways in their own frame | yes | The page itself never scrolls sideways |
+|  | Table: sort the rows by a column | partly | Table > Sort Rows by Column writes the new order to the file, as one undo step; there is no sorting of the view alone by a click on a heading yet |
+|  | Table: heading row stays in view while a long table scrolls | not yet |  |
+|  | Table: copy as CSV | yes | Edit > Copy As > Table as CSV |
 |  | Footnotes | partly | A click goes to the text of the note; no preview |
 |  | Horizontal rules | yes |  |
 |  | YAML front matter | yes | TOML as well |

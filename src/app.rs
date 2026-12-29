@@ -999,6 +999,7 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
     add(&cm, "HTML", sel!(copyHTML:), "");
     add(&cm, "Plain Text", sel!(copyWords:), "");
     add(&cm, "Code Block", sel!(copyCode:), "");
+    add(&cm, "Table as CSV", sel!(copyCSV:), "");
     m.addItem(&ci);
     add(&m, "Paste as Plain Text", sel!(pastePlain:), "V");
     line(&m);

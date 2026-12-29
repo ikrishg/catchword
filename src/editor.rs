@@ -2539,6 +2539,11 @@ define_class!(
             self.copy_as(Copy::Code);
         }
 
+        #[unsafe(method(copyCSV:))]
+        fn copy_csv(&self, _s: Option<&AnyObject>) {
+            self.copy_as(Copy::Csv);
+        }
+
         #[unsafe(method(pastePlain:))]
         fn paste_plain(&self, _s: Option<&AnyObject>) {
             // SAFETY: the type name is a constant exported by AppKit.
@@ -2562,6 +2567,7 @@ define_class!(
                 }
                 Some(a) if a == sel!(performTextFinderAction:) && self.is_long() => self.ivars().search.borrow().as_ref().is_some_and(|f| f.finder.validateAction(NSTextFinderAction(i.tag()))),
                 Some(a) if a == sel!(copyCode:) => self.code_here().is_some(),
+                Some(a) if a == sel!(copyCSV:) => self.in_table(),
                 Some(a) if [sel!(makeLink:), sel!(newTable:), sel!(frontMatter:), sel!(pastePlain:)].contains(&a) => self.isEditable(),
                 Some(a) if [sel!(selectStyled:), sel!(tickLine:)].contains(&a) => true,
                 // SAFETY: the same call, passed on.
