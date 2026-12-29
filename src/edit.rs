@@ -1928,6 +1928,50 @@ mod tests {
         assert_eq!(grow(T, 2, 0), "x\n\n| a |\n| --- |\n| ^1 |\n| 3 |\n");
     }
 
+    /// A new size that takes away a cell with something in it is always one
+    /// that `resize_drops` reports, so the editor asks first.
+    #[test]
+    fn no_filled_cell_goes_without_asking() {
+        let cells = |t: &str| -> Vec<String> {
+            let p = parse(t);
+            let u: Vec<u16> = t.encode_utf16().collect();
+            let mut v: Vec<String> = p
+                .tables
+                .iter()
+                .flat_map(|tb| tb.lines.clone())
+                .filter(|i| !matches!(p.lines[*i].kind, Kind::Row(RowKind::Delimiter)))
+                .flat_map(|i| {
+                    let (l, s) = (&p.lines[i], p.starts[i]);
+                    l.cells.iter().map(|c| String::from_utf16_lossy(&u[s + c.inner.start..s + c.inner.end]).trim().to_owned()).collect::<Vec<_>>()
+                })
+                .filter(|c| !c.is_empty())
+                .collect();
+            v.sort();
+            v
+        };
+        for t in [
+            "| a | b |\n| --- | --- |\n| 1 |   |\n|  | `x\\|y` |",
+            "| a | ![p](p.png) |\n| - | - |\n| 1 | 2 | 3 |",
+            "| a | b |\n| --- | --- |",
+            "> | a | b |\n> | - | - |\n> | 1 | \\| |",
+            "- | a | b |\n  | - | - |\n  |  | 2 |",
+        ] {
+            let p = parse(t);
+            let line = p.tables[0].lines.start;
+            for rows in 0..4 {
+                for columns in 1..4 {
+                    let Some(c) = run(t, &p, p.starts[line]..p.starts[line], Cmd::Resize { rows, columns }) else { continue };
+                    let mut u: Vec<u16> = t.encode_utf16().collect();
+                    u.splice(c.range, c.new.encode_utf16());
+                    let after = String::from_utf16(&u).unwrap();
+                    let (was, now) = (cells(t), cells(&after));
+                    let kept = was.iter().all(|w| now.iter().filter(|n| *n == w).count() >= was.iter().filter(|x| *x == w).count());
+                    assert!(kept || resize_drops(t, &p, line, rows, columns), "{t:?} to {rows} by {columns} gave {after:?} without asking");
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_smaller_table_knows_what_it_would_lose() {
         let p = parse(T);
