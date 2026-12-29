@@ -214,6 +214,10 @@ pub struct Core {
     pub here: RefCell<Here>,
     /// A selection that is not all in the view: where it was begun, and its other end.
     pub wide: Cell<Option<(usize, usize)>>,
+    /// Where a drag of the selection began, in the whole text.
+    pub drag_from: Cell<Option<usize>>,
+    /// The drag is putting the selection back after the view has moved.
+    pub along: Cell<bool>,
     /// The change under way knows its place, wherever the cursor is.
     placed: Cell<bool>,
     /// The view takes on another part. That is not a change of the text.
@@ -2127,6 +2131,7 @@ define_class!(
                     self.ivars().wide.set(None);
                     v.moved_cursor();
                 }
+                v.drag_along();
                 v.type_at_end();
             }
         }
@@ -2395,13 +2400,26 @@ define_class!(
                 return;
             }
             // Marks appear when the button comes up, so nothing moves under the pointer.
+            if self.is_long() && e.clickCount() < 2 {
+                self.begin_drag(at, e.modifierFlags().contains(NSEventModifierFlags::Shift));
+            }
             core.tracking.set(true);
             // SAFETY: the same call, passed on.
             let _: () = unsafe { msg_send![super(self), mouseDown: e] };
             core.tracking.set(false);
+            core.drag_from.set(None);
             core.engaged.set(true);
             self.update_active();
             self.follow_page();
+        }
+
+        #[unsafe(method(autoscroll:))]
+        fn autoscroll(&self, e: &NSEvent) -> bool {
+            // SAFETY: the same call, passed on.
+            let ok: bool = unsafe { msg_send![super(self), autoscroll: e] };
+            self.follow_page();
+            self.drag_along();
+            ok
         }
 
         /// While the cursor is not in the view, the view's own idea of it is
@@ -3197,6 +3215,11 @@ impl TextView {
     pub fn busy(&self) -> bool {
         let core = self.ivars();
         self.composing() || core.tracking.get() || core.pressing.get()
+    }
+
+    /// A drag may still move the page, so a long file can take on more text.
+    pub fn page_busy(&self) -> bool {
+        self.composing() || self.ivars().pressing.get()
     }
 
     pub fn finish_composing(&self) {
