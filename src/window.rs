@@ -216,17 +216,34 @@ define_class!(
             // SAFETY: the superclass's own method.
             let _: () = unsafe { msg_send![super(self), tile] };
             let Some(bar) = self.findBarView(self.mtm()).filter(|_| self.isFindBarVisible()) else { return };
-            let under = bar.frame().size.height;
+            let b = bar.frame();
             let clip = self.contentView();
             let mut f = clip.frame();
-            if f.origin.y < under {
-                f.size.height -= under - f.origin.y;
-                f.origin.y = under;
+            let mut insets = clip.contentInsets();
+            let (down, top) = under_bar(b.origin.y + b.size.height, f.origin.y, insets.top);
+            if down > 0.0 {
+                f.origin.y += down;
+                f.size.height -= down;
                 clip.setFrame(f);
+            }
+            if top != insets.top {
+                insets.top = top;
+                clip.setContentInsets(insets);
             }
         }
     }
 );
+
+/// Where the page goes when the find bar is shown, its lower edge at
+/// `bar_bottom` (the scroll view is flipped): how far the clip view moves
+/// down, and the clip's top inset after that. The clip begins under the bar,
+/// so no text scrolls behind it. Newer Macs also put the bar's height in the
+/// clip's top inset; that part is taken out, or the bar would be counted twice
+/// (#78), and only an inset reaching below the bar is kept.
+fn under_bar(bar_bottom: f64, clip_top: f64, inset_top: f64) -> (f64, f64) {
+    let down = (bar_bottom - clip_top).max(0.0);
+    (down, (clip_top + inset_top - (clip_top + down)).max(0.0))
+}
 
 impl Scroll {
     fn make(mtm: MainThreadMarker, frame: NSRect) -> Retained<NSScrollView> {
@@ -2018,5 +2035,32 @@ mod tests {
         assert_eq!(heading_room(640.0, 100.0), Some(528.0));
         assert_eq!(heading_room(320.0, 250.0), None);
         assert_eq!(heading_room(320.0, 320.0), None);
+    }
+
+    #[test]
+    fn page_moves_under_the_find_bar_once() {
+        // The Mac insets the page by the bar's height: the clip moves under
+        // the bar and that inset goes, so the bar counts once.
+        assert_eq!(under_bar(32.0, 0.0, 32.0), (32.0, 0.0));
+        // No inset: the clip moves down by the bar's height.
+        assert_eq!(under_bar(32.0, 0.0, 0.0), (32.0, 0.0));
+        // Already moved, as on a second tile: nothing more.
+        assert_eq!(under_bar(32.0, 32.0, 0.0), (0.0, 0.0));
+        // An inset of the page's own below the bar is kept.
+        assert_eq!(under_bar(32.0, 0.0, 40.0), (32.0, 8.0));
+    }
+
+    #[test]
+    fn page_follows_the_find_bar_height() {
+        // Find and Replace makes the bar taller, Find alone shorter again.
+        assert_eq!(under_bar(58.0, 0.0, 58.0), (58.0, 0.0));
+        assert_eq!(under_bar(58.0, 32.0, 0.0), (26.0, 0.0));
+        assert_eq!(under_bar(32.0, 0.0, 32.0), (32.0, 0.0));
+    }
+
+    #[test]
+    fn page_is_at_the_top_without_the_bar() {
+        // A hidden bar is not asked about; one with no height moves nothing.
+        assert_eq!(under_bar(0.0, 0.0, 0.0), (0.0, 0.0));
     }
 }

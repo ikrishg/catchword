@@ -476,6 +476,22 @@ fn step(cmd: &str, rest: &str) -> f64 {
                 walk(&b, 0);
             }
         }
+        "under" => {
+            // Where the top of the page sits in the scroll view, under the
+            // find bar or not (#78).
+            let s = v.enclosingScrollView().unwrap();
+            let clip = s.contentView();
+            let bar = s.findBarView(mtm).filter(|_| s.isFindBarVisible()).map(|b| b.frame());
+            let top = v.convertPoint_toView(NSPoint::new(0.0, 0.0), Some(&s)).y;
+            println!(
+                "under bar={:?} clip.y={} clip.h={} inset={} page top={}",
+                bar.map(|b| (b.origin.y, b.size.height)),
+                clip.frame().origin.y,
+                clip.frame().size.height,
+                clip.contentInsets().top,
+                top
+            );
+        }
         "replacewith" => {
             // The second text field of the find bar is what matches become.
             fn fields(v: &NSView, out: &mut Vec<Retained<NSTextField>>) {
