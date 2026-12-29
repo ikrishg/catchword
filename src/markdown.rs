@@ -156,7 +156,7 @@ pub enum Part {
 }
 
 /// Languages whose code is drawn as a diagram.
-pub const DIAGRAMS: [&str; 2] = ["mermaid", "sequence"];
+pub const DIAGRAMS: [&str; 3] = ["mermaid", "sequence", "flow"];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Picture {

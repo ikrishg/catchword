@@ -40,6 +40,8 @@ type Made = Result<Rc<Formula>, String>;
 pub struct Diagram {
     pub image: Retained<NSImage>,
     pub size: NSSize,
+    /// Its links, in its own points.
+    pub links: Vec<catchword::diagram::Link>,
 }
 
 type Seen = Result<Rc<Diagram>, String>;
@@ -55,9 +57,9 @@ pub fn diagram(lang: &Rc<str>, src: &Rc<str>, dark: bool) -> Seen {
     if let Some(d) = DIAGRAMS.with_borrow(|m| m.get(&key).cloned()) {
         return d;
     }
-    let made = catchword::diagram::svg(lang, src, &crate::theme::look(), dark).and_then(|(s, w, h)| {
-        let image = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(s.as_bytes())).ok_or("the Mac cannot draw it")?;
-        Ok(Rc::new(Diagram { image, size: NSSize::new(w, h) }))
+    let made = catchword::diagram::drawn(lang, src, &crate::theme::look(), dark).and_then(|d| {
+        let image = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(d.svg.as_bytes())).ok_or("the Mac cannot draw it")?;
+        Ok(Rc::new(Diagram { image, size: NSSize::new(d.width, d.height), links: d.links }))
     });
     DIAGRAMS.with_borrow_mut(|m| {
         if m.len() > 200 {

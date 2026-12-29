@@ -162,6 +162,33 @@ fn step(cmd: &str, rest: &str) -> f64 {
             click(at);
         }
         "click" => click(v.point_of(n()[0] as usize)),
+        "diagramlinks" => {
+            // Says each link in the diagrams, and presses the one asked for with Command.
+            let all = v.diagram_links();
+            for (at, to) in &all {
+                println!("diagram link {to} at {:.0},{:.0}", at.x, at.y);
+            }
+            if let Some((at, _)) = n().first().and_then(|k| all.get(*k as usize)) {
+                v.scrollRectToVisible(NSRect::new(NSPoint::new(at.x - 5.0, at.y - 40.0), NSSize::new(10.0, 80.0)));
+                let q = v.convertPoint_toView(*at, None);
+                let down = |t| {
+                    NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                        t,
+                        q,
+                        NSEventModifierFlags::Command,
+                        NSProcessInfo::processInfo().systemUptime(),
+                        w.windowNumber(),
+                        None,
+                        0,
+                        1,
+                        1.0,
+                    )
+                    .unwrap()
+                };
+                app.postEvent_atStart(&down(NSEventType::LeftMouseUp), false);
+                v.mouseDown(&down(NSEventType::LeftMouseDown));
+            }
+        }
         "corner" => println!("corner {:?}", v.corner_at().map(|(p, size)| ((p.x.round(), p.y.round()), size))),
         "dragcorner" => {
             // Presses the corner of the table with the cursor and lets go `dx` and `dy` from it.
