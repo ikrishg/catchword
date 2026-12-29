@@ -252,6 +252,7 @@ fn step(cmd: &str, rest: &str) -> f64 {
             v.reach(a..a);
             v.choose(a, a + k);
         }
+        "peek" => println!("{}", v.peek_said()),
         "chosen" => println!("chosen {:?} of {} agrees={}", v.chosen(), v.units(), v.agrees()),
         "heads" => println!("{} headings, last {:?}", v.head_count(), v.head(v.head_count().wrapping_sub(1))),
         "goheading" => p.go_to(n()[0] as usize),

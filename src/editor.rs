@@ -11,6 +11,7 @@ use catchword::book::Book;
 use catchword::code::{COMMENT, STRING, WORD};
 use catchword::markdown::*;
 use catchword::markdown::{pair_live, parse_part};
+use catchword::peek;
 use catchword::text::Text;
 use catchword::undo::{Edit, Log};
 use objc2::rc::Retained;
@@ -128,6 +129,24 @@ struct Row {
     after: Option<(usize, f64)>,
 }
 
+/// A preview beside the text, which never covers the lines in `keep`.
+#[derive(Clone, PartialEq)]
+struct Peek {
+    what: Peeked,
+    /// Top and bottom, in the view, of the lines it must not cover.
+    keep: (f64, f64),
+    /// Its left edge in the view.
+    x: f64,
+    /// Shown for the pointer, not the cursor.
+    pointer: bool,
+}
+
+#[derive(Clone, PartialEq)]
+enum Peeked {
+    Note(String),
+    Maths(Rc<str>, bool),
+}
+
 /// The text and its reading before a change, where the change was and where it is now.
 type Before = (Rc<str>, Rc<Parsed>, Range<usize>, Range<usize>);
 
@@ -174,6 +193,8 @@ pub struct Core {
     pressing: Cell<bool>,
     /// The size a table's corner is being dragged to: rows under its heading, and columns.
     sizing: Cell<Option<(usize, usize)>>,
+    /// What is shown beside the text: a footnote's words or the formula being written.
+    peek: RefCell<Option<Peek>>,
     /// Where the corner of the table with the cursor was last drawn.
     corner: Cell<Option<NSRect>>,
     tick: Cell<Option<(usize, Instant)>>,
@@ -2242,6 +2263,7 @@ define_class!(
             // SAFETY: the same call, passed on.
             let _: () = unsafe { msg_send![super(self), drawRect: r] };
             self.draw_corner();
+            self.draw_peek();
         }
 
         #[unsafe(method(beginPageInRect:atPlacement:))]
@@ -2425,6 +2447,14 @@ define_class!(
         #[unsafe(method(mouseMoved:))]
         fn mouse_moved(&self, e: &NSEvent) {
             let at = self.convertPoint_fromView(e.locationInWindow(), None);
+            let hover = self.char_at(at).and_then(|ch| {
+                let p = self.ivars().parsed();
+                let i = p.line_at(ch);
+                self.note_peek(&p, i, ch - p.starts[i], true)
+            });
+            if hover.is_some() || self.ivars().peek.borrow().as_ref().is_some_and(|k| k.pointer) {
+                self.set_peek(hover.or_else(|| self.wanted_peek()));
+            }
             if self.corner().is_some_and(|h| on_corner(&h, at)) {
                 NSCursor::crosshairCursor().set();
                 return;
@@ -3440,6 +3470,7 @@ impl TextView {
             Some((o, a)) => (o, a),
             None => {
                 core.edited.set(None);
+                self.set_peek(self.wanted_peek());
                 return;
             }
         };
@@ -3477,6 +3508,7 @@ impl TextView {
             moved.into_iter().for_each(|r| self.invalidate(&p, r));
             self.redraw();
         }
+        self.set_peek(self.wanted_peek());
     }
 
     fn relayout(&self, p: &Parsed, lines: Range<usize>) {
@@ -3661,6 +3693,7 @@ impl TextView {
         if core.tracking.get() || core.styled.borrow().is_some() || self.composing() {
             return;
         }
+        self.set_peek(self.wanted_peek());
         let new = self.wanted_active(self.sel());
         let old = core.active.replace(new);
         let (was, now) = (core.cell.replace(self.wanted_cell(self.sel())), core.cell.get());
@@ -3895,6 +3928,154 @@ impl TextView {
         let tc = lm.container()?;
         let g = lm.glyphIndexForPoint_inTextContainer(q, &tc);
         Some(p.line_at(lm.characterIndexForGlyphAtIndex(g)))
+    }
+
+    /// What the preview shows, for test scripts.
+    #[cfg(feature = "dev")]
+    pub fn peek_said(&self) -> String {
+        let Some(k) = self.ivars().peek.borrow().clone() else { return "no preview".into() };
+        let what = match &k.what {
+            Peeked::Note(w) => format!("note {w:?}"),
+            Peeked::Maths(t, d) => draw::formula(t, *d).map_or_else(|e| peek::mistake(&e), |_| format!("maths {t:?}")),
+        };
+        format!("{what} keep={:?} pointer={}", k.keep, k.pointer)
+    }
+
+    /// The character under a point, when the point is on it.
+    fn char_at(&self, at: NSPoint) -> Option<usize> {
+        let (lm, o) = (self.layout(), self.textContainerOrigin());
+        let tc = lm.container()?;
+        let q = NSPoint::new(at.x - o.x, at.y - o.y);
+        let g = lm.glyphIndexForPoint_inTextContainer(q, &tc);
+        let r = lm.boundingRectForGlyphRange_inTextContainer(NSRange::new(g, 1), &tc);
+        let on = q.x >= r.origin.x && q.x < r.origin.x + r.size.width && q.y >= r.origin.y && q.y < r.origin.y + r.size.height;
+        on.then(|| lm.characterIndexForGlyphAtIndex(g))
+    }
+
+    /// The preview the cursor asks for: the words of the footnote it is on, or
+    /// the formula it is in.
+    fn wanted_peek(&self) -> Option<Peek> {
+        let core = self.ivars();
+        let sel = self.sel();
+        if sel.length > 0 || self.composing() {
+            return None;
+        }
+        let p = core.parsed();
+        let i = p.line_at(sel.location);
+        let rel = sel.location.checked_sub(*p.starts.get(i)?)?;
+        if let Some(n) = self.note_peek(&p, i, rel, false) {
+            return Some(n);
+        }
+        // A formula that is drawn in place needs no preview.
+        if !core.source.get() && !core.is_active(i) {
+            return None;
+        }
+        let t = p.together(i);
+        // A block of maths is held by its first line, wherever the cursor is in it.
+        let (t_src, display, range) = peek::maths_at(&p.lines[t.start].objects, if t.start == i { rel } else { p.lines[t.start].prefix })?;
+        let at = p.starts[t.start] + range.start;
+        Some(Peek { what: Peeked::Maths(t_src, display), keep: self.span_of(p.starts[t.start]..p.starts[t.end - 1] + p.lines[t.end - 1].len.max(1))?, x: self.left_of(at), pointer: false })
+    }
+
+    /// The footnote whose reference holds `rel` in line `i`, with its words.
+    fn note_peek(&self, p: &Parsed, i: usize, rel: usize, pointer: bool) -> Option<Peek> {
+        let l = p.lines.get(i)?;
+        let on = |r: &Range<usize>| if pointer { r.contains(&rel) } else { r.start <= rel && rel <= r.end };
+        let (r, name) = l.runs.iter().find_map(|r| r.link.as_deref().and_then(peek::note_name).filter(|_| on(&r.range)).map(|n| (r.range.clone(), n.to_owned())))?;
+        let words = peek::note_words(&self.text(), &name).unwrap_or_else(|| "That footnote has no text.".into());
+        let at = p.starts[i] + r.start;
+        let keep = if pointer { self.span_of(at..p.starts[i] + r.end)? } else { self.span_of(p.starts[i]..p.starts[i] + l.len.max(1))? };
+        Some(Peek { what: Peeked::Note(words), keep, x: self.left_of(at), pointer })
+    }
+
+    /// The top and bottom of the lines a stretch of characters is laid out on.
+    fn span_of(&self, r: Range<usize>) -> Option<(f64, f64)> {
+        let rs = self.rects(r);
+        let top = rs.iter().map(|r| r.origin.y).reduce(f64::min)?;
+        let bottom = rs.iter().map(|r| r.origin.y + r.size.height).reduce(f64::max)?;
+        Some((top, bottom))
+    }
+
+    fn left_of(&self, ch: usize) -> f64 {
+        self.rects(ch..ch + 1).first().map_or(self.textContainerOrigin().x, |r| r.origin.x)
+    }
+
+    /// Shows a new preview, and says it to VoiceOver when the cursor brought it.
+    fn set_peek(&self, new: Option<Peek>) {
+        let core = self.ivars();
+        if *core.peek.borrow() == new {
+            return;
+        }
+        let old = core.peek.replace(new.clone());
+        self.setNeedsDisplayInRect(self.visibleRect());
+        let spoken = |k: &Option<Peek>| {
+            k.as_ref().filter(|k| !k.pointer).and_then(|k| match &k.what {
+                Peeked::Note(w) => Some(format!("Footnote: {w}")),
+                Peeked::Maths(t, d) => draw::formula(t, *d).err().map(|e| peek::mistake(&e)),
+            })
+        };
+        if let Some(s) = spoken(&new).filter(|s| Some(s) != spoken(&old).as_ref()) {
+            self.announce(&s);
+        }
+    }
+
+    /// The preview, in a box beside the lines it is about and never over them.
+    fn draw_peek(&self) {
+        let core = self.ivars();
+        // Never on paper, in a picture of the page or in print.
+        if core.paper.get() || !NSGraphicsContext::currentContextDrawingToScreen() {
+            return;
+        }
+        let Some(k) = core.peek.borrow().clone() else { return };
+        let (s, c, seen) = (core.size.get(), colors(), self.visibleRect());
+        let pad = (s * 0.5).round();
+        let room = (seen.size.width - s * 2.0).min(s * 32.0).max(s * 4.0);
+        let f = font(s * 0.82, TEXT);
+        let line_h = (f.ascender() - f.descender() + f.leading()).ceil();
+        let lines = |t: &str| peek::wrap(t, room - pad * 2.0, |x| theme::text_width(&NSString::from_str(x), &f));
+        // What goes in the box, and its size inside the padding.
+        let (shape, words, ink, size) = match &k.what {
+            Peeked::Maths(t, d) => match draw::formula(t, *d) {
+                Ok(m) => {
+                    let n = s * if *d { 1.18 } else { 1.1 };
+                    let n = n.min((room - pad * 2.0) / m.width.max(0.01));
+                    let size = NSSize::new(m.width * n, (m.height + m.depth) * n);
+                    (Some((m, n)), Vec::new(), c.ink.clone(), size)
+                }
+                Err(e) => {
+                    let w = lines(&peek::mistake(&e));
+                    (None, w.clone(), c.red.clone(), self.words_size(&w, &f, line_h))
+                }
+            },
+            Peeked::Note(t) => {
+                let w = lines(t);
+                (None, w.clone(), c.ink.clone(), self.words_size(&w, &f, line_h))
+            }
+        };
+        let (w, h) = ((size.width + pad * 2.0).ceil(), (size.height + pad * 2.0).ceil());
+        let y = peek::place(k.keep.0, k.keep.1, h, (seen.origin.y, seen.origin.y + seen.size.height), (s * 0.3).round());
+        let x = k.x.min(seen.origin.x + seen.size.width - w - s * 0.5).max(seen.origin.x + s * 0.5);
+        let r = NSRect::new(NSPoint::new(x, y), NSSize::new(w, h));
+        c.paper.setFill();
+        let path = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(r, 6.0, 6.0);
+        path.fill();
+        c.soft.setStroke();
+        path.setLineWidth(1.0);
+        path.stroke();
+        let inside = NSPoint::new(x + pad, y + pad);
+        match shape {
+            Some((m, n)) => m.draw(inside, n, &ink),
+            None => {
+                for (j, l) in words.iter().enumerate() {
+                    text(l, NSPoint::new(inside.x, inside.y + line_h * j as f64), &f, &ink);
+                }
+            }
+        }
+    }
+
+    fn words_size(&self, lines: &[String], f: &NSFont, line_h: f64) -> NSSize {
+        let w = lines.iter().map(|l| theme::text_width(&NSString::from_str(l), f)).fold(0.0, f64::max);
+        NSSize::new(w.ceil(), line_h * lines.len() as f64)
     }
 
     fn link_at(&self, at: NSPoint) -> Option<Rc<str>> {

@@ -29,7 +29,7 @@
 |  | Table: sort the rows by a column | partly | Table > Sort Rows by Column writes the new order to the file, as one undo step; there is no sorting of the view alone by a click on a heading yet |
 |  | Table: heading row stays in view while a long table scrolls | not yet |  |
 |  | Table: copy as CSV | yes | Edit > Copy As > Table as CSV |
-|  | Footnotes | partly | A click goes to the text of the note; no preview |
+|  | Footnotes | yes | A click goes to the text of the note; pointing at a reference, or the cursor on it, shows the note's words beside the line |
 |  | Horizontal rules | yes |  |
 |  | YAML front matter | yes | TOML as well |
 |  | `[toc]` | partly | Leaves out a title that stands alone at the top |
@@ -65,7 +65,7 @@
 |  | Rename, move or delete a picture's file | not yet |  |
 |  | Upload pictures | not yet | Not planned: Catchword uses no services |
 | **Maths and diagrams** |  |  |  |
-|  | LaTeX maths, inline and in blocks | partly | `$…$`, `$$…$$` and ```` ```math ````, laid out by RaTeX with KaTeX's fonts and drawn natively. What KaTeX knows works, and chemistry with `\ce`; packages such as `physics`, automatic numbering across the file and `\label` with `\ref` do not. Inline maths shows its source while the cursor is in the line, without a preview |
+|  | LaTeX maths, inline and in blocks | partly | `$…$`, `$$…$$` and ```` ```math ````, laid out by RaTeX with KaTeX's fonts and drawn natively. What KaTeX knows works, and chemistry with `\ce`; packages such as `physics`, automatic numbering across the file and `\label` with `\ref` do not. Maths shows its source while the cursor is in it, with the finished formula, or what is wrong with it, in a box beside the line and never over it |
 |  | Mermaid diagrams | partly | Drawn natively by naiad, a port of Mermaid 13, in the colours of your theme. Links in a diagram do nothing, and a Mermaid `theme` set in the diagram may look different |
 |  | `sequence` and `flow` diagrams | partly | `sequence` is drawn as a Mermaid diagram; `flow` stays as code |
 | **Files** |  |  |  |
