@@ -9,6 +9,7 @@ pub mod html;
 pub mod look;
 pub mod markdown;
 pub mod merge;
+pub mod numbers;
 pub mod pandoc;
 pub mod paste;
 pub mod pdf;

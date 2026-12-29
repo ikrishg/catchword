@@ -12,7 +12,7 @@
 |  | Headings, `#` and underlined | yes |  |
 |  | Paragraphs and line breaks | yes |  |
 |  | Quotes, nested | yes |  |
-|  | Bullet and numbered lists, nested | yes | Return counts on; items further down are not numbered again |
+|  | Bullet and numbered lists, nested | yes | Adding, removing or moving an item puts the numbers below it in order, in the same undo step, in nested lists and quotes too. A list keeps its start, and one written 1. 1. 1. stays so |
 |  | Task lists, ticked by a click | yes | Also in a table cell that holds nothing else |
 |  | Code blocks | yes |  |
 |  | Code blocks: colours by language | partly | About 30 languages; comments, strings and the language's own words |
