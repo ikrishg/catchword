@@ -326,6 +326,7 @@ pub fn allow_web(path: &Path, yes: bool) {
 }
 
 pub fn settings_changed() {
+    crate::settings::reread();
     for p in pages() {
         p.view.reread();
         p.arrange();

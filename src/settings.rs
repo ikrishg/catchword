@@ -38,7 +38,29 @@ const GROUPS: &[(&str, &[Switch])] = &[
             switch("Maths", "Maths between dollar signs", true),
         ],
     ),
+    ("Code", &[switch(NUMBERS, "Line numbers in code blocks", false)]),
 ];
+
+/// Numbers beside lines of code: drawn only, never part of the text.
+const NUMBERS: &str = "LineNumbers";
+
+thread_local! {
+    /// Asked for at each line laid out, so kept here until changed.
+    static LINE_NUMBERS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+pub fn line_numbers() -> bool {
+    LINE_NUMBERS.get().unwrap_or_else(|| {
+        let v = on(NUMBERS);
+        LINE_NUMBERS.set(Some(v));
+        v
+    })
+}
+
+/// Forgets what was kept, after a setting changes.
+pub fn reread() {
+    LINE_NUMBERS.set(None);
+}
 
 fn all() -> impl Iterator<Item = &'static Switch> {
     GROUPS.iter().flat_map(|g| g.1)
