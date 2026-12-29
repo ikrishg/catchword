@@ -2312,7 +2312,13 @@ define_class!(
             let own = self.own_menu(e);
             // SAFETY: the same call, passed on.
             own.or_else(|| {
+                // The text view would select the word under the pointer, which beside
+                // a line is the line break; the cursor goes to the click instead.
+                let keep = self.right_click_select(e);
                 let m: Option<Retained<NSMenu>> = unsafe { msg_send![super(self), menuForEvent: e] };
+                if let Some(r) = keep {
+                    self.setSelectedRange(r);
+                }
                 if let Some(m) = m.as_ref().filter(|_| self.in_table() && self.isEditable()) {
                     table_menu(m);
                 }
@@ -3622,6 +3628,27 @@ impl TextView {
         })
     }
 
+    /// Puts the cursor where a right-click landed, or keeps the selection it
+    /// landed in. Returns the selection now, or nothing over a picture, which
+    /// has a menu of its own.
+    fn right_click_select(&self, e: &NSEvent) -> Option<NSRange> {
+        let at = self.convertPoint_fromView(e.locationInWindow(), None);
+        if let Some((_, _, o)) = self.object_at(at)
+            && matches!(o.what, What::Picture(_))
+        {
+            return None;
+        }
+        let sel = self.sel();
+        let selected = if sel.length == 0 { String::new() } else { self.string().substringWithRange(sel).to_string() };
+        let ch = self.characterIndexForInsertionAtPoint(at);
+        let r = right_click(sel.location..sel.location + sel.length, ch, &selected);
+        let r = NSRange::new(r.start, r.end - r.start);
+        if r != sel {
+            self.setSelectedRange(r);
+        }
+        Some(r)
+    }
+
     fn own_menu(&self, e: &NSEvent) -> Option<Retained<NSMenu>> {
         let core = self.ivars();
         let (i, n, o) = self.object_at(self.convertPoint_fromView(e.locationInWindow(), None))?;
@@ -4158,9 +4185,46 @@ impl TextView {
     }
 }
 
+/// What a right-click does to the selection: `sel` is the selection before it,
+/// `at` the place the click maps to (beside a line, the end of that line) and
+/// `selected` the selected text. A click in a selection, or at either end of
+/// it, keeps it; anywhere else, or in a selection of line breaks only, the
+/// cursor goes to the click and nothing is selected.
+fn right_click(sel: std::ops::Range<usize>, at: usize, selected: &str) -> std::ops::Range<usize> {
+    let breaks = selected.chars().all(|c| matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}'));
+    if !sel.is_empty() && !breaks && (sel.start..=sel.end).contains(&at) { sel } else { at..at }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{READABLE, bare_end, blank_height, carry, cell_at, clamp_shift, fit, reveal, spread};
+    use super::{READABLE, bare_end, blank_height, carry, cell_at, clamp_shift, fit, reveal, right_click, spread};
+
+    #[test]
+    fn a_right_click_beside_a_line_puts_the_cursor_at_its_end() {
+        // "one\ntwo": a click right of "one" maps to 3, before the line break.
+        assert_eq!(right_click(0..0, 3, ""), 3..3);
+        // A caret elsewhere moves there too.
+        assert_eq!(right_click(6..6, 3, ""), 3..3);
+    }
+
+    #[test]
+    fn a_right_click_in_a_selection_keeps_it() {
+        assert_eq!(right_click(0..3, 1, "one"), 0..3);
+        // Past the end of a line that is selected to its end.
+        assert_eq!(right_click(0..3, 3, "one"), 0..3);
+        // Across lines, the break inside is part of it.
+        assert_eq!(right_click(0..7, 5, "one\ntwo"), 0..7);
+        // Outside it, the cursor goes to the click.
+        assert_eq!(right_click(0..3, 6, "one"), 6..6);
+    }
+
+    #[test]
+    fn a_selected_line_break_is_not_kept() {
+        // The line break of "one\ntwo" selected by the click itself.
+        assert_eq!(right_click(3..4, 3, "\n"), 3..3);
+        assert_eq!(right_click(3..4, 4, "\n"), 4..4);
+        assert_eq!(right_click(3..5, 3, "\r\n"), 3..3);
+    }
 
     #[test]
     fn a_table_keeps_its_scroll_when_a_table_is_put_above_it() {
