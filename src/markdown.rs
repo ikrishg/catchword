@@ -584,23 +584,37 @@ enum Open {
 }
 
 /// The inline styles whose marks come in pairs around the words they style.
-const PAIRED: u16 = BOLD | ITALIC | STRIKE | HILITE | UNDER;
+const PAIRED: u16 = BOLD | ITALIC | STRIKE | HILITE | UNDER | LINK | CODE | KEY | SUP | SUB;
+
+/// The link that holds `rel`, including its marks.
+pub fn link_span(l: &Line, rel: usize) -> Option<Range<usize>> {
+    l.runs.iter().find(|r| r.flags & LINK != 0 && r.range.start <= rel && rel <= r.range.end).map(|r| r.range.clone())
+}
 
 /// Whether the pair mark at `rel` shows while the cursor stands at `caret` in
-/// the same line: only the marks of a span the cursor is in or touches do. Any
-/// other mark shows with the line.
+/// the same line: only the marks of a span the cursor is in or touches do. A
+/// heading's `#`s and other marks that are not a pair show with the line.
 pub fn pair_live(l: &Line, rel: usize, caret: usize) -> bool {
     let runs = &l.runs;
     let Some(n) = runs.iter().position(|r| r.flags & MARK != 0 && r.range.contains(&rel)) else { return true };
     let s = runs[n].flags & !MARK;
-    if s == 0 || s & !PAIRED != 0 {
+    if s == 0 {
+        // A link's brackets are marks of their own; they show only on the link.
+        return link_span(l, rel).is_none_or(|r| r.start <= caret && caret <= r.end);
+    }
+    if s & !PAIRED != 0 {
         return true;
     }
-    let shut = |r: &Run| r.flags == MARK | s;
-    // The words it opens, past the marks of a span that starts at the same place.
-    let opens = runs[n + 1..].iter().find(|r| r.flags & MARK == 0).is_some_and(|r| r.flags & s == s);
-    let span =
-        if opens { runs[n + 1..].iter().find(|r| shut(r)).map(|c| runs[n].range.start..c.range.end) } else { runs[..n].iter().rev().find(|r| shut(r)).map(|o| o.range.start..runs[n].range.end) };
+    // Pair marks of this style in the order they appear. Plain text is often
+    // missing from runs, so a closer must not look at the next styled run.
+    let flags = MARK | s;
+    let same: Vec<usize> = runs.iter().enumerate().filter(|(_, r)| r.flags == flags).map(|(i, _)| i).collect();
+    let Some(k) = same.iter().position(|&i| i == n) else { return true };
+    let partner = if k % 2 == 0 { k.checked_add(1) } else { Some(k - 1) };
+    let span = partner.and_then(|p| same.get(p)).map(|&p| {
+        let (a, b) = if n <= p { (n, p) } else { (p, n) };
+        runs[a].range.start..runs[b].range.end
+    });
     // Marks of other spans that start or end at the same place go with it.
     let flush = |mut r: Range<usize>| {
         while let Some(p) = runs.iter().find(|p| p.flags & MARK != 0 && p.range.end == r.start) {
@@ -1760,6 +1774,47 @@ mod tests {
     }
 
     #[test]
+    fn a_link_keeps_its_marks_until_the_cursor_is_on_it() {
+        let p = parse("see [Catchword](https://krishg.com) here");
+        let l = &p.lines[0];
+        let marks: Vec<usize> = l.runs.iter().filter(|r| r.flags & MARK != 0).map(|r| r.range.start).collect();
+        assert!(!marks.is_empty());
+        assert!(marks.iter().all(|m| !pair_live(l, *m, 1)), "on see");
+        let on = l.runs.iter().find(|r| r.flags & LINK != 0).unwrap().range.start + 2;
+        assert!(marks.iter().all(|m| pair_live(l, *m, on)), "on the link");
+        assert!(marks.iter().all(|m| !pair_live(l, *m, l.len.saturating_sub(1))), "on here");
+    }
+
+    #[test]
+    fn a_key_keeps_its_tags_until_the_cursor_is_on_it() {
+        let p = parse("Press <kbd>S</kbd> then keep writing");
+        let l = &p.lines[0];
+        let marks: Vec<usize> = l.runs.iter().filter(|r| r.flags & MARK != 0).map(|r| r.range.start).collect();
+        assert_eq!(marks.len(), 2);
+        assert!(marks.iter().all(|m| !pair_live(l, *m, 1)), "on Press");
+        let on = l.runs.iter().find(|r| r.flags & KEY != 0 && r.flags & MARK == 0).unwrap().range.start;
+        assert!(marks.iter().all(|m| pair_live(l, *m, on)), "on the key");
+        assert!(marks.iter().all(|m| !pair_live(l, *m, l.len.saturating_sub(1))), "on writing");
+    }
+
+    #[test]
+    fn code_and_scripts_keep_their_marks_until_the_cursor_is_on_them() {
+        let p = parse("see `tick` and H<sub>2</sub>O and x<sup>2</sup> too");
+        let l = &p.lines[0];
+        let marks: Vec<(usize, u16)> = l.runs.iter().filter(|r| r.flags & MARK != 0).map(|r| (r.range.start, r.flags & !MARK)).collect();
+        assert!(marks.iter().any(|(_, s)| *s & CODE != 0));
+        assert!(marks.iter().any(|(_, s)| *s & SUB != 0));
+        assert!(marks.iter().any(|(_, s)| *s & SUP != 0));
+        assert!(marks.iter().all(|(m, _)| !pair_live(l, *m, 1)), "on see");
+        let code = l.runs.iter().find(|r| r.flags & CODE != 0 && r.flags & MARK == 0).unwrap().range.start;
+        let shown: Vec<bool> = marks.iter().map(|(m, _)| pair_live(l, *m, code)).collect();
+        assert!(shown.iter().zip(&marks).all(|(on, (_, s))| *on == (*s & CODE != 0)), "on code");
+        let sub = l.runs.iter().find(|r| r.flags & SUB != 0 && r.flags & MARK == 0).unwrap().range.start;
+        let shown: Vec<bool> = marks.iter().map(|(m, _)| pair_live(l, *m, sub)).collect();
+        assert!(shown.iter().zip(&marks).all(|(on, (_, s))| *on == (*s & SUB != 0)), "on sub");
+    }
+
+    #[test]
     fn a_triple_mark_pairs_up() {
         let p = parse("***x*** and more");
         let l = &p.lines[0];
@@ -1769,6 +1824,35 @@ mod tests {
         for c in [0, 3, 4, 7] {
             assert!(marks.iter().all(|m| pair_live(l, *m, c)), "caret {c}");
         }
+    }
+
+    #[test]
+    fn two_spans_of_the_same_style_keep_their_own_marks() {
+        fn shown(src: &str, caret: usize) -> Vec<bool> {
+            let p = parse(src);
+            let l = &p.lines[0];
+            l.runs.iter().filter(|r| r.flags & MARK != 0).map(|r| pair_live(l, r.range.start, caret)).collect()
+        }
+        fn check(src: &str, first: &str, between: &str, second: &str) {
+            let marks = shown(src, 0).len();
+            assert!(marks >= 4, "{src}");
+            let on_first = shown(src, src.find(first).unwrap());
+            assert_eq!(on_first, [true, true].into_iter().chain(std::iter::repeat(false).take(marks - 2)).collect::<Vec<_>>(), "{src} on {first}");
+            assert!(shown(src, src.find(between).unwrap()).iter().all(|x| !*x), "{src} on {between}");
+            let on_second = shown(src, src.rfind(second).unwrap());
+            assert_eq!(on_second, std::iter::repeat(false).take(marks - 2).chain([true, true]).collect::<Vec<_>>(), "{src} on {second}");
+        }
+        check("Press <kbd>S</kbd> and <kbd>T</kbd> end", "S", "and", "T");
+        check("**boldone** and **boldtwo**", "boldone", "and", "boldtwo");
+        check("`codeone` and `codetwo`", "codeone", "and", "codetwo");
+        check("==hione== and ==hitwo==", "hione", "and", "hitwo");
+        check("H<sub>2</sub>O and H<sub>3</sub>O", "2", "and", "3");
+        let p = parse("Press <kbd>S</kbd> then keep writing");
+        let l = &p.lines[0];
+        let marks: Vec<usize> = l.runs.iter().filter(|r| r.flags & MARK != 0).map(|r| r.range.start).collect();
+        let on = l.runs.iter().find(|r| r.flags & KEY != 0 && r.flags & MARK == 0).unwrap().range.start;
+        assert!(marks.iter().all(|m| pair_live(l, *m, on)), "one key still pairs");
+        assert!(marks.iter().all(|m| !pair_live(l, *m, 1)), "one key stays drawn off the span");
     }
 
     #[test]
