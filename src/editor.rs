@@ -3782,7 +3782,9 @@ impl TextView {
         let spans = |c: Option<usize>, a: Option<usize>| {
             a.zip(c).and_then(|(a, c)| p.lines.get(a).map(|l| l.runs.iter().filter(|r| r.flags & MARK != 0).map(|r| pair_live(l, r.range.start, c)).collect::<Vec<_>>()))
         };
-        let glyphs = |c: Option<usize>, a: Option<usize>| a.zip(c).and_then(|(a, c)| p.lines.get(a).map(|l| l.objects.iter().map(|o| o.range.start <= c && c <= o.range.end).collect::<Vec<_>>()));
+        let glyphs = |c: Option<usize>, a: Option<usize>| {
+            a.zip(c).and_then(|(a, c)| p.lines.get(a).map(|l| l.objects.iter().map(|o| o.range.start <= c && c <= o.range.end && (c < o.range.end || o.range.end < l.len)).collect::<Vec<_>>()))
+        };
         let same = spans(caret, old) == spans(core.caret.get(), new) && glyphs(caret, old) == glyphs(core.caret.get(), new);
         // A selection sets the caret to none, so a change of what it covers
         // must restyle even when the line stays the same.
