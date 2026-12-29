@@ -5,6 +5,7 @@ pub mod diagram;
 pub mod doc;
 pub mod edit;
 pub mod find;
+pub mod formulas;
 pub mod html;
 pub mod look;
 pub mod markdown;
