@@ -56,6 +56,15 @@ pub enum Cmd {
     MoveRow(bool),
     MoveColumn(bool),
     Align(Option<Align>),
+    /// The rows under the heading in the order of the column with the cursor,
+    /// written to the file; `true` from the last to the first.
+    Sort(bool),
+    /// The table made this many rows under its heading and this many columns:
+    /// rows and columns added or taken away at the end and the right.
+    Resize {
+        rows: usize,
+        columns: usize,
+    },
 }
 
 struct Text<'a> {
@@ -1420,6 +1429,42 @@ fn table(t: &Text, sel: Range<usize>, cmd: Cmd) -> Option<Change> {
             });
             col = to;
         }
+        Cmd::Resize { rows: body, columns } => {
+            let columns = columns.max(1);
+            if (body, columns) == (rows.len() - 2, tb.aligns.len()) {
+                return None;
+            }
+            if columns != tb.aligns.len() {
+                for (n, r) in rows.iter_mut().enumerate() {
+                    r.was = None;
+                    r.cells.resize(columns, if n == 1 { "---".into() } else { String::new() });
+                }
+            }
+            let lead = leads[leads.len() - 1].clone();
+            rows.resize_with(body + 2, || Row { cells: vec![String::new(); columns], was: None });
+            leads.resize(body + 2, lead);
+            if row >= rows.len() {
+                row = rows.len() - 1;
+            }
+            if row == 1 {
+                row = 0;
+            }
+            col = col.min(columns - 1);
+        }
+        Cmd::Sort(down) => {
+            let body = rows.split_off(2);
+            let mut order: Vec<usize> = (0..body.len()).collect();
+            order.sort_by(|&a, &b| by_cell(&body[a].cells[col], &body[b].cells[col], down));
+            if order.iter().enumerate().all(|(n, k)| n == *k) {
+                return None;
+            }
+            // The cursor goes with its row.
+            if row >= 2 {
+                row = 2 + order.iter().position(|k| *k == row - 2).unwrap_or(0);
+            }
+            let mut body: Vec<Option<Row>> = body.into_iter().map(Some).collect();
+            rows.extend(order.iter().filter_map(|k| body[*k].take()));
+        }
         Cmd::Align(a) => {
             rows[1].was = None;
             rows[1].cells[col] = match a {
@@ -1457,9 +1502,94 @@ fn table(t: &Text, sel: Range<usize>, cmd: Cmd) -> Option<Change> {
     Some(Change { range, new, select: at..at })
 }
 
+/// The rows under the heading and the columns of the table at `line`.
+pub fn table_size(p: &Parsed, line: usize) -> Option<(usize, usize)> {
+    let tb = p.tables.iter().find(|b| b.lines.contains(&line))?;
+    Some((tb.lines.len() - 2, tb.aligns.len()))
+}
+
+/// Whether making the table at `line` `rows` under its heading by `columns`
+/// would take away a cell with something in it.
+pub fn resize_drops(text: &str, p: &Parsed, line: usize, rows: usize, columns: usize) -> bool {
+    let Some(tb) = p.tables.iter().find(|b| b.lines.contains(&line)) else { return false };
+    let u: Vec<u16> = text.encode_utf16().collect();
+    let columns = columns.max(1);
+    tb.lines.clone().enumerate().filter(|(n, _)| *n != 1).any(|(n, i)| {
+        let (l, s) = (&p.lines[i], p.starts[i]);
+        let gone = |k: usize| n >= rows + 2 || (columns != tb.aligns.len() && k >= columns);
+        l.cells.iter().enumerate().any(|(k, c)| gone(k) && !String::from_utf16_lossy(&u[s + c.inner.start..s + c.inner.end]).trim().is_empty())
+    })
+}
+
 fn run_delete(t: &Text, tb: &Table) -> Option<Change> {
     let r = t.span(&tb.lines);
     Some(Change { select: r.start..r.start, range: r, new: String::new() })
+}
+
+/// What a cell is sorted by: a number if it reads as one (`1,200`, `$5`,
+/// `40%`, `-3.5`), or else its words in small letters, without the marks of
+/// style around them.
+#[derive(Debug, PartialEq, PartialOrd)]
+pub enum SortKey {
+    Number(f64),
+    Words(String),
+}
+
+pub fn sort_key(cell: &str) -> Option<SortKey> {
+    let s = cell.trim().trim_matches(|c| matches!(c, '*' | '_' | '~' | '`')).trim();
+    if s.is_empty() {
+        return None;
+    }
+    let n: String = s.trim_start_matches(['$', '£', '€', '¥']).trim_end_matches('%').chars().filter(|c| *c != ',' && *c != '_').collect();
+    match n.parse::<f64>() {
+        Ok(x) if x.is_finite() && n.chars().any(|c| c.is_ascii_digit()) => Some(SortKey::Number(x)),
+        _ => Some(SortKey::Words(s.replace("\\|", "|").to_lowercase())),
+    }
+}
+
+/// Two cells in sorting order: numbers before words, and empty cells last
+/// whichever way the column is sorted.
+pub fn by_cell(a: &str, b: &str, down: bool) -> std::cmp::Ordering {
+    use std::cmp::Ordering::*;
+    match (sort_key(a), sort_key(b)) {
+        (None, None) => Equal,
+        (None, _) => Greater,
+        (_, None) => Less,
+        (Some(x), Some(y)) => {
+            let o = match (&x, &y) {
+                (SortKey::Number(x), SortKey::Number(y)) => x.total_cmp(y),
+                (SortKey::Number(_), SortKey::Words(_)) => Less,
+                (SortKey::Words(_), SortKey::Number(_)) => Greater,
+                (SortKey::Words(x), SortKey::Words(y)) => x.cmp(y),
+            };
+            if down { o.reverse() } else { o }
+        }
+    }
+}
+
+/// One field of CSV: in quotes when it holds a comma, a quote or a line break.
+pub fn csv_field(s: &str) -> String {
+    if s.contains([',', '"', '\n', '\r']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s.to_owned() }
+}
+
+/// The table at `at` as CSV, a line to each row and none for the line under
+/// the headings, each cell as `shown` gives its words. Rows short of cells
+/// are filled out with empty fields.
+pub fn table_csv(p: &Parsed, at: usize, shown: impl Fn(Range<usize>) -> String) -> Option<String> {
+    let i = p.line_at(at);
+    let tb = p.tables.iter().find(|b| b.lines.contains(&i))?;
+    let mut out = String::new();
+    for (n, i) in tb.lines.clone().enumerate() {
+        if n == 1 {
+            continue;
+        }
+        let (l, s) = (&p.lines[i], p.starts[i]);
+        let mut fields: Vec<String> = l.cells.iter().take(tb.aligns.len()).map(|c| csv_field(&shown(s + c.inner.start..s + c.inner.end).replace("\\|", "|"))).collect();
+        fields.resize(tb.aligns.len(), String::new());
+        out.push_str(&fields.join(","));
+        out.push_str("\r\n");
+    }
+    Some(out)
 }
 
 #[cfg(test)]
@@ -1865,6 +1995,121 @@ mod tests {
         assert_eq!(go("a | b\n-|-\n1^", Cmd::Row { below: true }), "a | b\n-|-\n1\n| ^ |  |");
     }
 
+    #[test]
+    fn tables_sort_by_the_column_with_the_cursor() {
+        const S: &str = "| n | w |\n| ---: | --- |\n| 10 | pear |\n|  | Apple |\n| 9 |  zoo  |\n| 1,200 | **fig** |\n";
+        // Numbers as numbers, empty cells last; each row kept as it is written.
+        assert_eq!(go(&S.replace("| 9 |", "| 9^ |"), Cmd::Sort(false)), "| n | w |\n| ---: | --- |\n| ^9 |  zoo  |\n| 10 | pear |\n| 1,200 | **fig** |\n|  | Apple |\n");
+        assert_eq!(go(&S.replace("| 9 |", "| 9^ |"), Cmd::Sort(true)), "| n | w |\n| ---: | --- |\n| 1,200 | **fig** |\n| 10 | pear |\n| ^9 |  zoo  |\n|  | Apple |\n");
+        // The cursor goes to the start of its cell. Words without regard to capitals or marks of style.
+        assert_eq!(go(&S.replace("pear", "pe^ar"), Cmd::Sort(false)), "| n | w |\n| ---: | --- |\n|  | Apple |\n| 1,200 | **fig** |\n| 10 | ^pear |\n| 9 |  zoo  |\n");
+        // From the heading the cursor stays there; an order already right is no change.
+        assert_eq!(go("| ^a |\n| - |\n| 2 |\n| 1 |", Cmd::Sort(false)), "| ^a |\n| - |\n| 1 |\n| 2 |");
+        assert_eq!(go("| ^a |\n| - |\n| 1 |\n| 2 |", Cmd::Sort(false)), "none");
+        // A table in a quote keeps its marks where they were.
+        assert_eq!(go("> | a |\n> | - |\n> | b^ |\n> | a |", Cmd::Sort(false)), "> | a |\n> | - |\n> | a |\n> | ^b |");
+    }
+
+    #[test]
+    fn sort_keys() {
+        assert_eq!(sort_key(" $5 "), Some(SortKey::Number(5.0)));
+        assert_eq!(sort_key("40%"), Some(SortKey::Number(40.0)));
+        assert_eq!(sort_key("-3.5"), Some(SortKey::Number(-3.5)));
+        assert_eq!(sort_key("`1_000`"), Some(SortKey::Number(1000.0)));
+        assert_eq!(sort_key("inf"), Some(SortKey::Words("inf".into())));
+        assert_eq!(sort_key("2024-01-05"), Some(SortKey::Words("2024-01-05".into())));
+        assert_eq!(sort_key("a \\| B"), Some(SortKey::Words("a | b".into())));
+        assert_eq!(sort_key(" ** "), None);
+        assert_eq!(by_cell("2", "b", true), std::cmp::Ordering::Greater);
+        assert_eq!(by_cell("", "b", true), std::cmp::Ordering::Greater);
+    }
+
+    #[test]
+    fn tables_as_csv() {
+        let src = "x\n\n| a | b, c |\n| --- | --- |\n| \"q\" | `4\\|` |\n| one |\n";
+        let p = parse(src);
+        let u: Vec<u16> = src.encode_utf16().collect();
+        let raw = |r: Range<usize>| String::from_utf16_lossy(&u[r]);
+        assert_eq!(table_csv(&p, len("x\n\n| a"), raw).as_deref(), Some("a,\"b, c\"\r\n\"\"\"q\"\"\",`4|`\r\none,\r\n"));
+        assert_eq!(table_csv(&p, 0, raw), None);
+        assert_eq!(csv_field("a\nb"), "\"a\nb\"");
+    }
+
+    #[test]
+    fn a_table_takes_a_new_size_at_its_end_and_right() {
+        let grow = |src: &str, rows, columns| go(src, Cmd::Resize { rows, columns });
+        assert_eq!(grow(T, 3, 3), "x\n\n| a | b |  |\n| --- | :-: | --- |\n| 1 | ^2 |  |\n| 3 | `4\\|` |  |\n|  |  |  |\n");
+        assert_eq!(grow(T, 1, 1), "x\n\n| a |\n| --- |\n| ^1 |\n");
+        // Rows only: the others keep their spaces.
+        assert_eq!(grow("|a|b|\n|--|--|\n| ^1 |  2 |", 2, 2), "|a|b|\n|--|--|\n| ^1 |  2 |\n|  |  |");
+        // The cursor in a row that goes moves to the last one left.
+        assert_eq!(grow("| a |\n| - |\n| 1 |\n| ^2 |", 1, 1), "| a |\n| - |\n| ^1 |");
+        assert_eq!(grow("| a |\n| - |\n| ^1 |", 0, 1), "| ^a |\n| - |");
+        // Each new row is written behind the marks of its quote.
+        assert_eq!(grow("> | ^a |\n> | - |", 1, 1), "> | ^a |\n> | - |\n> |  |");
+        assert_eq!(grow(T, 2, 2), "none");
+        assert_eq!(grow(T, 2, 0), "x\n\n| a |\n| --- |\n| ^1 |\n| 3 |\n");
+    }
+
+    /// A new size that takes away a cell with something in it is always one
+    /// that `resize_drops` reports, so the editor asks first.
+    #[test]
+    fn no_filled_cell_goes_without_asking() {
+        let cells = |t: &str| -> Vec<String> {
+            let p = parse(t);
+            let u: Vec<u16> = t.encode_utf16().collect();
+            let mut v: Vec<String> = p
+                .tables
+                .iter()
+                .flat_map(|tb| tb.lines.clone())
+                .filter(|i| !matches!(p.lines[*i].kind, Kind::Row(RowKind::Delimiter)))
+                .flat_map(|i| {
+                    let (l, s) = (&p.lines[i], p.starts[i]);
+                    l.cells.iter().map(|c| String::from_utf16_lossy(&u[s + c.inner.start..s + c.inner.end]).trim().to_owned()).collect::<Vec<_>>()
+                })
+                .filter(|c| !c.is_empty())
+                .collect();
+            v.sort();
+            v
+        };
+        for t in [
+            "| a | b |\n| --- | --- |\n| 1 |   |\n|  | `x\\|y` |",
+            "| a | ![p](p.png) |\n| - | - |\n| 1 | 2 | 3 |",
+            "| a | b |\n| --- | --- |",
+            "> | a | b |\n> | - | - |\n> | 1 | \\| |",
+            "- | a | b |\n  | - | - |\n  |  | 2 |",
+        ] {
+            let p = parse(t);
+            let line = p.tables[0].lines.start;
+            for rows in 0..4 {
+                for columns in 1..4 {
+                    let Some(c) = run(t, &p, p.starts[line]..p.starts[line], Cmd::Resize { rows, columns }) else { continue };
+                    let mut u: Vec<u16> = t.encode_utf16().collect();
+                    u.splice(c.range, c.new.encode_utf16());
+                    let after = String::from_utf16(&u).unwrap();
+                    let (was, now) = (cells(t), cells(&after));
+                    let kept = was.iter().all(|w| now.iter().filter(|n| *n == w).count() >= was.iter().filter(|x| *x == w).count());
+                    assert!(kept || resize_drops(t, &p, line, rows, columns), "{t:?} to {rows} by {columns} gave {after:?} without asking");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_smaller_table_knows_what_it_would_lose() {
+        let p = parse(T);
+        assert_eq!(table_size(&p, 4), Some((2, 2)));
+        assert_eq!(table_size(&p, 0), None);
+        assert!(!resize_drops(T, &p, 2, 2, 2));
+        assert!(!resize_drops(T, &p, 2, 5, 9));
+        assert!(resize_drops(T, &p, 2, 1, 2));
+        assert!(resize_drops(T, &p, 2, 2, 1));
+        let e = "| a |  |\n| - | - |\n| 1 |   |\n|  |  |";
+        let p = parse(e);
+        assert!(!resize_drops(e, &p, 0, 1, 1));
+        assert!(resize_drops(e, &p, 0, 0, 1));
+    }
+
     /// Every command on every place of a hard text gives a valid change.
     #[test]
     fn tables_keep_what_a_command_does_not_change() {
@@ -2123,6 +2368,10 @@ mod tests {
                 Cmd::Align(Some(Align::Center)),
                 Cmd::MoveColumn(false),
                 Cmd::Align(None),
+                Cmd::Resize { rows: 1, columns: 4 },
+                Cmd::Resize { rows: 0, columns: 1 },
+                Cmd::Sort(false),
+                Cmd::Sort(true),
             ];
             for a in 0..=u.len() {
                 for z in [a, (a + 7).min(u.len()), u.len()] {

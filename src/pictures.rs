@@ -145,12 +145,13 @@ fn shapes(p: &Place, data: Option<&NSData>) -> bool {
     match p {
         Place::File(f) => f.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg") || e.eq_ignore_ascii_case("pdf")),
         Place::Data(d) => d.starts_with("data:image/svg"),
-        Place::Web(_) => data.is_some_and(|d| {
-            let head = d.to_vec();
-            let head = String::from_utf8_lossy(&head[..head.len().min(600)]).into_owned();
-            head.contains("<svg")
-        }),
+        Place::Web(_) => data.is_some_and(|d| svg_head(&d.to_vec())),
     }
+}
+
+/// Whether the start of a file says it is drawn from shapes.
+fn svg_head(head: &[u8]) -> bool {
+    String::from_utf8_lossy(&head[..head.len().min(600)]).contains("<svg")
 }
 
 fn read(place: &Place) -> Option<Entry> {
@@ -336,7 +337,9 @@ pub fn look_again() -> bool {
     })
 }
 
-/// Fetches a picture from the web. Only called for files that may.
+/// Fetches a picture from the web. Only called for files that may. However
+/// large it is, it goes to a file first and only its pixels at screen size are
+/// kept, so it never sits whole in memory.
 pub fn fetch(place: &Place) {
     let Place::Web(address) = place else { return };
     size(place);
@@ -352,33 +355,47 @@ pub fn fetch(place: &Place) {
     c.setTimeoutIntervalForRequest(20.0);
     let session = NSURLSession::sessionWithConfiguration(&c);
     let back = place.clone();
-    let done = RcBlock::new(move |d: *mut NSData, r: *mut NSURLResponse, _e: *mut NSError| {
+    let done = RcBlock::new(move |f: *mut NSURL, r: *mut NSURLResponse, _e: *mut NSError| {
         // SAFETY: each is null or live for the length of the call.
-        let (d, r) = unsafe { (d.as_ref(), r.as_ref()) };
+        let (f, r) = unsafe { (f.as_ref(), r.as_ref()) };
         let ok = r.and_then(|r| r.downcast_ref::<NSHTTPURLResponse>()).is_none_or(|r| (200..300).contains(&r.statusCode()));
-        let d = d.filter(|d| ok && d.length() < 60 << 20);
+        // The file is taken away when this returns, so it is read now.
+        let f = f.filter(|_| ok).and_then(|f| f.path()).map(|p| PathBuf::from(p.to_string()));
         let back = back.clone();
-        match d {
-            Some(d) if shapes(&back, Some(d)) => {
-                let bytes = d.to_vec();
+        let head = f.as_ref().and_then(|f| {
+            use std::io::Read;
+            let mut h = Vec::new();
+            std::fs::File::open(f).ok()?.take(600).read_to_end(&mut h).ok()?;
+            Some(h)
+        });
+        match (f, head) {
+            (Some(f), Some(h)) if svg_head(&h) => {
+                let bytes = std::fs::read(f).ok();
                 dispatch2::DispatchQueue::main().exec_async(move || {
                     ALL.with_borrow_mut(|all| {
                         if let Some(e) = all.get_mut(&back) {
-                            take_shapes(e, Some(NSData::with_bytes(&bytes)));
+                            take_shapes(e, bytes.map(|b| NSData::with_bytes(&b)));
                         }
                     });
                     crate::app::picture_ready(&back, true);
                 });
             }
-            d => {
-                let got = d.and_then(decode).map(|(p, s)| (p, Some(s)));
+            (f, _) => {
+                let got = f.and_then(|f| from_file(&f)).map(|(p, s)| (p, Some(s)));
                 dispatch2::DispatchQueue::main().exec_async(move || arrived(back, got));
             }
         }
     });
     // SAFETY: the block takes the three values the call documents.
-    unsafe { session.dataTaskWithURL_completionHandler(&url, &done) }.resume();
+    unsafe { session.downloadTaskWithURL_completionHandler(&url, &done) }.resume();
     session.finishTasksAndInvalidate();
+}
+
+/// A picture in a file, read at screen size, and its whole size.
+fn from_file(f: &Path) -> Option<(Pixels, NSSize)> {
+    // SAFETY: a live address and no options.
+    let s = CFURL::from_file_path(f).and_then(|u| unsafe { CGImageSource::with_url(&u, None) })?;
+    Some((pixels(&s)?, pixel_size(&s)?))
 }
 
 /// The site a picture is on.
@@ -393,4 +410,19 @@ pub fn png(tiff: &NSData) -> Option<Vec<u8>> {
     let r = NSBitmapImageRep::imageRepWithData(tiff)?;
     // SAFETY: no properties are passed.
     unsafe { r.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) }.map(|d| d.to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_from_the_web_is_known_by_its_start() {
+        assert!(svg_head(b"<?xml version=\"1.0\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\">"));
+        assert!(!svg_head(b"\x89PNG\r\n\x1a\n"));
+        // Only the start is looked at, however long the file.
+        let mut long = vec![b' '; 600];
+        long.extend_from_slice(b"<svg>");
+        assert!(!svg_head(&long));
+    }
 }

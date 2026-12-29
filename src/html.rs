@@ -149,6 +149,25 @@ fn short(cell: &[Event]) -> bool {
 pub fn body(text: &str, extras: Extras, hooks: &Hooks) -> String {
     let p = parse_with(text, extras);
     let names = slugs(&p.headings);
+    let (blocks, numbers) = crate::formulas::of(&p, extras.numbers);
+    let labels = &numbers.labels;
+    // The next display formula of `blocks` to be met, in step with the reader.
+    let mut next = 0;
+    // A display formula with its number, and the id of its label if it has one.
+    let mut block = |src: &str| -> (String, Option<String>) {
+        let src = src.trim();
+        let k = blocks[next.min(blocks.len())..].iter().position(|b| b.trim() == src).map(|k| k + next);
+        let Some(k) = k else { return (crate::formulas::prepare(src, None, labels), None) };
+        next = k + 1;
+        let id = labels.iter().filter(|(_, v)| v.1 == k).map(|(l, _)| crate::formulas::anchor(l)).next();
+        (crate::formulas::prepare(src, numbers.shown[k].as_deref(), labels), id)
+    };
+    // Maths in a line, as a link to the formula it refers to, if one.
+    let inline = |src: &str, made: String| match crate::formulas::references(src).first().filter(|l| labels.contains_key(**l)) {
+        Some(l) => format!("<a href=\"#{}\">{made}</a>", escape(&crate::formulas::anchor(l))),
+        None => made,
+    };
+    let with_id = |id: Option<String>| id.map_or(String::new(), |i| format!(" id=\"{}\"", escape(&i)));
     let text = prepared(text, &p);
     let raw = |s: String| Event::Html(CowStr::from(s));
     let mut out: Vec<Event> = Vec::new();
@@ -189,10 +208,17 @@ pub fn body(text: &str, extras: Extras, hooks: &Hooks) -> String {
                 Event::Text(t) => src.push_str(&t),
                 Event::End(TagEnd::CodeBlock) => {
                     let name = info.split_whitespace().next().unwrap_or_default().to_owned();
-                    let made = if name == "math" { (hooks.math)(src, true) } else { (hooks.diagram)(&name, src) };
+                    let mut id = None;
+                    let made = if name == "math" {
+                        let (m, i) = block(src);
+                        id = i;
+                        (hooks.math)(&m, true)
+                    } else {
+                        (hooks.diagram)(&name, src)
+                    };
                     let class = if name.is_empty() { String::new() } else { format!(" class=\"language-{}\"", escape(&name)) };
                     out.push(raw(match made {
-                        Some(m) => format!("<figure>{m}</figure>\n"),
+                        Some(m) => format!("<figure{}>{m}</figure>\n", with_id(id)),
                         // Code is read from the left wherever it stands.
                         None => format!("<pre{}><code{class}>{}</code></pre>\n", if rtl { " dir=\"ltr\"" } else { "" }, coloured(info, src)),
                     }));
@@ -249,14 +275,16 @@ pub fn body(text: &str, extras: Extras, hooks: &Hooks) -> String {
             }
             Event::InlineHtml(t) => out.push(Event::InlineHtml(tame(&t).into())),
             Event::Html(t) => out.push(raw(tame(&t))),
-            Event::InlineMath(t) => out.push(match (hooks.math)(&t, false) {
-                Some(m) => Event::InlineHtml(m.into()),
+            Event::InlineMath(t) => out.push(match (hooks.math)(&crate::formulas::prepare(&t, None, labels), false) {
+                Some(m) => Event::InlineHtml(inline(&t, m).into()),
                 None => Event::Code(format!("${t}$").into()),
             }),
             Event::DisplayMath(t) => {
                 // The words of a block were hidden from the reader of Markdown.
                 let t = text.get(at.start + 2..at.end.saturating_sub(2)).unwrap_or(&t).trim();
-                out.push(match (hooks.math)(t, true) {
+                let (m, id) = block(t);
+                out.push(match (hooks.math)(&m, true) {
+                    Some(m) if id.is_some() => Event::InlineHtml(format!("<span{}>{m}</span>", with_id(id)).into()),
                     Some(m) => Event::InlineHtml(m.into()),
                     None => Event::Code(format!("$${t}$$").into()),
                 });

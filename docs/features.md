@@ -12,32 +12,38 @@
 |  | Headings, `#` and underlined | yes |  |
 |  | Paragraphs and line breaks | yes |  |
 |  | Quotes, nested | yes |  |
-|  | Bullet and numbered lists, nested | yes | Return counts on; items further down are not numbered again |
+|  | Bullet and numbered lists, nested | yes | Adding, removing or moving an item puts the numbers below it in order, in the same undo step, in nested lists and quotes too. A list keeps its start, and one written 1. 1. 1. stays so |
 |  | Task lists, ticked by a click | yes | Also in a table cell that holds nothing else |
 |  | Code blocks | yes |  |
-|  | Code blocks: colours by language | partly | About 30 languages; comments, strings and the language's own words |
-|  | Code blocks: line numbers | not yet |  |
+|  | Code blocks: colours by language | yes | Over 150 languages under about 500 names, including the names GitHub accepts after the backticks; comments, strings and the language's own words |
+|  | Code blocks: line numbers | yes | Settings > Code; drawn beside the lines only, never part of the text or what is copied |
 |  | Code blocks: copy the contents | yes | Edit > Copy As > Code Block |
+|  | Code blocks: a copy button on the block under the pointer | not yet |  |
+|  | Code blocks: long lines scroll instead of wrapping | not yet | Long lines wrap |
 |  | Tables, with alignment | yes |  |
 |  | Table: add, delete and move rows and columns | yes | Return adds a row, and so does Tab in the last cell |
-|  | Table: choose its size when it is made | partly | A new one is three by three |
+|  | Table: choose its size when it is made | yes | From a grid, by pointer or arrow keys |
 |  | Table: set the alignment | yes |  |
-|  | Table: drag to change its size | partly | Rows and columns are added one at a time |
-|  | Footnotes | partly | A click goes to the text of the note; no preview |
+|  | Table: drag to change its size | yes | A handle at the far corner adds or takes away rows and columns |
+|  | Table: wide ones scroll sideways in their own frame | yes | The page itself never scrolls sideways |
+|  | Table: sort the rows by a column | partly | Table > Sort Rows by Column writes the new order to the file, as one undo step; there is no sorting of the view alone by a click on a heading yet |
+|  | Table: heading row stays in view while a long table scrolls | not yet |  |
+|  | Table: copy as CSV | yes | Edit > Copy As > Table as CSV |
+|  | Footnotes | yes | A click goes to the text of the note; pointing at a reference, or the cursor on it, shows the note's words beside the line |
 |  | Horizontal rules | yes |  |
 |  | YAML front matter | yes | TOML as well |
 |  | `[toc]` | partly | Leaves out a title that stands alone at the top |
 |  | Callouts (GitHub alerts) | yes |  |
 |  | Links, reference links, bare addresses | yes |  |
 |  | Links to headings and other Markdown files | yes | A link to a missing file offers to make it |
-|  | Links to other local files | not yet | Only web, mail and Markdown links open |
+|  | Links to other local files | yes | Relative to the file, from `/`, from `~/` or as `file://` addresses. A PDF, a picture or any other file opens in the app the Mac has for it, and a folder opens in Finder. Links and aliases are judged by where they lead. Apps and anything in them, packages, scripts, installers, files marked as programs and any kind of file Catchword does not know ask first and say what they are; Cancel is the default. A link to a file that isn't there says so. Other kinds of address, such as `javascript:`, are never followed |
 |  | Emphasis, strong, code, strikethrough | yes |  |
 |  | Highlight, superscript, subscript | yes | Each can be turned off; `x^2^` and `H~2~O` start off |
 |  | Underline, `<kbd>` and other inline HTML | yes | `u` `kbd` `mark` `sub` `sup` `b` `i` `s` `a` `br` `img`; others show as source |
 |  | HTML blocks, video and embeds | partly | Shown as source, never run |
 |  | Emoji names, with completion | yes |  |
 | **Editing** |  |  |  |
-|  | Undo and redo | yes | Also after another program changed the file |
+|  | Undo and redo | yes | Back to when the file was opened, however many steps; also after another program changed the file |
 |  | Auto pair | yes |  |
 |  | Smart punctuation | yes | Off until turned on; changes what is in the file |
 |  | Shortcuts for headings, lists, quotes, code and styles | yes | Mostly the same keys. Text size keeps the Mac's own, so raising a heading is Control-Command-= |
@@ -46,22 +52,22 @@
 |  | Indent and outdent lists | yes |  |
 |  | Paste rich text as Markdown | yes |  |
 |  | Copy as Markdown, HTML, plain and rich text | yes |  |
-|  | Text snippets | not yet |  |
+|  | Text snippets | yes | Type a snippet's word, then Edit > Snippets > Expand Snippet (Control-Option-Command-S); one undo step. Kept in a plain text file, `Snippets.txt` in Catchword's folder in Application Support, opened by Edit Snippets…, so it can be edited anywhere or be a link into a synced folder. A snippet can hold the date and time, the clipboard and where the cursor goes. Never expanded by itself |
 |  | Spelling | yes | The Mac's own |
 |  | Find and replace | yes | The Mac's own find bar |
-|  | Find with regular expressions | not yet |  |
+|  | Find with regular expressions | partly | Find > Find with Pattern… (Control-Option-Command-F) in the open file: Match Case, Whole Words and Regular Expression are switches, `$1` and `${name}` put groups in the replacement, and Replace All is one undo step. A pattern that is not valid is told in words; no pattern can freeze the app. Not yet in the Mac's find bar or in Search in a folder |
 | **Pictures** |  |  |  |
-|  | Local pictures | yes | GIFs show their first frame |
-|  | Pictures from the web | partly | Only after you allow it for that file |
+|  | Local pictures | yes | GIFs show their first frame. Any size of file: a large picture is read at screen size, so it does not fill the memory |
+|  | Pictures from the web | partly | Only after you allow it for that file. Any size of file: it is downloaded to a file and read at screen size |
 |  | `<img>` with a size | yes | Width, height and `zoom`; also from the picture's menu |
 |  | A folder for pictures, set in the front matter | yes |  |
 |  | Drop or paste a picture, choose where it goes | yes |  |
 |  | Rename, move or delete a picture's file | not yet |  |
 |  | Upload pictures | not yet | Not planned: Catchword uses no services |
 | **Maths and diagrams** |  |  |  |
-|  | LaTeX maths, inline and in blocks | partly | `$…$`, `$$…$$` and ```` ```math ````, laid out by RaTeX with KaTeX's fonts and drawn natively. What KaTeX knows works, and chemistry with `\ce`; packages such as `physics`, automatic numbering across the file and `\label` with `\ref` do not. Inline maths shows its source while the cursor is in the line, without a preview |
-|  | Mermaid diagrams | partly | Drawn natively by naiad, a port of Mermaid 13, in the colours of your theme. Links in a diagram do nothing, and a Mermaid `theme` set in the diagram may look different |
-|  | `sequence` and `flow` diagrams | partly | `sequence` is drawn as a Mermaid diagram; `flow` stays as code |
+|  | LaTeX maths, inline and in blocks | partly | `$…$`, `$$…$$` and ```` ```math ````, laid out by RaTeX with KaTeX's fonts and drawn natively. What KaTeX knows works, and chemistry with `\ce`, and the common commands of the `physics` package (`\abs`, `\norm`, `\dv`, `\pdv`, `\expval`, `\comm`, `\vb`, `\grad` and more). A block with `\label{name}` is numbered, and `$\eqref{name}$` or `$\ref{name}$` shows its number, or a red (??) for a name no block has; Settings > Maths numbers every block. The numbers count by block down the file, are the same on screen, in PDF and in HTML (where a reference links to its formula), and are never written into the file. A click on a reference does not yet go to its formula in the window or in a PDF, and other packages do not work. Maths shows its source while the cursor is in it, with the finished formula, or what is wrong with it, in a box beside the line and never over it |
+|  | Mermaid diagrams | partly | Drawn natively by naiad, a port of Mermaid 13, in the colours of your theme, or in Mermaid's `default`, `neutral`, `dark`, `forest` or `base` theme when the diagram sets one in an `init` directive or its front matter. Command-click a link in a diagram to follow it, by the same rules as links in text: web and mail links open, `#heading` goes there, another Markdown file opens here, and other local files open in their own app, programs and scripts only after asking. A diagram cannot be saved on its own as SVG or PNG yet, and links in exported diagrams do nothing |
+|  | `sequence` and `flow` diagrams | yes | Both are drawn as Mermaid diagrams. `flow` takes flowchart.js's words: its kinds of node, `yes`/`no` and `path1`… branches, and `:>` links; directions such as `(right)` are left to the layout |
 | **Files** |  |  |  |
 |  | Autosave | yes | Always on |
 |  | Versions and recovery | partly | A copy is kept whenever something could be lost |
@@ -71,9 +77,9 @@
 |  | Tabs | yes | The Mac's own window tabs |
 |  | Files come back at the next start | yes | In the same tabs |
 |  | Folder sidebar with tree and list | partly | A tree only, without the same folders as the search; it stays hidden until asked for |
-|  | Search in a folder | yes | A capital letter makes case count. Markdown and text files as they are on disk, up to 20 MB each; hidden folders, linked ones and those that programs fill, such as `node_modules` and `build`, are left out |
+|  | Search in a folder | yes | A capital letter makes case count. Every Markdown file as it is on disk, of any size, and every line that matches; results show as they are found, newest files first, and a new search stops the one before. Hidden folders, folders more than 24 deep, linked ones and those that programs fill, such as `node_modules` and `build`, are left out |
 |  | Open quickly | yes | Shift-Command-O |
-|  | Several encodings | partly | UTF-8 only; other files open read-only |
+|  | Several encodings | yes | UTF-8, UTF-16, Windows-1252, Shift JIS, GB18030, Big5 and EUC-KR, found by themselves and saved in their own bytes; File > Reopen with Encoding when the guess is wrong. A letter the encoding can't hold stops the save and is named. Files no encoding reads exactly open read only |
 | **Views** |  |  |  |
 |  | Outline | yes | In the sidebar, or as a menu |
 |  | Focus mode | yes | F8; on most keyboards with fn |
@@ -88,8 +94,8 @@
 |  | Print | yes |  |
 |  | Choose margins, header and footer for a PDF | not yet | It takes the paper from Page Setup |
 |  | PDF, with bookmarks | yes | Links work as well |
-|  | HTML, styled and plain | yes | A styled page carries its pictures; scripts in the text are not run |
-|  | Picture of the page | yes | PNG |
+|  | HTML, styled and plain | yes | A styled page carries its pictures, whatever their size; scripts in the text are not run |
+|  | Picture of the page | yes | PNG. A page too long for one picture becomes several, numbered in order and cut between blocks where it can be |
 |  | Word, EPUB, LaTeX and others through Pandoc | yes | If Pandoc is installed. Also OpenDocument, RTF, reStructuredText, MediaWiki, Textile and OPML |
 |  | Import through Pandoc | yes |  |
 | **The rest** |  |  |  |

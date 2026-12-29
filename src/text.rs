@@ -91,6 +91,18 @@ impl From<String> for Text {
     }
 }
 
+impl From<&String> for Text {
+    fn from(s: &String) -> Text {
+        Text::from(s.as_str())
+    }
+}
+
+impl From<&Text> for Text {
+    fn from(t: &Text) -> Text {
+        t.clone()
+    }
+}
+
 impl PartialEq for Text {
     fn eq(&self, o: &Text) -> bool {
         self.len == o.len && self.same_start(o) == self.len

@@ -79,6 +79,12 @@ fn support() -> PathBuf {
     home.join("Library/Application Support/Catchword")
 }
 
+/// The person's snippets: a plain file, read again at each expansion, so it
+/// can be edited anywhere and be a link into a synced folder.
+pub fn snippets_file() -> PathBuf {
+    support().join("Snippets.txt")
+}
+
 pub fn kept_folder() -> PathBuf {
     support().join("Kept Versions")
 }
@@ -326,6 +332,7 @@ pub fn allow_web(path: &Path, yes: bool) {
 }
 
 pub fn settings_changed() {
+    crate::settings::reread();
     for p in pages() {
         p.view.reread();
         p.arrange();
@@ -681,6 +688,14 @@ define_class!(
             }
         }
 
+        #[unsafe(method(reopenEncoding:))]
+        fn reopen_encoding(&self, i: &NSMenuItem) {
+            let what = i.representedObject().and_then(|o| o.downcast::<NSString>().ok());
+            if let (Some(p), Some(w)) = (front(), what) {
+                p.reopen_as(&w.to_string());
+            }
+        }
+
         #[unsafe(method(importFile:))]
         fn import_file(&self, _s: Option<&AnyObject>) {
             let p = NSOpenPanel::openPanel(self.mtm());
@@ -787,6 +802,19 @@ define_class!(
             NSWorkspace::sharedWorkspace().openURL(&NSURL::fileURLWithPath(&NSString::from_str(&k.to_string_lossy())));
         }
 
+        #[unsafe(method(editSnippets:))]
+        fn edit_snippets(&self, _s: Option<&AnyObject>) {
+            let f = snippets_file();
+            if !f.exists() {
+                let made = f.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&f, catchword::snippets::FIRST));
+                if let Err(e) = made {
+                    alert("The snippets file can’t be made.", &e.to_string());
+                    return;
+                }
+            }
+            NSWorkspace::sharedWorkspace().openURL(&NSURL::fileURLWithPath(&NSString::from_str(&f.to_string_lossy())));
+        }
+
         #[unsafe(method(bigger:))]
         fn bigger(&self, _s: Option<&AnyObject>) {
             resize(1);
@@ -872,6 +900,12 @@ define_class!(
                     p.is_some()
                 }
                 Some(a) if a == sel!(reopenClosed:) => CLOSED.with_borrow(|c| !c.is_empty()),
+                Some(a) if a == sel!(reopenEncoding:) => {
+                    let p = front().filter(|p| !p.is_draft());
+                    let what = i.representedObject().and_then(|o| o.downcast::<NSString>().ok()).map(|w| w.to_string());
+                    on(p.as_ref().is_some_and(|p| what.as_deref() == Some(p.encoding().name())));
+                    p.is_some()
+                }
                 Some(a) if [sel!(renameFile:), sel!(moveFile:), sel!(duplicateFile:)].contains(&a) => front().is_some_and(|p| !p.is_draft()),
                 Some(a)
                     if [sel!(outline:), sel!(countWords:), sel!(saveNow:), sel!(saveAs:), sel!(addPicture:), sel!(printFile:), sel!(closeAllTabs:), sel!(showInFinder:)].contains(&a) =>
@@ -964,6 +998,14 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
     add(&m, "Rename…", sel!(renameFile:), "");
     add(&m, "Move To…", sel!(moveFile:), "");
     line(&m);
+    let (ci, cm) = menu("Reopen with Encoding");
+    for e in catchword::encoding::ALL {
+        let i = add(&cm, e.name(), sel!(reopenEncoding:), "");
+        // SAFETY: a string, as `reopenEncoding:` expects.
+        unsafe { i.setRepresentedObject(Some(&NSString::from_str(e.name()))) };
+    }
+    m.addItem(&ci);
+    line(&m);
     add(&m, "Show in Finder", sel!(showInFinder:), "");
     add(&m, "Kept Versions", sel!(showKept:), "");
     line(&m);
@@ -999,6 +1041,7 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
     add(&cm, "HTML", sel!(copyHTML:), "");
     add(&cm, "Plain Text", sel!(copyWords:), "");
     add(&cm, "Code Block", sel!(copyCode:), "");
+    add(&cm, "Table as CSV", sel!(copyCSV:), "");
     m.addItem(&ci);
     add(&m, "Paste as Plain Text", sel!(pastePlain:), "V");
     line(&m);
@@ -1012,6 +1055,10 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
     add(&em, "Styled Words", sel!(selectStyled:), "e").setKeyEquivalentModifierMask(M::Command | M::Control);
     add(&em, "Show Selection", sel!(centerSelectionInVisibleArea:), "j");
     m.addItem(&ei);
+    let (ni, nm) = menu("Snippets");
+    add(&nm, "Expand Snippet", sel!(expandSnippet:), "s").setKeyEquivalentModifierMask(M::Command | M::Control | M::Option);
+    add(&nm, "Edit Snippets…", sel!(editSnippets:), "");
+    m.addItem(&ni);
     line(&m);
     let (fi, fm) = menu("Find");
     for (t, tag, k, mask) in [
@@ -1025,6 +1072,9 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
         i.setTag(tag.0);
         i.setKeyEquivalentModifierMask(mask);
     }
+    line(&fm);
+    add(&fm, "Find with Pattern…", sel!(findPattern:), "f").setKeyEquivalentModifierMask(M::Command | M::Control | M::Option);
+    add(&fm, "Next Pattern Match", sel!(findPatternNext:), "g").setKeyEquivalentModifierMask(M::Command | M::Control | M::Option);
     m.addItem(&fi);
     let (si, sm) = menu("Spelling");
     add(&sm, "Check Spelling While Typing", sel!(toggleContinuousSpellChecking:), "");

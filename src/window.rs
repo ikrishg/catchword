@@ -5,7 +5,7 @@ use crate::pictures::{is_picture, percent_encode, relative};
 use crate::side::{Show, Side};
 use crate::theme::{TEXT, colors, font};
 use catchword::doc::{Change, Doc, Locked, Saved};
-use catchword::find::is_markdown;
+use catchword::encoding::Encoding;
 use catchword::markdown::{Marker, front_matter, words, words_in};
 use catchword::watch::{Seen, Watch, watch};
 use objc2::rc::Retained;
@@ -287,6 +287,130 @@ impl Fade {
     }
 }
 
+/// The most rows, the heading's among them, and columns the size grid offers,
+/// and the room each square of it takes.
+const GRID: (usize, usize) = (8, 10);
+const SQUARE: f64 = 24.0;
+
+/// The size the grid stands for at a point from its top left: rows and
+/// columns, at least one of each and no more than it has.
+fn grid_at(x: f64, y: f64) -> (usize, usize) {
+    let n = |v: f64, most: usize| ((v / SQUARE).floor().max(0.0) as usize + 1).min(most);
+    (n(y, GRID.0), n(x, GRID.1))
+}
+
+/// The size after an arrow key moves the grid's far corner by `rows` and `columns`.
+fn grid_step(size: (usize, usize), rows: isize, columns: isize) -> (usize, usize) {
+    let m = |v: usize, by: isize, most: usize| v.saturating_add_signed(by).clamp(1, most);
+    (m(size.0, rows, GRID.0), m(size.1, columns, GRID.1))
+}
+
+/// What the grid says under its squares.
+fn grid_words((rows, columns): (usize, usize)) -> String {
+    let s = |n: usize| if n == 1 { "" } else { "s" };
+    format!("{columns} column{}, {rows} row{} with the heading", s(columns), s(rows))
+}
+
+define_class!(
+    // SAFETY: NSView may be subclassed; no Drop is implemented.
+    #[unsafe(super(NSView, NSResponder))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "CWSizeGrid"]
+    #[ivars = Cell<(usize, usize)>]
+    /// Squares to choose a new table's size: the pointer or the arrow keys
+    /// move its far corner, a click or Return makes it.
+    struct SizeGrid;
+
+    impl SizeGrid {
+        #[unsafe(method(isFlipped))]
+        fn flipped(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(acceptsFirstResponder))]
+        fn accepts(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(drawRect:))]
+        fn draw(&self, _r: NSRect) {
+            let (rows, columns) = self.ivars().get();
+            for r in 0..GRID.0 {
+                for k in 0..GRID.1 {
+                    if r < rows && k < columns { NSColor::controlAccentColor() } else { NSColor::quaternaryLabelColor() }.setFill();
+                    let at = NSRect::new(NSPoint::new(k as f64 * SQUARE, r as f64 * SQUARE), NSSize::new(SQUARE - 4.0, SQUARE - 4.0));
+                    NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(at, 3.0, 3.0).fill();
+                }
+            }
+            let f = NSFont::systemFontOfSize(12.0);
+            // SAFETY: each key is given the class AppKit documents for it.
+            unsafe {
+                let ink = NSColor::secondaryLabelColor();
+                let a = NSDictionary::<NSAttributedStringKey, AnyObject>::from_slices(&[NSFontAttributeName, NSForegroundColorAttributeName], &[&**f, &**ink]);
+                NSString::from_str(&grid_words((rows, columns))).drawAtPoint_withAttributes(NSPoint::new(0.0, GRID.0 as f64 * SQUARE + 2.0), Some(&a));
+            }
+        }
+
+        #[unsafe(method(mouseMoved:))]
+        fn mouse_moved(&self, e: &NSEvent) {
+            self.point(e);
+        }
+
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, e: &NSEvent) {
+            self.point(e);
+            NSApplication::sharedApplication(self.mtm()).stopModalWithCode(NSAlertFirstButtonReturn);
+        }
+
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, e: &NSEvent) {
+            let by = match e.keyCode() {
+                123 => (0, -1),
+                124 => (0, 1),
+                125 => (1, 0),
+                126 => (-1, 0),
+                // SAFETY: the same call, passed on, so Return and Escape reach the buttons.
+                _ => return unsafe { msg_send![super(self), keyDown: e] },
+            };
+            self.set(grid_step(self.ivars().get(), by.0, by.1));
+        }
+    }
+);
+
+impl SizeGrid {
+    fn point(&self, e: &NSEvent) {
+        let at = self.convertPoint_fromView(e.locationInWindow(), None);
+        if at.y < GRID.0 as f64 * SQUARE {
+            self.set(grid_at(at.x, at.y));
+        }
+    }
+
+    fn set(&self, size: (usize, usize)) {
+        if self.ivars().replace(size) != size {
+            self.setNeedsDisplay(true);
+        }
+    }
+}
+
+/// Asks the size of a new table: rows, the heading's among them, and columns.
+pub fn ask_table_size(mtm: MainThreadMarker) -> Option<(usize, usize)> {
+    let a = NSAlert::new(mtm);
+    a.setMessageText(ns_string!("Table"));
+    a.addButtonWithTitle(ns_string!("Insert"));
+    a.addButtonWithTitle(ns_string!("Cancel"));
+    let g = SizeGrid::alloc(mtm).set_ivars(Cell::new((3, 3)));
+    let frame = NSRect::new(NSPoint::ZERO, NSSize::new(GRID.1 as f64 * SQUARE, GRID.0 as f64 * SQUARE + 20.0));
+    // SAFETY: the designated initialiser of the superclass.
+    let g: Retained<SizeGrid> = unsafe { msg_send![super(g), initWithFrame: frame] };
+    let opts = NSTrackingAreaOptions::MouseMoved | NSTrackingAreaOptions::ActiveAlways | NSTrackingAreaOptions::InVisibleRect;
+    // SAFETY: the grid owns the area and outlives it.
+    let area = unsafe { NSTrackingArea::initWithRect_options_owner_userInfo(NSTrackingArea::alloc(), NSRect::ZERO, opts, Some(&g), None) };
+    g.addTrackingArea(&area);
+    a.setAccessoryView(Some(&g));
+    a.window().setInitialFirstResponder(Some(&g));
+    (a.runModal() == NSAlertFirstButtonReturn).then(|| g.ivars().get())
+}
+
 /// Asks for a new name. One without an ending keeps the old one.
 pub fn ask_name(mtm: MainThreadMarker, old: &str, ending: Option<String>) -> Option<String> {
     let a = NSAlert::new(mtm);
@@ -480,36 +604,49 @@ impl Host for Page {
     }
 
     fn follow(&self, link: &str) {
+        use catchword::link::{Target, look_with, target};
+        let dir = self.path().parent().unwrap_or(Path::new("/")).to_path_buf();
+        let home = PathBuf::from(NSHomeDirectory().to_string());
+        let ws = NSWorkspace::sharedWorkspace();
+        // Aliases are followed as the Mac would follow them on opening, and
+        // the Mac says which folders are apps and other packages.
+        let seen = |p: &Path| look_with(p, resolve_alias, |d| ws.isFilePackageAtPath(&NSString::from_str(&d.to_string_lossy())));
+        let to = target(link, &dir, &home, seen);
         if cfg!(feature = "dev") {
-            println!("follow {link}");
+            // A test build says where the link leads and opens nothing.
+            println!("follow {link} -> {to:?}");
             return;
         }
-        let lower = link.to_ascii_lowercase();
-        if ["https://", "http://", "mailto:"].iter().any(|s| lower.starts_with(s)) {
-            let url = NSURL::URLWithString(&NSString::from_str(link));
-            if !url.is_some_and(|u| NSWorkspace::sharedWorkspace().openURL(&u)) {
+        let open = |u: Option<Retained<NSURL>>| {
+            if !u.is_some_and(|u| NSWorkspace::sharedWorkspace().openURL(&u)) {
                 self.note("That link can’t be opened.");
             }
-        } else if let Some(slug) = link.strip_prefix('#') {
-            self.go_name(&crate::pictures::percent_decode(slug));
-        } else {
-            // Another Markdown file next to this one. Nothing else is opened.
-            let (file, name) = link.split_once('#').unwrap_or((link, ""));
-            let mut path = self.path().parent().unwrap_or(Path::new("/")).join(crate::pictures::percent_decode(file));
-            if path.extension().is_none() && !path.exists() {
-                path.set_extension("md");
-            }
-            if !is_markdown(&path) {
-                self.note("That link can’t be opened.");
-            } else if path.is_file() {
+        };
+        let file_url = |p: &Path| Some(NSURL::fileURLWithPath(&NSString::from_str(&p.to_string_lossy())));
+        match to {
+            Target::Web(s) => open(NSURL::URLWithString(&NSString::from_str(&s))),
+            Target::Heading(name) => self.go_name(&name),
+            Target::Markdown(path, name) => {
                 crate::app::open(&path);
                 let real = std::fs::canonicalize(&path).unwrap_or(path);
                 if let Some(p) = crate::app::pages().iter().find(|p| p.path() == real && !name.is_empty()) {
-                    p.go_name(&crate::pictures::percent_decode(name));
+                    p.go_name(&name);
                 }
-            } else {
-                self.offer(&path);
             }
+            Target::NewMarkdown(path) => self.offer(&path),
+            // A folder opens in a Finder window; a file in the app the Mac has for its kind.
+            Target::Folder(path) | Target::File(path) => open(file_url(&path)),
+            Target::Program(path, what) => {
+                if ask_to_run(self.view.mtm(), &path, what) {
+                    open(file_url(&path));
+                }
+            }
+            Target::Missing(path) => {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let place = path.parent().map(|d| crate::app::tilde(&clear(d))).unwrap_or_default();
+                self.note(&format!("“{name}” isn’t there. The link leads to it in {place}."));
+            }
+            Target::Refused => self.note("That link can’t be opened."),
         }
     }
 
@@ -591,6 +728,26 @@ pub fn later(seconds: f64, f: impl Fn() + 'static) -> Retained<NSTimer> {
         NSRunLoop::mainRunLoop().addTimer_forMode(&t, NSRunLoopCommonModes);
         t
     }
+}
+
+/// Where a Finder alias leads; any other path as it is.
+fn resolve_alias(p: &Path) -> PathBuf {
+    let url = NSURL::fileURLWithPath(&NSString::from_str(&p.to_string_lossy()));
+    let how = NSURLBookmarkResolutionOptions::WithoutUI | NSURLBookmarkResolutionOptions::WithoutMounting;
+    NSURL::URLByResolvingAliasFileAtURL_options_error(&url, how).ok().and_then(|u| u.path()).map_or_else(|| p.to_path_buf(), |s| PathBuf::from(s.to_string()))
+}
+
+/// Asks before opening a file that runs, saying what it is. Cancel is the
+/// default, so Return does not run it.
+fn ask_to_run(mtm: MainThreadMarker, path: &Path, what: &str) -> bool {
+    let a = NSAlert::new(mtm);
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    a.setMessageText(&NSString::from_str(&format!("Open “{name}”?")));
+    a.setInformativeText(&NSString::from_str(&format!("It is {what}. Opening it may run it, and it can do anything you can on this Mac. Open it only if you trust where it came from.")));
+    a.setAlertStyle(NSAlertStyle::Warning);
+    a.addButtonWithTitle(ns_string!("Cancel"));
+    a.addButtonWithTitle(ns_string!("Open"));
+    a.runModal() == NSAlertSecondButtonReturn
 }
 
 /// A path without its `.` and `..`, so that it says where it leads.
@@ -1068,7 +1225,7 @@ impl Page {
             crate::app::alert("That file is open in another window.", "Close it first, or choose another name.");
             return false;
         }
-        let r = self.doc.borrow_mut().save_as(&self.view.whole().whole(), &to);
+        let r = self.doc.borrow_mut().save_as(self.view.whole(), &to);
         if let Err(e) = r {
             crate::app::alert("The file can’t be saved there.", &format!("{}.", reason(&e)));
             return false;
@@ -1091,7 +1248,7 @@ impl Page {
 
     pub fn duplicate(&self) {
         self.view.finish_composing();
-        let r = self.doc.borrow().duplicate(&self.view.whole().whole(), None);
+        let r = self.doc.borrow().duplicate(self.view.whole(), None);
         match r {
             Ok(p) => crate::app::open(&p),
             Err(e) => crate::app::alert("The file can’t be duplicated.", &format!("{}.", reason(&e))),
@@ -1249,7 +1406,8 @@ impl Page {
             self.save_in(0.5);
             return false;
         }
-        if self.stuck.get() == Some(Stuck::Failed) {
+        let failed = self.stuck.get() == Some(Stuck::Failed);
+        if failed {
             self.stuck.set(None);
         }
         if self.stuck.get().is_some() {
@@ -1259,10 +1417,14 @@ impl Page {
             self.since.set(None);
             return true;
         }
-        let r = self.doc.borrow_mut().save(&text.whole());
+        let r = self.doc.borrow_mut().save(&text);
         match r {
             Ok(Saved::Written | Saved::Unchanged) => {
                 self.since.set(None);
+                if failed {
+                    // Why it failed before is no longer so.
+                    self.show("");
+                }
                 // The full comparison is made now, and not after the next key.
                 self.doc.borrow().changed(&text);
                 self.set_edited(false);
@@ -1280,6 +1442,10 @@ impl Page {
             Ok(Saved::Locked) => {
                 self.show_lock();
                 self.hold(Stuck::Failed, "This file is read only, so your change isn’t saved.");
+                false
+            }
+            Ok(Saved::Unencodable(c)) => {
+                self.hold(Stuck::Failed, &self.cannot_hold(c));
                 false
             }
             Err(e) => {
@@ -1305,7 +1471,7 @@ impl Page {
             return;
         }
         let text = self.view.whole();
-        let r = self.doc.borrow_mut().check(&text.whole());
+        let r = self.doc.borrow_mut().check(&text);
         match r {
             Ok(Change::None) => {
                 if self.stuck.get().is_some() {
@@ -1375,6 +1541,38 @@ impl Page {
         });
     }
 
+    fn cannot_hold(&self, c: char) -> String {
+        let name = self.doc.borrow().encoding().name();
+        format!("Not saved: {name} can’t hold “{c}” (U+{:04X}). Take it out to save; nothing else is lost.", c as u32)
+    }
+
+    /// Reads the file again in another encoding, when the guess was wrong.
+    pub fn reopen_as(&self, name: &str) {
+        let Some(enc) = Encoding::from_name(name) else { return };
+        self.view.finish_composing();
+        self.look();
+        if self.stuck.get().is_some() || self.doc.borrow().changed(&self.view.whole()) {
+            crate::app::alert("Save your changes first.", "Reopening reads the file again from the disk, and would replace them.");
+            return;
+        }
+        let t = self.doc.borrow_mut().reopen_as(enc);
+        match t {
+            Some(t) => {
+                self.view.take(&t.into());
+                self.after_take();
+                self.show_lock();
+                self.note(&format!("Reopened as {}.", enc.name()));
+            }
+            None => {
+                crate::app::alert(&format!("The file can’t be read as {}.", enc.name()), "Some of its bytes aren’t text in that encoding, or wouldn’t be saved back the same. It is left as it was.")
+            }
+        }
+    }
+
+    pub fn encoding(&self) -> Encoding {
+        self.doc.borrow().encoding()
+    }
+
     fn after_take(&self) {
         self.read_soon();
         self.set_edited(self.doc.borrow().changed(&self.view.whole()));
@@ -1391,7 +1589,7 @@ impl Page {
         if self.stuck.get().is_none() {
             match lock {
                 Some(Locked::Permission) => self.show("Read only"),
-                Some(Locked::NotUtf8) => self.show("Read only: not a UTF-8 text file"),
+                Some(Locked::NotText) => self.show("Read only: not text in an encoding Catchword knows. File > Reopen with Encoding can try one."),
                 None if self.foot.note.stringValue().to_string().starts_with("Read only") => self.show(""),
                 None => {}
             }
@@ -1461,7 +1659,7 @@ impl Page {
         text.pieces().for_each(|p| std::hash::Hasher::write(&mut h, p));
         let h = std::hash::Hasher::finish(&h);
         if self.kept.get() != Some(h) {
-            self.doc.borrow().keep_text(&text.whole())?;
+            self.doc.borrow().keep_text(&text)?;
             self.kept.set(Some(h));
         }
         Ok(())
@@ -1485,7 +1683,7 @@ impl Page {
             self.save();
             return;
         }
-        let r = self.doc.borrow_mut().keep_mine(&self.view.whole().whole());
+        let r = self.doc.borrow_mut().keep_mine(self.view.whole());
         match r {
             Ok(Saved::Written | Saved::Unchanged) => {
                 self.free();
@@ -1495,6 +1693,7 @@ impl Page {
             }
             Ok(Saved::DiskChanged | Saved::Missing) => self.look(),
             Ok(Saved::Locked) => self.hold(Stuck::Failed, "This file is read only, so your change isn’t saved."),
+            Ok(Saved::Unencodable(c)) => self.hold(Stuck::Failed, &self.cannot_hold(c)),
             Err(e) => self.hold(Stuck::Failed, &format!("Not saved. {}.", reason(&e))),
         }
         self.window.makeFirstResponder(Some(&self.view));
@@ -1502,7 +1701,7 @@ impl Page {
 
     fn use_disk(&self) {
         self.view.finish_composing();
-        let r = self.doc.borrow_mut().use_disk(&self.view.whole().whole());
+        let r = self.doc.borrow_mut().use_disk(self.view.whole());
         match r {
             Ok(Some(t)) => {
                 self.free();
@@ -1578,7 +1777,7 @@ impl Page {
 
     pub fn drop_draft(&self) -> bool {
         // The copy comes first; without it nothing is removed.
-        if self.doc.borrow().keep_text(&self.view.whole().whole()).is_err() {
+        if self.doc.borrow().keep_text(self.view.whole()).is_err() {
             self.note("No copy could be made, so the file stays.");
             return false;
         }
@@ -1935,6 +2134,18 @@ pub fn explain(e: &std::io::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_size_grid_follows_the_pointer_and_the_keys_within_its_squares() {
+        assert_eq!(grid_at(0.0, 0.0), (1, 1));
+        assert_eq!(grid_at(SQUARE * 2.5, SQUARE * 0.5), (1, 3));
+        assert_eq!(grid_at(-5.0, 1e4), (GRID.0, 1));
+        assert_eq!(grid_step((1, 1), -1, -1), (1, 1));
+        assert_eq!(grid_step((3, 3), 1, -1), (4, 2));
+        assert_eq!(grid_step(GRID, 1, 1), GRID);
+        assert_eq!(grid_words((1, 1)), "1 column, 1 row with the heading");
+        assert_eq!(grid_words((3, 4)), "4 columns, 3 rows with the heading");
+    }
 
     #[test]
     fn the_outline_opens_the_sidebar_and_only_the_button_closes_it() {

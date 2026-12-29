@@ -70,6 +70,9 @@ pub const TABLE: &[Item] = &[
     ("Move Column Left", "\u{F702}", CC, Cmd::MoveColumn(true)),
     ("Move Column Right", "\u{F703}", CC, Cmd::MoveColumn(false)),
     ("-", "", NONE, Cmd::Clear),
+    ("Sort Rows by Column, A to Z", "", NONE, Cmd::Sort(false)),
+    ("Sort Rows by Column, Z to A", "", NONE, Cmd::Sort(true)),
+    ("-", "", NONE, Cmd::Clear),
     ("Align Left", "", NONE, Cmd::Align(Some(Align::Left))),
     ("Align Centre", "", NONE, Cmd::Align(Some(Align::Center))),
     ("Align Right", "", NONE, Cmd::Align(Some(Align::Right))),
@@ -142,7 +145,7 @@ impl TextView {
     /// Whether a command makes sense where the cursor is.
     pub fn can(&self, tag: isize) -> bool {
         let Some((_, _, _, cmd)) = of(tag) else { return false };
-        let table = matches!(cmd, Cmd::Row { .. } | Cmd::Column { .. } | Cmd::DeleteRow | Cmd::DeleteColumn | Cmd::DeleteTable | Cmd::MoveRow(_) | Cmd::MoveColumn(_) | Cmd::Align(_));
+        let table = matches!(cmd, Cmd::Row { .. } | Cmd::Column { .. } | Cmd::DeleteRow | Cmd::DeleteColumn | Cmd::DeleteTable | Cmd::MoveRow(_) | Cmd::MoveColumn(_) | Cmd::Align(_) | Cmd::Sort(_));
         self.isEditable() && (!table || self.in_table())
     }
 
@@ -196,6 +199,50 @@ impl TextView {
         }
         let s = NSRange::new(c.select.start, c.select.len());
         self.put_cursor(s);
+        true
+    }
+
+    /// Puts the snippet whose word is before the cursor, or selected, in its
+    /// place, as one undo step. The file is read each time, so a change to it
+    /// counts at once.
+    pub fn expand_snippet(&self) -> bool {
+        if !self.isEditable() {
+            return false;
+        }
+        self.finish_composing();
+        let file = crate::app::snippets_file();
+        let all = std::fs::read_to_string(&file).map(|f| catchword::snippets::read(&f)).unwrap_or_default();
+        let (text, s) = (self.text(), self.selected());
+        let fill = |name: &str| -> Option<String> {
+            let day = NSDateFormatter::new();
+            match name {
+                "clipboard" => return Some(board().stringForType(unsafe { NSPasteboardTypeString }).map(|s| s.to_string()).unwrap_or_default()),
+                "date" | "time" => {
+                    day.setLocale(Some(&NSLocale::localeWithLocaleIdentifier(ns_string!("en_US_POSIX"))));
+                    day.setDateFormat(Some(if name == "date" { ns_string!("yyyy-MM-dd") } else { ns_string!("HH:mm") }));
+                }
+                _ => day.setDateFormat(Some(&NSString::from_str(name.strip_prefix("date:")?))),
+            }
+            Some(day.stringFromDate(&NSDate::now()).to_string())
+        };
+        let Some((range, new, cursor)) = catchword::snippets::expansion(&text, s.location..s.location + s.length, &all, fill) else {
+            NSBeep();
+            let word = if s.length > 0 { String::new() } else { catchword::snippets::word_before(&text, s.location) };
+            let said = match (all.is_empty(), word.is_empty()) {
+                (true, _) => "There are no snippets yet. Edit > Snippets > Edit Snippets… makes the file.".to_string(),
+                (false, true) => "Type a snippet’s word before the cursor, then expand it.".to_string(),
+                (false, false) => format!("No snippet is named “{word}”."),
+            };
+            if let Some(p) = crate::app::front() {
+                p.note(&said);
+            }
+            return false;
+        };
+        self.engage();
+        if !self.edit(NSRange::new(range.start, range.len()), &new, Some("Expand Snippet")) {
+            return false;
+        }
+        self.put_cursor(NSRange::new(cursor, 0));
         true
     }
 
@@ -414,6 +461,16 @@ impl TextView {
             return;
         }
         let r = self.selected();
+        if let Copy::Csv = how {
+            let csv = catchword::edit::table_csv(&self.parsed(), r.location, |x| self.shown(NSRange::new(x.start, x.len())));
+            if let Some(c) = csv {
+                let b = board();
+                b.clearContents();
+                // SAFETY: the type name is a constant exported by AppKit.
+                b.setString_forType(&NSString::from_str(&c), unsafe { NSPasteboardTypeString });
+            }
+            return;
+        }
         if let Copy::Code = how {
             if let Some(c) = self.code_here() {
                 let b = board();
@@ -438,7 +495,7 @@ impl TextView {
             Copy::Markdown => put(&md),
             Copy::Html => put(&html()),
             Copy::Words => put(&self.words(r)),
-            Copy::Code => false,
+            Copy::Code | Copy::Csv => false,
             Copy::Usual => {
                 put(&md);
                 if !self.in_code(r.location) && !self.is_source() {
@@ -496,6 +553,8 @@ pub enum Copy {
     Words,
     /// The code block the cursor is in, without its fence.
     Code,
+    /// The table the cursor is in, as comma-separated values.
+    Csv,
 }
 
 /// The table commands, for the menu under the pointer.

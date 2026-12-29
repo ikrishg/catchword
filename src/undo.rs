@@ -1,7 +1,14 @@
-//! What was typed here, so that it can be taken back. Kept apart from the Mac's
-//! own undo for one reason: when another program changes the file, the steps
-//! move along with the text instead of being lost.
+//! What was typed here, so that it can be taken back, as far as when the file
+//! was opened. Kept apart from the Mac's own undo for one reason: when another
+//! program changes the file, the steps move along with the text instead of
+//! being lost.
+//!
+//! There is no limit on how many steps are kept. Only the newest step is kept
+//! as a list of its own, while typing may still be added to it; the ones
+//! before it are packed close together (see [`Stack`]), so a long day of
+//! edits costs little more than the text it changed.
 
+use std::mem::size_of;
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
@@ -13,12 +20,19 @@ pub struct Edit {
     pub new: Vec<u16>,
 }
 
-#[derive(Clone, Debug)]
+/// What one command changed, in order.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Step {
     pub name: String,
     pub edits: Vec<Edit>,
     /// The selection before the first change.
     pub sel: Range<usize>,
+}
+
+/// The newest step, while typing may still join it.
+#[derive(Debug)]
+struct Top {
+    step: Step,
     when: Instant,
     /// An input method was at work.
     composing: bool,
@@ -26,39 +40,45 @@ pub struct Step {
 
 #[derive(Default, Debug)]
 pub struct Log {
-    done: Vec<Step>,
-    undone: Vec<Step>,
+    /// Every step done before the newest, oldest first.
+    done: Stack,
+    top: Option<Top>,
+    undone: Stack,
     /// Changes now belong to the last step: the same command made them.
     open: bool,
 }
 
 /// How long a pause may be inside one step of typing.
 const PAUSE: Duration = Duration::from_secs(4);
-const MOST: usize = 20_000;
 
 impl Log {
     pub fn record(&mut self, e: Edit, sel: Range<usize>, composing: bool, now: Instant) {
         self.undone.clear();
-        if let Some(s) = self.done.last_mut() {
-            let quick = now.saturating_duration_since(s.when) < PAUSE;
+        if let Some(t) = &mut self.top {
+            let quick = now.saturating_duration_since(t.when) < PAUSE;
             if self.open {
-                s.edits.push(e);
-                s.when = now;
+                t.step.edits.push(e);
+                t.when = now;
                 return;
             }
-            if let ([last], true) = (&mut s.edits[..], quick && s.name.is_empty())
-                && join(last, &e, composing || s.composing)
+            if let ([last], true) = (&mut t.step.edits[..], quick && t.step.name.is_empty())
+                && join(last, &e, composing || t.composing)
             {
-                s.when = now;
-                s.composing = composing;
+                t.when = now;
+                t.composing = composing;
                 self.open = true;
                 return;
             }
         }
-        self.done.push(Step { name: String::new(), edits: vec![e], sel, when: now, composing });
+        self.settle();
+        self.top = Some(Top { step: Step { name: String::new(), edits: vec![e], sel }, when: now, composing });
         self.open = true;
-        if self.done.len() > MOST {
-            self.done.drain(..MOST / 10);
+    }
+
+    /// The newest step will not grow again: it is packed with the others.
+    fn settle(&mut self) {
+        if let Some(t) = self.top.take() {
+            self.done.push(t.step);
         }
     }
 
@@ -70,10 +90,7 @@ impl Log {
     /// A command of its own comes next: typing before it is not joined by it.
     pub fn split(&mut self) {
         self.open = false;
-        if let Some(s) = self.done.last_mut() {
-            s.when = s.when.checked_sub(PAUSE).unwrap_or(s.when);
-            s.composing = false;
-        }
+        self.settle();
     }
 
     pub fn is_open(&self) -> bool {
@@ -81,8 +98,8 @@ impl Log {
     }
 
     pub fn name(&mut self, name: &str) {
-        if let (true, Some(s)) = (self.open, self.done.last_mut()) {
-            s.name = name.to_owned();
+        if let (true, Some(t)) = (self.open, &mut self.top) {
+            t.step.name = name.to_owned();
         }
     }
 
@@ -92,13 +109,30 @@ impl Log {
 
     /// The name of the step that undo or redo would do next.
     pub fn next(&self, redo: bool) -> Option<&str> {
-        if redo { &self.undone } else { &self.done }.last().map(|s| &*s.name)
+        if redo { self.undone.last_name() } else { self.top.as_ref().map(|t| &*t.step.name).or_else(|| self.done.last_name()) }
+    }
+
+    /// How many steps undo can take back.
+    pub fn len(&self) -> usize {
+        self.done.len() + usize::from(self.top.is_some())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// About how many bytes the steps take, done and undone.
+    pub fn bytes(&self) -> usize {
+        let top =
+            self.top.as_ref().map_or(0, |t| size_of::<Top>() + t.step.name.capacity() + t.step.edits.iter().map(|e| size_of::<Edit>() + 2 * (e.old.capacity() + e.new.capacity())).sum::<usize>());
+        self.done.bytes() + self.undone.bytes() + top
     }
 
     /// Takes a step back, or forward again: what to replace, in order, with
     /// what, and the selection that goes with it.
     pub fn go(&mut self, redo: bool) -> Option<(Vec<(Range<usize>, Vec<u16>)>, Range<usize>)> {
         self.open = false;
+        self.settle();
         let (from, to) = if redo { (&mut self.undone, &mut self.done) } else { (&mut self.done, &mut self.undone) };
         let s = from.pop()?;
         let edits: Vec<_> =
@@ -107,8 +141,8 @@ impl Log {
             Some(e) if redo => e.at + e.new.len()..e.at + e.new.len(),
             _ => s.sel.clone(),
         };
-        // Typing after this is a step of its own.
-        to.push(Step { when: s.when.checked_sub(PAUSE).unwrap_or(s.when), ..s });
+        // Typing after this is a step of its own: it is not the newest step.
+        to.push(s);
         Some((edits, sel))
     }
 
@@ -116,8 +150,136 @@ impl Log {
     /// the length of what is there now. Steps that change other places stay.
     pub fn outside(&mut self, changes: &[(Range<usize>, usize)]) {
         self.open = false;
-        rebase(&mut self.done, changes, false);
-        rebase(&mut self.undone, changes, true);
+        self.settle();
+        self.done.rebase(changes, false);
+        self.undone.rebase(changes, true);
+    }
+}
+
+/// Steps packed close together: the words of every change in one buffer,
+/// every change's place and lengths in one list, and one short head a step.
+/// A step of one typed word costs about 70 bytes and its words.
+#[derive(Default, Debug)]
+struct Stack {
+    /// Each change's old words, then its new ones, in order.
+    text: Vec<u16>,
+    edits: Vec<Packed>,
+    steps: Vec<Head>,
+    /// Each name once; most steps have the empty one.
+    names: Vec<Box<str>>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Packed {
+    at: usize,
+    old: usize,
+    new: usize,
+}
+
+#[derive(Clone, Debug)]
+struct Head {
+    sel: Range<usize>,
+    /// Where this step's changes and words end.
+    edits: usize,
+    text: usize,
+    name: usize,
+}
+
+impl Stack {
+    fn len(&self) -> usize {
+        self.steps.len()
+    }
+
+    fn clear(&mut self) {
+        // Let the room go too: it may have held every step of the file.
+        *self = Stack::default();
+    }
+
+    /// Where step `i`'s changes and words start.
+    fn starts(&self, i: usize) -> (usize, usize) {
+        i.checked_sub(1).map_or((0, 0), |p| (self.steps[p].edits, self.steps[p].text))
+    }
+
+    fn push(&mut self, s: Step) {
+        let name = match self.names.iter().position(|n| **n == *s.name) {
+            Some(i) => i,
+            None => {
+                self.names.push(s.name.into());
+                self.names.len() - 1
+            }
+        };
+        for e in s.edits {
+            self.text.extend_from_slice(&e.old);
+            self.text.extend_from_slice(&e.new);
+            self.edits.push(Packed { at: e.at, old: e.old.len(), new: e.new.len() });
+        }
+        self.steps.push(Head { sel: s.sel, edits: self.edits.len(), text: self.text.len(), name });
+    }
+
+    fn pop(&mut self) -> Option<Step> {
+        let h = self.steps.pop()?;
+        let (e0, t0) = self.starts(self.steps.len());
+        let mut at = t0;
+        let mut edits = Vec::with_capacity(h.edits - e0);
+        for p in self.edits.drain(e0..) {
+            let old = self.text[at..at + p.old].to_vec();
+            let new = self.text[at + p.old..at + p.old + p.new].to_vec();
+            at += p.old + p.new;
+            edits.push(Edit { at: p.at, old, new });
+        }
+        self.text.truncate(t0);
+        Some(Step { name: self.names[h.name].to_string(), edits, sel: h.sel })
+    }
+
+    fn last_name(&self) -> Option<&str> {
+        self.steps.last().map(|h| &*self.names[h.name])
+    }
+
+    fn bytes(&self) -> usize {
+        2 * self.text.capacity() + size_of::<Packed>() * self.edits.capacity() + size_of::<Head>() * self.steps.capacity() + self.names.iter().map(|n| size_of::<Box<str>>() + n.len()).sum::<usize>()
+    }
+
+    /// Moves every step over changes made by someone else, newest first. The
+    /// first one that meets them goes, and every step before it.
+    fn rebase(&mut self, changes: &[(Range<usize>, usize)], forward: bool) {
+        let mut theirs = changes.to_vec();
+        let mut keep = 0;
+        'steps: for i in (0..self.steps.len()).rev() {
+            let (e0, _) = self.starts(i);
+            let e1 = self.steps[i].edits;
+            for k in 0..e1 - e0 {
+                let e = &mut self.edits[if forward { e0 + k } else { e1 - 1 - k }];
+                // What this step would replace, and by how much.
+                let (del, ins) = if forward { (e.old, e.new) } else { (e.new, e.old) };
+                for (r, len) in &mut theirs {
+                    if r.end <= e.at {
+                        e.at = e.at - r.len() + *len;
+                    } else if r.start >= e.at + del {
+                        *r = r.start - del + ins..r.end - del + ins;
+                    } else {
+                        // Both changed the same words. This step and those
+                        // before it no longer fit.
+                        break 'steps;
+                    }
+                }
+            }
+            let s = &mut self.steps[i].sel;
+            for (r, len) in &theirs {
+                *s = moved(s.start, r, *len)..moved(s.end, r, *len);
+            }
+            keep += 1;
+        }
+        let gone = self.steps.len() - keep;
+        if gone > 0 {
+            let (e0, t0) = self.starts(gone);
+            self.steps.drain(..gone);
+            self.edits.drain(..e0);
+            self.text.drain(..t0);
+            for h in &mut self.steps {
+                h.edits -= e0;
+                h.text -= t0;
+            }
+        }
     }
 }
 
@@ -149,35 +311,6 @@ fn join(a: &mut Edit, e: &Edit, composing: bool) -> bool {
     false
 }
 
-fn rebase(steps: &mut Vec<Step>, changes: &[(Range<usize>, usize)], forward: bool) {
-    let mut theirs = changes.to_vec();
-    let mut keep = 0;
-    'steps: for s in steps.iter_mut().rev() {
-        let n = s.edits.len();
-        for k in 0..n {
-            let e = &mut s.edits[if forward { k } else { n - 1 - k }];
-            // What this step would replace, and by how much.
-            let (del, ins) = if forward { (e.old.len(), e.new.len()) } else { (e.new.len(), e.old.len()) };
-            for (r, len) in &mut theirs {
-                if r.end <= e.at {
-                    e.at = e.at - r.len() + *len;
-                } else if r.start >= e.at + del {
-                    *r = r.start - del + ins..r.end - del + ins;
-                } else {
-                    // Both changed the same words. This step and those before
-                    // it no longer fit.
-                    break 'steps;
-                }
-            }
-        }
-        for (r, len) in &theirs {
-            s.sel = moved(s.sel.start, r, *len)..moved(s.sel.end, r, *len);
-        }
-        keep += 1;
-    }
-    steps.drain(..steps.len() - keep);
-}
-
 /// Where a place in the text is once `r` is replaced by `len` units. One in
 /// what was replaced goes no further than what took its place.
 pub fn moved(at: usize, r: &Range<usize>, len: usize) -> usize {
@@ -203,9 +336,62 @@ mod tests {
         l.split();
         l.record(put(0, "foo", ""), 0..3, false, now);
         l.name("Replace All");
-        assert_eq!(l.done.len(), 2);
+        assert_eq!(l.len(), 2);
         assert_eq!(l.next(false), Some("Replace All"));
-        assert_eq!(l.done[0].name, "");
+        l.go(false);
+        assert_eq!(l.next(false), Some(""));
+        assert_eq!(l.next(true), Some("Replace All"));
+    }
+
+    #[test]
+    fn a_packed_step_comes_back_as_it_went_in() {
+        let mut s = Stack::default();
+        let steps = [
+            Step { name: "Replace All".into(), edits: vec![put(9, "foo", "barbaz"), put(0, "", "x"), put(4, "yy", "")], sel: 2..5 },
+            Step { name: String::new(), edits: vec![put(1, "", "")], sel: 1..1 },
+            Step { name: "Replace All".into(), edits: vec![put(3, "नि", "q")], sel: 0..0 },
+        ];
+        for st in steps.clone() {
+            s.push(st);
+        }
+        assert_eq!(s.names.len(), 2);
+        for want in steps.iter().rev() {
+            assert_eq!(s.pop().as_ref(), Some(want));
+        }
+        assert_eq!(s.pop(), None);
+        assert!(s.text.is_empty() && s.edits.is_empty());
+    }
+
+    #[test]
+    fn undo_goes_back_to_the_start_of_100_000_steps_in_little_room() {
+        let (mut l, now) = at_once();
+        let mut t: Vec<u16> = Vec::new();
+        // A Replace All of 10,000 changes, far back.
+        for n in 0..10_000 {
+            let e = change(&mut t, n..n, "a");
+            l.record(e, n..n, false, now);
+        }
+        l.name("Replace All");
+        l.split();
+        for n in 10_000..110_000 {
+            let e = change(&mut t, n..n, "b");
+            l.record(e, n..n, false, now);
+            l.split();
+        }
+        assert_eq!(l.len(), 100_001);
+        // About 70 bytes a step, and room for it to grow.
+        assert!(l.bytes() < 150 * 100_001, "{} bytes", l.bytes());
+        let mut n = 0;
+        while go(&mut l, &mut t, false) {
+            n += 1;
+            if n == 100_000 {
+                assert_eq!(l.next(false), Some("Replace All"));
+            }
+        }
+        assert_eq!((n, t.len()), (100_001, 0));
+        while go(&mut l, &mut t, true) {}
+        assert_eq!(t.len(), 110_000);
+        assert_eq!(l.next(false), Some(""));
     }
 
     #[test]
@@ -214,7 +400,7 @@ mod tests {
         l.record(put(3, "", "k"), 3..3, true, now);
         l.split();
         l.record(put(0, "foo", ""), 0..3, true, now);
-        assert_eq!(l.done.len(), 2);
+        assert_eq!(l.len(), 2);
     }
 
     #[test]

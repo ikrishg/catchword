@@ -9,8 +9,10 @@ use crate::pictures::{self, Place, State};
 use crate::theme::{self, Face, MONO, TEXT, colors, font, no_width};
 use catchword::book::Book;
 use catchword::code::{COMMENT, STRING, WORD};
+use catchword::formulas;
 use catchword::markdown::*;
 use catchword::markdown::{hidden_mark_at, pair_live, parse_part};
+use catchword::peek;
 use catchword::text::Text;
 use catchword::undo::{Edit, Log};
 use objc2::rc::Retained;
@@ -58,6 +60,33 @@ fn hide_key() -> &'static NSString {
     ns_string!("CatchwordHide")
 }
 
+/// The far corner of the table with the cursor, in the view: the table's
+/// edges, the room of one column and one row, and its size as rows under the
+/// heading and columns.
+#[derive(Clone, Copy)]
+struct Corner {
+    left: f64,
+    right: f64,
+    top: f64,
+    bottom: f64,
+    column: f64,
+    row: f64,
+    size: (usize, usize),
+    rtl: bool,
+}
+
+/// The handle drawn at a table's far corner.
+fn corner_rect(h: &Corner) -> NSRect {
+    let x = if h.rtl { h.left - 10.0 } else { h.right + 2.0 };
+    NSRect::new(NSPoint::new(x, h.bottom - 4.0), NSSize::new(8.0, 8.0))
+}
+
+/// A point on the handle, or near enough to take it.
+fn on_corner(h: &Corner, at: NSPoint) -> bool {
+    let r = corner_rect(h);
+    (r.origin.x - 4.0..=r.origin.x + r.size.width + 4.0).contains(&at.x) && (r.origin.y - 4.0..=r.origin.y + r.size.height + 4.0).contains(&at.y)
+}
+
 #[derive(Clone, Default, PartialEq)]
 struct Geo {
     lines: Range<usize>,
@@ -101,6 +130,27 @@ struct Row {
     after: Option<(usize, f64)>,
 }
 
+/// A preview beside the text, which never covers the lines in `keep`.
+#[derive(Clone, PartialEq)]
+struct Peek {
+    what: Peeked,
+    /// Top and bottom, in the view, of the lines it must not cover.
+    keep: (f64, f64),
+    /// Its left edge in the view.
+    x: f64,
+    /// Shown for the pointer, not the cursor.
+    pointer: bool,
+}
+
+#[derive(Clone, PartialEq)]
+enum Peeked {
+    Note(String),
+    Maths(Rc<str>, bool),
+}
+
+/// The text and its reading before a change, where the change was and where it is now.
+type Before = (Rc<str>, Rc<Parsed>, Range<usize>, Range<usize>);
+
 #[derive(Default)]
 pub struct Core {
     pub text: RefCell<Rc<str>>,
@@ -110,6 +160,12 @@ pub struct Core {
     log: RefCell<Log>,
     /// The change under way is not something the person did.
     quiet: Cell<bool>,
+    /// The text and its reading before the last change the person made, with
+    /// where it was and where it is now, so that numbered lists can be put in
+    /// order after it.
+    before: RefCell<Option<Before>>,
+    /// Numbers are being put in order: that is not a change to put in order.
+    renumbering: Cell<bool>,
     tables: RefCell<Rc<Vec<Geo>>>,
     /// The selection as it was, to tell which end of it moved.
     chosen: Cell<(usize, usize)>,
@@ -136,6 +192,12 @@ pub struct Core {
     narrow: Cell<bool>,
     pressed: Cell<Option<usize>>,
     pressing: Cell<bool>,
+    /// The size a table's corner is being dragged to: rows under its heading, and columns.
+    sizing: Cell<Option<(usize, usize)>>,
+    /// What is shown beside the text: a footnote's words or the formula being written.
+    peek: RefCell<Option<Peek>>,
+    /// Where the corner of the table with the cursor was last drawn.
+    corner: Cell<Option<NSRect>>,
     tick: Cell<Option<(usize, Instant)>>,
     styles: RefCell<HashMap<u32, Retained<NSParagraphStyle>>>,
     widths: RefCell<HashMap<(bool, bool, u16), f64>>,
@@ -210,7 +272,40 @@ struct Look {
     after: f64,
 }
 
+thread_local! {
+    /// The numbers of the formulas of the text last laid out, with the place
+    /// of each block by the address of its source.
+    static FORMULAS: RefCell<Option<(Rc<Parsed>, bool, Rc<Formulas>)>> = const { RefCell::new(None) };
+}
+
+struct Formulas {
+    at: HashMap<*const u8, usize>,
+    numbers: formulas::Numbers,
+}
+
 impl Core {
+    /// A formula as it is laid out: with its number, and references as the
+    /// numbers they refer to. The text keeps what was written.
+    fn maths(&self, t: &Rc<str>, display: bool) -> Rc<str> {
+        let p = self.parsed();
+        let all = crate::settings::formula_numbers();
+        let f = FORMULAS.with_borrow_mut(|c| {
+            if let Some((q, a, f)) = c.as_ref()
+                && Rc::ptr_eq(q, &p)
+                && *a == all
+            {
+                return f.clone();
+            }
+            let (b, numbers) = formulas::of(&p, all);
+            let f = Rc::new(Formulas { at: b.iter().enumerate().map(|(i, s)| (Rc::as_ptr(s) as *const u8, i)).collect(), numbers });
+            *c = Some((p.clone(), all, f.clone()));
+            f
+        });
+        let shown = if display { f.at.get(&(Rc::as_ptr(t) as *const u8)).and_then(|&i| f.numbers.shown[i].as_deref()) } else { None };
+        let s = formulas::prepare(t, shown, &f.numbers.labels);
+        if *s == **t { t.clone() } else { s.into() }
+    }
+
     fn host(&self) -> Option<Rc<dyn Host>> {
         self.host.borrow().as_ref()?.upgrade()
     }
@@ -239,7 +334,13 @@ impl Core {
     fn indent(&self, l: &Line) -> f64 {
         let s = self.size.get();
         let code = if matches!(l.kind, Kind::Code { .. } | Kind::Fence { .. } | Kind::Meta) { 0.9 } else { 0.0 };
-        s * (f64::from(l.depth.min(12)) * 1.65 + f64::from(l.quote.min(12)) * 1.2 + code)
+        s * (f64::from(l.depth.min(12)) * 1.65 + f64::from(l.quote.min(12)) * 1.2 + code) + self.numbers(l)
+    }
+
+    /// Room at the left of a line of code for its number, when they are shown.
+    /// Three digits fit; a fourth and fifth go into the band's own margin.
+    fn numbers(&self, l: &Line) -> f64 {
+        if matches!(l.kind, Kind::Code { .. }) && !l.rtl && !self.source.get() && crate::settings::line_numbers() { (self.size.get() * catchword::code::gutter(3)).round() } else { 0.0 }
     }
 
     /// Width a line's drawings may take.
@@ -407,7 +508,7 @@ impl Core {
                 return Drawn { size: NSSize::new(w.ceil(), (f.ascender() - f.descender()).ceil()), drop: -f.descender(), what: Show::Emoji(e, own) };
             }
             What::Math(t, display) => {
-                return match draw::formula(t, *display) {
+                return match draw::formula(&self.maths(t, *display), *display) {
                     Ok(f) => {
                         let k = own * if *display { 1.18 } else { 1.1 };
                         let k = k * (room / (f.width * k)).min(1.0);
@@ -1194,6 +1295,14 @@ fn spread(natural: &[f64], least: &[f64], cap: f64) -> Vec<f64> {
     natural.iter().zip(least).map(|(n, l)| n.min(cap.max(*l)).max(n.min(READABLE)).ceil()).collect()
 }
 
+/// How many rows or columns a drag of `by` points makes of `from`, at `step`
+/// points each: one more or one fewer once the drag is past half of one,
+/// never fewer than `least` nor more than `most`.
+fn snap(from: usize, by: f64, step: f64, least: usize, most: usize) -> usize {
+    let n = if step > 0.0 { from as f64 + (by / step).round() } else { from as f64 };
+    (n.max(0.0) as usize).clamp(least, most)
+}
+
 /// How far a table `wide` across is scrolled in a frame `view` across: never past either end.
 fn clamp_shift(shift: f64, wide: f64, view: f64) -> f64 {
     shift.clamp(0.0, (wide - view).max(0.0))
@@ -1525,6 +1634,8 @@ impl Layout {
         let rect = |x: f64, y: f64, w: f64, h: f64| NSRect::new(NSPoint::new(x + o.x, y + o.y), NSSize::new(w, h));
         // The drawing above an active line belongs to the line after it.
         let last = if core.is_active(last + 1) { last + 1 } else { last };
+        // The line of code numbered last, and its number.
+        let mut numbered: Option<(usize, usize)> = None;
         for i in first..=last.min(p.lines.len().saturating_sub(1)) {
             let (l, at) = (&p.lines[i], p.starts[i]);
             if l.full == 0 && l.marker.is_none() {
@@ -1554,9 +1665,25 @@ impl Layout {
                         _ => (false, false),
                     };
                     let inset = s * 0.9;
-                    let x = left + core.indent(l) - inset;
+                    let gutter = core.numbers(l);
+                    let x = left + core.indent(l) - gutter - inset;
                     c.wash.setFill();
                     round(rect(x, y0, measure - (x - left), y1 - y0), 6.0, open, close);
+                    if gutter > 0.0 {
+                        let n = match numbered {
+                            Some((j, n)) if j + 1 == i && matches!(l.kind, Kind::Code { first: false, .. }) => Some(n + 1),
+                            _ => code_number(|j| p.lines.get(j).map(|l| l.kind), i),
+                        };
+                        if let Some(n) = n {
+                            numbered = Some((i, n));
+                            let f = font(s * catchword::code::NUMBER_SIZE, MONO);
+                            let label = n.to_string();
+                            let w = theme::text_width(&NSString::from_str(&label), &f);
+                            let y = self.baseline(at + l.prefix) - f.ascender();
+                            // Right-aligned, a little short of the code.
+                            text(&label, NSPoint::new(left + core.indent(l) - s * 0.6 - w + o.x, y + o.y), &f, &c.soft);
+                        }
+                    }
                 }
                 Kind::Meta if l.part == Part::None || core.is_active(i) => {
                     let near = |j: Option<&Line>| j.is_some_and(|n| n.kind == Kind::Meta);
@@ -1917,6 +2044,9 @@ define_class!(
             }
             if !core.quiet.get() {
                 core.record(st, &text, r, delta);
+                let old = (r.length as isize - delta).max(0) as usize;
+                let was = (core.text.borrow().clone(), core.parsed.borrow().clone());
+                *core.before.borrow_mut() = Some((was.0, was.1, r.location..r.location + old, r.location..r.location + r.length));
             }
             *core.text.borrow_mut() = text.into();
             let old = std::mem::replace(&mut *core.parsed.borrow_mut(), new);
@@ -1935,6 +2065,7 @@ define_class!(
         fn changed(&self, n: &NSNotification) {
             if let Some(v) = n.object().and_then(|o| o.downcast::<TextView>().ok()) {
                 v.refresh();
+                v.renumber();
                 v.type_at_end();
                 if let Some(h) = self.ivars().host() {
                     h.changed();
@@ -2165,6 +2296,8 @@ define_class!(
         fn draw(&self, r: NSRect) {
             // SAFETY: the same call, passed on.
             let _: () = unsafe { msg_send![super(self), drawRect: r] };
+            self.draw_corner();
+            self.draw_peek();
         }
 
         #[unsafe(method(beginPageInRect:atPlacement:))]
@@ -2205,8 +2338,12 @@ define_class!(
                 self.press(ch, r);
                 return;
             }
+            if let Some(h) = self.corner().filter(|h| on_corner(h, at)) {
+                self.drag_corner(h, at);
+                return;
+            }
             if e.modifierFlags().contains(NSEventModifierFlags::Command)
-                && let Some(u) = self.link_at(at)
+                && let Some(u) = self.link_at(at).or_else(|| self.diagram_link_at(at))
                 && let Some(h) = core.host()
             {
                 h.follow(&u);
@@ -2295,6 +2432,21 @@ define_class!(
             unsafe { msg_send![super(self), selectAll: s] }
         }
 
+        #[unsafe(method(findPattern:))]
+        fn find_pattern(&self, _s: Option<&AnyObject>) {
+            crate::seek::ask(self, self.mtm());
+        }
+
+        #[unsafe(method(expandSnippet:))]
+        fn expand_snippet_action(&self, _s: Option<&AnyObject>) {
+            self.expand_snippet();
+        }
+
+        #[unsafe(method(findPatternNext:))]
+        fn find_pattern_next(&self, _s: Option<&AnyObject>) {
+            crate::seek::again(self, self.mtm());
+        }
+
         #[unsafe(method(performTextFinderAction:))]
         fn find_action(&self, s: Option<&AnyObject>) {
             if self.is_long()
@@ -2328,11 +2480,24 @@ define_class!(
 
         #[unsafe(method(mouseMoved:))]
         fn mouse_moved(&self, e: &NSEvent) {
+            let at = self.convertPoint_fromView(e.locationInWindow(), None);
+            let hover = self.char_at(at).and_then(|ch| {
+                let p = self.ivars().parsed();
+                let i = p.line_at(ch);
+                self.note_peek(&p, i, ch - p.starts[i], true)
+            });
+            if hover.is_some() || self.ivars().peek.borrow().as_ref().is_some_and(|k| k.pointer) {
+                self.set_peek(hover.or_else(|| self.wanted_peek()));
+            }
+            if self.corner().is_some_and(|h| on_corner(&h, at)) {
+                NSCursor::crosshairCursor().set();
+                return;
+            }
             if self.box_at(self.convertPoint_fromView(e.locationInWindow(), None)).is_some() {
                 NSCursor::arrowCursor().set();
                 return;
             }
-            if self.contents_at(self.convertPoint_fromView(e.locationInWindow(), None)).is_some() {
+            if self.contents_at(at).is_some() || self.diagram_link_at(at).is_some() {
                 NSCursor::pointingHandCursor().set();
                 return;
             }
@@ -2422,7 +2587,9 @@ define_class!(
 
         #[unsafe(method(newTable:))]
         fn new_table(&self, _s: Option<&AnyObject>) {
-            self.command(catchword::edit::Cmd::NewTable(3, 3), "Table");
+            if let Some((rows, columns)) = crate::window::ask_table_size(self.mtm()) {
+                self.command(catchword::edit::Cmd::NewTable(rows, columns), "Table");
+            }
         }
 
         #[unsafe(method(selectStyled:))]
@@ -2475,6 +2642,11 @@ define_class!(
             self.copy_as(Copy::Code);
         }
 
+        #[unsafe(method(copyCSV:))]
+        fn copy_csv(&self, _s: Option<&AnyObject>) {
+            self.copy_as(Copy::Csv);
+        }
+
         #[unsafe(method(pastePlain:))]
         fn paste_plain(&self, _s: Option<&AnyObject>) {
             // SAFETY: the type name is a constant exported by AppKit.
@@ -2498,8 +2670,9 @@ define_class!(
                 }
                 Some(a) if a == sel!(performTextFinderAction:) && self.is_long() => self.ivars().search.borrow().as_ref().is_some_and(|f| f.finder.validateAction(NSTextFinderAction(i.tag()))),
                 Some(a) if a == sel!(copyCode:) => self.code_here().is_some(),
-                Some(a) if [sel!(makeLink:), sel!(newTable:), sel!(frontMatter:), sel!(pastePlain:)].contains(&a) => self.isEditable(),
-                Some(a) if [sel!(selectStyled:), sel!(tickLine:)].contains(&a) => true,
+                Some(a) if a == sel!(copyCSV:) => self.in_table(),
+                Some(a) if [sel!(makeLink:), sel!(newTable:), sel!(frontMatter:), sel!(pastePlain:), sel!(expandSnippet:)].contains(&a) => self.isEditable(),
+                Some(a) if [sel!(selectStyled:), sel!(tickLine:), sel!(findPattern:), sel!(findPatternNext:)].contains(&a) => true,
                 // SAFETY: the same call, passed on.
                 _ => unsafe { msg_send![super(self), validateMenuItem: i] },
             }
@@ -3331,6 +3504,7 @@ impl TextView {
             Some((o, a)) => (o, a),
             None => {
                 core.edited.set(None);
+                self.set_peek(self.wanted_peek());
                 return;
             }
         };
@@ -3368,6 +3542,7 @@ impl TextView {
             moved.into_iter().for_each(|r| self.invalidate(&p, r));
             self.redraw();
         }
+        self.set_peek(self.wanted_peek());
     }
 
     fn relayout(&self, p: &Parsed, lines: Range<usize>) {
@@ -3547,10 +3722,12 @@ impl TextView {
     /// Shows the marks of the line the cursor is in and hides the last one's.
     fn update_active(&self) {
         let core = self.ivars();
+        self.corner_moved();
         // While an edit is under way, `refresh` follows and does this.
         if core.tracking.get() || core.styled.borrow().is_some() || self.composing() {
             return;
         }
+        self.set_peek(self.wanted_peek());
         let new = self.wanted_active(self.sel());
         let old = core.active.replace(new);
         let (was, now) = (core.cell.replace(self.wanted_cell(self.sel())), core.cell.get());
@@ -3586,6 +3763,11 @@ impl TextView {
     /// marks again. A cursor that stands inside a mark that is still hidden is
     /// moved to the nearer edge of it; anywhere else it stays where it is.
     pub fn settle_caret(&self) {
+        // `jump` and `shift` style the cursor's line while the page is still
+        // moving. A long file is not drawn then, so the marks can stay hidden
+        // even though the line is already the active one. Forget that and look
+        // again, now that the page may be drawn.
+        self.ivars().active.set(None);
         self.update_active();
         let core = self.ivars();
         let sel = self.sel();
@@ -3635,6 +3817,34 @@ impl TextView {
             return self.change(at..at + r.length, new, name);
         }
         self.edit_here(r, new, name)
+    }
+
+    /// Puts in order the numbers of the lists the last change touched, as
+    /// part of the same step.
+    fn renumber(&self) {
+        let core = self.ivars();
+        let Some((was_text, was_p, was, now)) = core.before.take() else { return };
+        if core.renumbering.get() || self.composing() {
+            return;
+        }
+        let (text, p) = (core.text.borrow().clone(), core.parsed());
+        let (old, new): (Vec<u16>, Vec<u16>) = (was_text.encode_utf16().collect(), text.encode_utf16().collect());
+        let fixes = catchword::numbers::after((&old, &was_p), (&new, &p), was, now);
+        if fixes.is_empty() {
+            return;
+        }
+        let sel = self.sel();
+        let shift = |at: usize| {
+            let by: isize = fixes.iter().filter(|(r, _)| r.end <= at).map(|(r, n)| n.len() as isize - r.len() as isize).sum();
+            (at as isize + by).max(0) as usize
+        };
+        let (a, z) = (shift(sel.location), shift(sel.location + sel.length));
+        // One change however many numbers, so a long list is quick.
+        let Some((r, n)) = catchword::numbers::batch(&new, &fixes) else { return };
+        core.renumbering.set(true);
+        self.edit_here(NSRange::new(r.start, r.len()), &n, None);
+        core.renumbering.set(false);
+        self.setSelectedRange(NSRange::new(a, z.max(a) - a));
     }
 
     pub fn edit_here(&self, r: NSRange, new: &str, name: Option<&str>) -> bool {
@@ -3708,6 +3918,11 @@ impl TextView {
 
     /// The drawing at a point: its line, its number there, and itself.
     fn object_at(&self, at: NSPoint) -> Option<(usize, usize, Object)> {
+        self.object_place_at(at).map(|(i, n, o, _)| (i, n, o))
+    }
+
+    /// The drawing at a point, with where the point is on it, from its top left.
+    fn object_place_at(&self, at: NSPoint) -> Option<(usize, usize, Object, NSRect)> {
         let (lm, o, p) = (self.layout(), self.textContainerOrigin(), self.ivars().parsed());
         if lm.length() == 0 {
             return None;
@@ -3716,9 +3931,19 @@ impl TextView {
         let i = self.line_near(q)?;
         // The drawing above an active line is nearest to the line before it.
         [Some(i), Some(i + 1).filter(|j| *j < p.lines.len())].into_iter().flatten().find_map(|i| {
-            let (n, _) = lm.places(&p, i).into_iter().find(|(_, r)| q.x >= r.origin.x && q.x < r.origin.x + r.size.width && q.y >= r.origin.y && q.y < r.origin.y + r.size.height)?;
-            Some((i, n, p.lines[i].objects[n].clone()))
+            let (n, r) = lm.places(&p, i).into_iter().find(|(_, r)| q.x >= r.origin.x && q.x < r.origin.x + r.size.width && q.y >= r.origin.y && q.y < r.origin.y + r.size.height)?;
+            Some((i, n, p.lines[i].objects[n].clone(), NSRect::new(NSPoint::new(q.x - r.origin.x, q.y - r.origin.y), r.size)))
         })
+    }
+
+    /// The link in a diagram at a point.
+    fn diagram_link_at(&self, at: NSPoint) -> Option<Rc<str>> {
+        let (_, _, o, r) = self.object_place_at(at)?;
+        let What::Diagram(lang, t) = &o.what else { return None };
+        let core = self.ivars();
+        let d = draw::diagram(lang, t, if core.paper.get() { core.night.get() } else { theme::dark() }).ok()?;
+        let (x, y) = (r.origin.x * d.size.width / r.size.width.max(1.0), r.origin.y * d.size.height / r.size.height.max(1.0));
+        catchword::diagram::link_at(&d.links, x, y).map(Rc::from)
     }
 
     /// A picture was read. Lays the text out again if its size was not known.
@@ -3781,6 +4006,154 @@ impl TextView {
         Some(p.line_at(lm.characterIndexForGlyphAtIndex(g)))
     }
 
+    /// What the preview shows, for test scripts.
+    #[cfg(feature = "dev")]
+    pub fn peek_said(&self) -> String {
+        let Some(k) = self.ivars().peek.borrow().clone() else { return "no preview".into() };
+        let what = match &k.what {
+            Peeked::Note(w) => format!("note {w:?}"),
+            Peeked::Maths(t, d) => draw::formula(&self.ivars().maths(t, *d), *d).map_or_else(|e| peek::mistake(&e), |_| format!("maths {t:?}")),
+        };
+        format!("{what} keep={:?} pointer={}", k.keep, k.pointer)
+    }
+
+    /// The character under a point, when the point is on it.
+    fn char_at(&self, at: NSPoint) -> Option<usize> {
+        let (lm, o) = (self.layout(), self.textContainerOrigin());
+        let tc = lm.container()?;
+        let q = NSPoint::new(at.x - o.x, at.y - o.y);
+        let g = lm.glyphIndexForPoint_inTextContainer(q, &tc);
+        let r = lm.boundingRectForGlyphRange_inTextContainer(NSRange::new(g, 1), &tc);
+        let on = q.x >= r.origin.x && q.x < r.origin.x + r.size.width && q.y >= r.origin.y && q.y < r.origin.y + r.size.height;
+        on.then(|| lm.characterIndexForGlyphAtIndex(g))
+    }
+
+    /// The preview the cursor asks for: the words of the footnote it is on, or
+    /// the formula it is in.
+    fn wanted_peek(&self) -> Option<Peek> {
+        let core = self.ivars();
+        let sel = self.sel();
+        if sel.length > 0 || self.composing() {
+            return None;
+        }
+        let p = core.parsed();
+        let i = p.line_at(sel.location);
+        let rel = sel.location.checked_sub(*p.starts.get(i)?)?;
+        if let Some(n) = self.note_peek(&p, i, rel, false) {
+            return Some(n);
+        }
+        // A formula that is drawn in place needs no preview.
+        if !core.source.get() && !core.is_active(i) {
+            return None;
+        }
+        let t = p.together(i);
+        // A block of maths is held by its first line, wherever the cursor is in it.
+        let (t_src, display, range) = peek::maths_at(&p.lines[t.start].objects, if t.start == i { rel } else { p.lines[t.start].prefix })?;
+        let at = p.starts[t.start] + range.start;
+        Some(Peek { what: Peeked::Maths(t_src, display), keep: self.span_of(p.starts[t.start]..p.starts[t.end - 1] + p.lines[t.end - 1].len.max(1))?, x: self.left_of(at), pointer: false })
+    }
+
+    /// The footnote whose reference holds `rel` in line `i`, with its words.
+    fn note_peek(&self, p: &Parsed, i: usize, rel: usize, pointer: bool) -> Option<Peek> {
+        let l = p.lines.get(i)?;
+        let on = |r: &Range<usize>| if pointer { r.contains(&rel) } else { r.start <= rel && rel <= r.end };
+        let (r, name) = l.runs.iter().find_map(|r| r.link.as_deref().and_then(peek::note_name).filter(|_| on(&r.range)).map(|n| (r.range.clone(), n.to_owned())))?;
+        let words = peek::note_words(&self.text(), &name).unwrap_or_else(|| "That footnote has no text.".into());
+        let at = p.starts[i] + r.start;
+        let keep = if pointer { self.span_of(at..p.starts[i] + r.end)? } else { self.span_of(p.starts[i]..p.starts[i] + l.len.max(1))? };
+        Some(Peek { what: Peeked::Note(words), keep, x: self.left_of(at), pointer })
+    }
+
+    /// The top and bottom of the lines a stretch of characters is laid out on.
+    fn span_of(&self, r: Range<usize>) -> Option<(f64, f64)> {
+        let rs = self.rects(r);
+        let top = rs.iter().map(|r| r.origin.y).reduce(f64::min)?;
+        let bottom = rs.iter().map(|r| r.origin.y + r.size.height).reduce(f64::max)?;
+        Some((top, bottom))
+    }
+
+    fn left_of(&self, ch: usize) -> f64 {
+        self.rects(ch..ch + 1).first().map_or(self.textContainerOrigin().x, |r| r.origin.x)
+    }
+
+    /// Shows a new preview, and says it to VoiceOver when the cursor brought it.
+    fn set_peek(&self, new: Option<Peek>) {
+        let core = self.ivars();
+        if *core.peek.borrow() == new {
+            return;
+        }
+        let old = core.peek.replace(new.clone());
+        self.setNeedsDisplayInRect(self.visibleRect());
+        let spoken = |k: &Option<Peek>| {
+            k.as_ref().filter(|k| !k.pointer).and_then(|k| match &k.what {
+                Peeked::Note(w) => Some(format!("Footnote: {w}")),
+                Peeked::Maths(t, d) => draw::formula(&core.maths(t, *d), *d).err().map(|e| peek::mistake(&e)),
+            })
+        };
+        if let Some(s) = spoken(&new).filter(|s| Some(s) != spoken(&old).as_ref()) {
+            self.announce(&s);
+        }
+    }
+
+    /// The preview, in a box beside the lines it is about and never over them.
+    fn draw_peek(&self) {
+        let core = self.ivars();
+        // Never on paper, in a picture of the page or in print.
+        if core.paper.get() || !NSGraphicsContext::currentContextDrawingToScreen() {
+            return;
+        }
+        let Some(k) = core.peek.borrow().clone() else { return };
+        let (s, c, seen) = (core.size.get(), colors(), self.visibleRect());
+        let pad = (s * 0.5).round();
+        let room = (seen.size.width - s * 2.0).min(s * 32.0).max(s * 4.0);
+        let f = font(s * 0.82, TEXT);
+        let line_h = (f.ascender() - f.descender() + f.leading()).ceil();
+        let lines = |t: &str| peek::wrap(t, room - pad * 2.0, |x| theme::text_width(&NSString::from_str(x), &f));
+        // What goes in the box, and its size inside the padding.
+        let (shape, words, ink, size) = match &k.what {
+            Peeked::Maths(t, d) => match draw::formula(&self.ivars().maths(t, *d), *d) {
+                Ok(m) => {
+                    let n = s * if *d { 1.18 } else { 1.1 };
+                    let n = n.min((room - pad * 2.0) / m.width.max(0.01));
+                    let size = NSSize::new(m.width * n, (m.height + m.depth) * n);
+                    (Some((m, n)), Vec::new(), c.ink.clone(), size)
+                }
+                Err(e) => {
+                    let w = lines(&peek::mistake(&e));
+                    (None, w.clone(), c.red.clone(), self.words_size(&w, &f, line_h))
+                }
+            },
+            Peeked::Note(t) => {
+                let w = lines(t);
+                (None, w.clone(), c.ink.clone(), self.words_size(&w, &f, line_h))
+            }
+        };
+        let (w, h) = ((size.width + pad * 2.0).ceil(), (size.height + pad * 2.0).ceil());
+        let y = peek::place(k.keep.0, k.keep.1, h, (seen.origin.y, seen.origin.y + seen.size.height), (s * 0.3).round());
+        let x = k.x.min(seen.origin.x + seen.size.width - w - s * 0.5).max(seen.origin.x + s * 0.5);
+        let r = NSRect::new(NSPoint::new(x, y), NSSize::new(w, h));
+        c.paper.setFill();
+        let path = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(r, 6.0, 6.0);
+        path.fill();
+        c.soft.setStroke();
+        path.setLineWidth(1.0);
+        path.stroke();
+        let inside = NSPoint::new(x + pad, y + pad);
+        match shape {
+            Some((m, n)) => m.draw(inside, n, &ink),
+            None => {
+                for (j, l) in words.iter().enumerate() {
+                    text(l, NSPoint::new(inside.x, inside.y + line_h * j as f64), &f, &ink);
+                }
+            }
+        }
+    }
+
+    fn words_size(&self, lines: &[String], f: &NSFont, line_h: f64) -> NSSize {
+        let w = lines.iter().map(|l| theme::text_width(&NSString::from_str(l), f)).fold(0.0, f64::max);
+        NSSize::new(w.ceil(), line_h * lines.len() as f64)
+    }
+
     fn link_at(&self, at: NSPoint) -> Option<Rc<str>> {
         let (lm, o, p) = (self.layout(), self.textContainerOrigin(), self.ivars().parsed());
         let tc = lm.container()?;
@@ -3789,6 +4162,119 @@ impl TextView {
         let i = p.line_at(ch);
         let rel = ch - p.starts[i];
         p.lines[i].runs.iter().find(|r| r.range.contains(&rel)).and_then(|r| r.link.clone())
+    }
+
+    /// The table that holds the cursor, for the handle at its far corner.
+    fn corner(&self) -> Option<Corner> {
+        let core = self.ivars();
+        if !self.isEditable() || core.source.get() || self.is_long() || core.wide.get().is_some() {
+            return None;
+        }
+        let p = core.parsed();
+        let line = p.line_at(self.sel().location);
+        let (t, g) = core.geo(line)?;
+        let g = &t[g];
+        let (rows, columns) = catchword::edit::table_size(&p, line)?;
+        let lm = self.layout();
+        let o = self.textContainerOrigin();
+        let mut x0 = g.x.iter().copied().fold(f64::MAX, f64::min);
+        let mut x1 = g.x.iter().zip(&g.w).map(|(x, w)| x + w).fold(x0, f64::max);
+        if g.scrolls() {
+            (x0, x1) = (x0.max(g.left), x1.min(g.left + g.view));
+        }
+        let last = g.lines.end - 1;
+        let top = lm.frag(p.starts[g.lines.start]).origin.y + o.y;
+        let bottom = lm.row_bottom(p.starts[last], &p.lines[last], core.pad()) + o.y;
+        // Narrow columns would turn a small move into many; a step is never under 60 pt.
+        let column = (g.w.iter().sum::<f64>() / columns.max(1) as f64).max(60.0);
+        let row = ((bottom - top) / (rows + 1) as f64).max(1.0);
+        Some(Corner { left: x0 + o.x, right: x1 + o.x, top, bottom, column, row, size: (rows, columns), rtl: g.rtl })
+    }
+
+    /// The middle of the handle at the corner of the table with the cursor, and
+    /// that table's size, for scripts.
+    pub fn corner_at(&self) -> Option<(NSPoint, (usize, usize))> {
+        self.corner().map(|h| {
+            let r = corner_rect(&h);
+            (NSPoint::new(r.origin.x + r.size.width / 2.0, r.origin.y + r.size.height / 2.0), h.size)
+        })
+    }
+
+    /// Redraws where the corner was and where it is now.
+    fn corner_moved(&self) {
+        let now = self.corner().map(|h| corner_rect(&h));
+        if let Some(r) = self.ivars().corner.replace(now) {
+            self.setNeedsDisplayInRect(r);
+        }
+        if let Some(r) = now {
+            self.setNeedsDisplayInRect(r);
+        }
+    }
+
+    /// The handle at a table's corner, and while it is dragged, the size it will take.
+    fn draw_corner(&self) {
+        let core = self.ivars();
+        let Some(h) = self.corner() else { return };
+        let c = colors();
+        c.soft.setFill();
+        NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(corner_rect(&h), 2.0, 2.0).fill();
+        let Some((rows, columns)) = core.sizing.get() else { return };
+        let grow = |now: f64, to: usize, was: usize, step: f64| (now + (to as f64 - was as f64) * step).max(step);
+        let w = grow(h.right - h.left, columns, h.size.1, h.column);
+        let x = if h.rtl { h.right - w } else { h.left };
+        let r = NSRect::new(NSPoint::new(x, h.top), NSSize::new(w, grow(h.bottom - h.top, rows, h.size.0, h.row)));
+        c.red.setStroke();
+        let path = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(r, 3.0, 3.0);
+        path.setLineWidth(1.5);
+        path.stroke();
+        let f = font(core.size.get() * 0.75, TEXT);
+        let words = format!("{columns} × {}", rows + 1);
+        text(&words, NSPoint::new(if h.rtl { x } else { x + w - theme::text_width(&NSString::from_str(&words), &f) }, r.origin.y + r.size.height + 4.0), &f, &c.red);
+    }
+
+    /// Follows the pointer from press to release on a table's corner, and
+    /// gives the table the size it was let go at, as one change.
+    fn drag_corner(&self, h: Corner, from: NSPoint) {
+        let core = self.ivars();
+        let Some(w) = self.window() else { return };
+        let mut size = h.size;
+        loop {
+            core.sizing.set(Some(size));
+            self.setNeedsDisplayInRect(self.visibleRect());
+            let mask = NSEventMask::LeftMouseUp | NSEventMask::LeftMouseDragged;
+            let Some(e) = w.nextEventMatchingMask(mask) else { break };
+            let q = self.convertPoint_fromView(e.locationInWindow(), None);
+            let dx = if h.rtl { from.x - q.x } else { q.x - from.x };
+            size = (snap(h.size.0, q.y - from.y, h.row, 0, 500), snap(h.size.1, dx, h.column, 1, 60));
+            if e.r#type() == NSEventType::LeftMouseUp {
+                break;
+            }
+        }
+        core.sizing.set(None);
+        self.setNeedsDisplayInRect(self.visibleRect());
+        if size != h.size {
+            self.resize_table(size.0, size.1);
+        }
+    }
+
+    /// Makes the table with the cursor a new size, asking first if a cell with
+    /// something in it would go.
+    pub fn resize_table(&self, rows: usize, columns: usize) -> bool {
+        let p = self.parsed();
+        let line = p.line_at(self.sel().location);
+        if catchword::edit::resize_drops(&self.text(), &p, line, rows, columns) {
+            let a = NSAlert::new(self.mtm());
+            a.setMessageText(ns_string!("Take away cells with something in them?"));
+            a.setInformativeText(ns_string!("The rows and columns that go are not all empty."));
+            a.addButtonWithTitle(ns_string!("Take Away"));
+            a.addButtonWithTitle(ns_string!("Cancel"));
+            if a.runModal() != NSAlertFirstButtonReturn {
+                return false;
+            }
+        }
+        let done = self.command(catchword::edit::Cmd::Resize { rows, columns }, "Table Size");
+        self.corner_moved();
+        done
     }
 
     /// Follows the pointer from press to release on a checkbox.
@@ -4221,6 +4707,24 @@ impl TextView {
         (0..p.lines.len()).flat_map(|i| lm.boxes(&p, i)).map(|(ch, _, r)| (ch, NSPoint::new(r.origin.x + o.x + r.size.width / 2.0, r.origin.y + o.y + r.size.height / 2.0))).collect()
     }
 
+    /// The middle of each link in a diagram on the page, with where it leads.
+    pub fn diagram_links(&self) -> Vec<(NSPoint, Rc<str>)> {
+        let (lm, o, p) = (self.layout(), self.textContainerOrigin(), self.ivars().parsed());
+        let core = self.ivars();
+        let mut out = Vec::new();
+        for i in 0..p.lines.len() {
+            for (n, r) in lm.places(&p, i) {
+                let What::Diagram(lang, t) = &p.lines[i].objects[n].what else { continue };
+                let Ok(d) = draw::diagram(lang, t, if core.paper.get() { core.night.get() } else { theme::dark() }) else { continue };
+                let k = r.size.width / d.size.width;
+                for ([x, y, w, h], to) in &d.links {
+                    out.push((NSPoint::new(o.x + r.origin.x + (x + w / 2.0) * k, o.y + r.origin.y + (y + h / 2.0) * k), Rc::from(&**to)));
+                }
+            }
+        }
+        out
+    }
+
     pub fn point_of(&self, ch: usize) -> NSPoint {
         let (lm, o) = (self.layout(), self.textContainerOrigin());
         let f = lm.frag(ch);
@@ -4242,7 +4746,7 @@ fn right_click(sel: std::ops::Range<usize>, at: usize, selected: &str) -> std::o
 
 #[cfg(test)]
 mod tests {
-    use super::{READABLE, bare_end, blank_height, carry, cell_at, clamp_shift, fit, reveal, right_click, spread};
+    use super::{READABLE, bare_end, blank_height, carry, cell_at, clamp_shift, fit, reveal, right_click, snap, spread};
 
     #[test]
     fn a_right_click_beside_a_line_puts_the_cursor_at_its_end() {
@@ -4311,6 +4815,18 @@ mod tests {
         let w = spread(&[90.0], &[30.0], 300.0);
         assert_eq!(w, vec![90.0]);
         assert_eq!(spread(&[200.0], &[40.0], 50.0), vec![READABLE]);
+    }
+
+    #[test]
+    fn a_dragged_corner_snaps_to_whole_rows_and_columns_within_limits() {
+        assert_eq!(snap(3, 0.0, 80.0, 1, 50), 3);
+        assert_eq!(snap(3, 39.0, 80.0, 1, 50), 3);
+        assert_eq!(snap(3, 41.0, 80.0, 1, 50), 4);
+        assert_eq!(snap(3, 250.0, 80.0, 1, 50), 6);
+        assert_eq!(snap(3, -130.0, 80.0, 1, 50), 1);
+        assert_eq!(snap(3, -1e4, 80.0, 0, 50), 0);
+        assert_eq!(snap(3, 1e6, 80.0, 1, 50), 50);
+        assert_eq!(snap(2, 500.0, 0.0, 1, 50), 2);
     }
 
     #[test]

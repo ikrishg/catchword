@@ -162,6 +162,47 @@ fn step(cmd: &str, rest: &str) -> f64 {
             click(at);
         }
         "click" => click(v.point_of(n()[0] as usize)),
+        "follow" => {
+            // Follows a link as a click on it would; a test build only says where it leads.
+            crate::editor::Host::follow(&*p, rest);
+        }
+        "diagramlinks" => {
+            // Says each link in the diagrams, and presses the one asked for with Command.
+            let all = v.diagram_links();
+            for (at, to) in &all {
+                println!("diagram link {to} at {:.0},{:.0}", at.x, at.y);
+            }
+            if let Some((at, _)) = n().first().and_then(|k| all.get(*k as usize)) {
+                v.scrollRectToVisible(NSRect::new(NSPoint::new(at.x - 5.0, at.y - 40.0), NSSize::new(10.0, 80.0)));
+                let q = v.convertPoint_toView(*at, None);
+                let down = |t| {
+                    NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                        t,
+                        q,
+                        NSEventModifierFlags::Command,
+                        NSProcessInfo::processInfo().systemUptime(),
+                        w.windowNumber(),
+                        None,
+                        0,
+                        1,
+                        1.0,
+                    )
+                    .unwrap()
+                };
+                app.postEvent_atStart(&down(NSEventType::LeftMouseUp), false);
+                v.mouseDown(&down(NSEventType::LeftMouseDown));
+            }
+        }
+        "corner" => println!("corner {:?}", v.corner_at().map(|(p, size)| ((p.x.round(), p.y.round()), size))),
+        "dragcorner" => {
+            // Presses the corner of the table with the cursor and lets go `dx` and `dy` from it.
+            let Some((at, _)) = v.corner_at() else { return 0.0 };
+            let d = n();
+            let to = v.convertPoint_toView(NSPoint::new(at.x + d[0], at.y + d[1]), None);
+            app.postEvent_atStart(&mouse(w, NSEventType::LeftMouseDragged, to), false);
+            app.postEvent_atStart(&mouse(w, NSEventType::LeftMouseUp, to), false);
+            v.mouseDown(&mouse(w, NSEventType::LeftMouseDown, v.convertPoint_toView(at, None)));
+        }
         "clickon" => {
             let t = v.text();
             let i = t.find(rest).unwrap();
@@ -242,6 +283,7 @@ fn step(cmd: &str, rest: &str) -> f64 {
             v.reach(a..a);
             v.choose(a, a + k);
         }
+        "peek" => println!("{}", v.peek_said()),
         "chosen" => println!("chosen {:?} of {} agrees={}", v.chosen(), v.units(), v.agrees()),
         "heads" => println!("{} headings, last {:?}", v.head_count(), v.head(v.head_count().wrapping_sub(1))),
         "goheading" => p.go_to(n()[0] as usize),
@@ -635,8 +677,27 @@ fn step(cmd: &str, rest: &str) -> f64 {
         }
         "settings" => crate::settings::show(mtm),
         "save" => println!("saved {}", p.save()),
+        "pattern" => {
+            // Find with Pattern without its panel: `pattern case,words,regex
+            // query` selects the next match, `... query => with` replaces
+            // them all; `-` for no switches. `\n` in either is a line break.
+            let (flags, q) = rest.split_once(' ').unwrap_or((rest, ""));
+            let how = catchword::pattern::How { case: flags.contains("case"), words: flags.contains("words"), regex: flags.contains("regex") };
+            let q = q.replace("\\n", "\n");
+            match q.split_once(" => ") {
+                Some((q, with)) => println!("pattern all {:?}, chosen {:?}", crate::seek::replace_all(v, q, with, how), v.chosen()),
+                None => println!("pattern find {:?}, chosen {:?}", crate::seek::find(v, &q, how, false), v.chosen()),
+            }
+        }
         "dump" => std::fs::write(rest, v.whole().whole()).unwrap(),
         "text" => println!("{:?}", v.whole().whole()),
+        "encoding" => {
+            // `encoding Name` reopens as that, as the File menu does.
+            if !rest.is_empty() {
+                p.reopen_as(rest);
+            }
+            println!("encoding {}", p.encoding().name());
+        }
         "paste" => {
             let none = None::<&objc2::runtime::AnyObject>;
             // SAFETY: the view answers both, as it does from the menu.
