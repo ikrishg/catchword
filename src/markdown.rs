@@ -58,6 +58,25 @@ pub enum Kind {
 
 pub const ALERTS: [&str; 5] = ["Note", "Tip", "Important", "Warning", "Caution"];
 
+/// The number of a line of code in its block, from 1; none for other lines.
+/// Only drawn: the text of the file has no numbers in it.
+pub fn code_number(kinds: impl Fn(usize) -> Option<Kind>, i: usize) -> Option<usize> {
+    let mut n = 1;
+    let mut j = i;
+    loop {
+        match kinds(j)? {
+            Kind::Code { first: true, .. } => return Some(n),
+            Kind::Code { .. } if j > 0 && matches!(kinds(j - 1), Some(Kind::Code { .. })) => {
+                j -= 1;
+                n += 1;
+            }
+            Kind::Code { .. } => return Some(n),
+            _ if j == i => return None,
+            _ => return Some(n),
+        }
+    }
+}
+
 /// What to read beyond GitHub's Markdown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Extras {
@@ -1961,6 +1980,16 @@ mod tests {
         assert_eq!(p.lines[2].kind, Kind::Fence { open: false });
         assert_eq!((p.lines[4].quote, p.lines[5].quote), (1, 2));
         assert_eq!(p.lines[10].prefix, 2);
+    }
+
+    #[test]
+    fn code_lines_are_numbered_in_their_block() {
+        let p = parse("```rust\na\nb\n\nc\n```\n\n```\nx\n```\n\n    y\n    z\n");
+        let n = |i: usize| code_number(|j| p.lines.get(j).map(|l| l.kind), i);
+        let all: Vec<_> = (0..p.lines.len()).map(n).collect();
+        assert_eq!(all[..6], [None, Some(1), Some(2), Some(3), Some(4), None]);
+        assert_eq!(all[7..10], [None, Some(1), None]);
+        assert_eq!(all[11..13], [Some(1), Some(2)]);
     }
 
     #[test]

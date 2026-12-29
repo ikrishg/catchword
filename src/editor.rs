@@ -279,7 +279,13 @@ impl Core {
     fn indent(&self, l: &Line) -> f64 {
         let s = self.size.get();
         let code = if matches!(l.kind, Kind::Code { .. } | Kind::Fence { .. } | Kind::Meta) { 0.9 } else { 0.0 };
-        s * (f64::from(l.depth.min(12)) * 1.65 + f64::from(l.quote.min(12)) * 1.2 + code)
+        s * (f64::from(l.depth.min(12)) * 1.65 + f64::from(l.quote.min(12)) * 1.2 + code) + self.numbers(l)
+    }
+
+    /// Room at the left of a line of code for its number, when they are shown.
+    /// Three digits fit; a fourth and fifth go into the band's own margin.
+    fn numbers(&self, l: &Line) -> f64 {
+        if matches!(l.kind, Kind::Code { .. }) && !l.rtl && !self.source.get() && crate::settings::line_numbers() { (self.size.get() * catchword::code::gutter(3)).round() } else { 0.0 }
     }
 
     /// Width a line's drawings may take.
@@ -1573,6 +1579,8 @@ impl Layout {
         let rect = |x: f64, y: f64, w: f64, h: f64| NSRect::new(NSPoint::new(x + o.x, y + o.y), NSSize::new(w, h));
         // The drawing above an active line belongs to the line after it.
         let last = if core.is_active(last + 1) { last + 1 } else { last };
+        // The line of code numbered last, and its number.
+        let mut numbered: Option<(usize, usize)> = None;
         for i in first..=last.min(p.lines.len().saturating_sub(1)) {
             let (l, at) = (&p.lines[i], p.starts[i]);
             if l.full == 0 && l.marker.is_none() {
@@ -1602,9 +1610,25 @@ impl Layout {
                         _ => (false, false),
                     };
                     let inset = s * 0.9;
-                    let x = left + core.indent(l) - inset;
+                    let gutter = core.numbers(l);
+                    let x = left + core.indent(l) - gutter - inset;
                     c.wash.setFill();
                     round(rect(x, y0, measure - (x - left), y1 - y0), 6.0, open, close);
+                    if gutter > 0.0 {
+                        let n = match numbered {
+                            Some((j, n)) if j + 1 == i && matches!(l.kind, Kind::Code { first: false, .. }) => Some(n + 1),
+                            _ => code_number(|j| p.lines.get(j).map(|l| l.kind), i),
+                        };
+                        if let Some(n) = n {
+                            numbered = Some((i, n));
+                            let f = font(s * catchword::code::NUMBER_SIZE, MONO);
+                            let label = n.to_string();
+                            let w = theme::text_width(&NSString::from_str(&label), &f);
+                            let y = self.baseline(at + l.prefix) - f.ascender();
+                            // Right-aligned, a little short of the code.
+                            text(&label, NSPoint::new(left + core.indent(l) - s * 0.6 - w + o.x, y + o.y), &f, &c.soft);
+                        }
+                    }
                 }
                 Kind::Meta if l.part == Part::None || core.is_active(i) => {
                     let near = |j: Option<&Line>| j.is_some_and(|n| n.kind == Kind::Meta);
