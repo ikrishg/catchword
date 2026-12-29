@@ -20,6 +20,8 @@ thread_local! {
     static QUITTING: Cell<bool> = const { Cell::new(false) };
     /// Files closed since the start, latest last.
     static CLOSED: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+    /// Until launch restore has read Open, opening a file must not rewrite it.
+    static LAUNCHING: Cell<bool> = const { Cell::new(true) };
 }
 
 fn mtm() -> MainThreadMarker {
@@ -336,6 +338,11 @@ pub fn closed(p: &Rc<Page>) {
 
 /// The open files come back at the next start, each in its own window.
 pub fn remember() {
+    // Launch may open a file before restore reads Open. Writing then would
+    // keep only that file and lose the last saved windows.
+    if LAUNCHING.get() {
+        return;
+    }
     let files: Vec<_> = pages().iter().map(|p| NSString::from_str(&p.path().to_string_lossy())).collect();
     let sizes: Vec<_> = files.iter().map(|_| NSNumber::new_usize(1)).collect();
     // SAFETY: arrays of strings and numbers are property lists.
@@ -404,12 +411,23 @@ define_class!(
             appearance(settings().integerForKey(ns_string!("Appearance")));
             #[cfg(feature = "dev")]
             if crate::dev::start() {
+                LAUNCHING.set(false);
                 return;
             }
-            if pages().is_empty() {
-                restore();
-            }
+            // A file opened at start still opens; the last saved files come
+            // back as well, each in its own window. Restore used to run only
+            // when no page was open yet, so a start by opening a file dropped
+            // the others.
+            let started = front();
+            restore();
             open_drafts();
+            LAUNCHING.set(false);
+            remember();
+            if !cfg!(feature = "dev")
+                && let Some(p) = started
+            {
+                p.window.makeKeyAndOrderFront(None);
+            }
             if pages().is_empty() {
                 choose();
             }
