@@ -34,6 +34,9 @@ pub trait Host {
     fn step(&self);
     fn follow(&self, link: &str);
     fn go_heading(&self, h: usize);
+    fn find(&self, tag: isize);
+    fn find_shown(&self) -> bool;
+    fn hide_find(&self);
     fn drop_files(&self, urls: Vec<Retained<NSURL>>, at: usize);
     fn paste_picture(&self, png: Vec<u8>);
     fn allow_web(&self);
@@ -2488,14 +2491,9 @@ define_class!(
 
         #[unsafe(method(performTextFinderAction:))]
         fn find_action(&self, s: Option<&AnyObject>) {
-            if self.is_long()
-                && let (Some(f), Some(a)) = (&*self.ivars().search.borrow(), crate::long::action(s))
-            {
-                f.finder.performAction(a);
-                return;
+            if let (Some(h), Some(a)) = (self.ivars().host(), crate::long::action(s)) {
+                h.find(a.0);
             }
-            // SAFETY: the same call, passed on.
-            unsafe { msg_send![super(self), performTextFinderAction: s] }
         }
 
         #[unsafe(method_id(menuForEvent:))]
@@ -2546,6 +2544,13 @@ define_class!(
 
         #[unsafe(method(keyDown:))]
         fn key_down(&self, e: &NSEvent) {
+            if e.keyCode() == 53
+                && let Some(h) = self.ivars().host()
+                && h.find_shown()
+            {
+                h.hide_find();
+                return;
+            }
             if !self.ivars().engaged.replace(true) {
                 self.start_here();
             }
@@ -2707,7 +2712,7 @@ define_class!(
                     i.setTitle(&NSString::from_str(format!("{word} {}", next.as_deref().unwrap_or_default()).trim()));
                     next.is_some()
                 }
-                Some(a) if a == sel!(performTextFinderAction:) && self.is_long() => self.ivars().search.borrow().as_ref().is_some_and(|f| f.finder.validateAction(NSTextFinderAction(i.tag()))),
+                Some(a) if a == sel!(performTextFinderAction:) => true,
                 Some(a) if a == sel!(copyCode:) => self.code_here().is_some(),
                 Some(a) if a == sel!(copyCSV:) => self.in_table(),
                 Some(a) if [sel!(makeLink:), sel!(newTable:), sel!(frontMatter:), sel!(pastePlain:), sel!(expandSnippet:)].contains(&a) => self.isEditable(),
@@ -2939,8 +2944,8 @@ impl TextView {
         v.setAutomaticDataDetectionEnabled(false);
         v.setSmartInsertDeleteEnabled(false);
         v.setUsesFontPanel(false);
-        v.setUsesFindBar(true);
-        v.setIncrementalSearchingEnabled(true);
+        v.setUsesFindBar(false);
+        v.setIncrementalSearchingEnabled(false);
         v.wear();
         // SAFETY: the keys are given values of the classes AppKit documents.
         unsafe {

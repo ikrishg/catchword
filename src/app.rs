@@ -794,6 +794,13 @@ define_class!(
             }
         }
 
+        #[unsafe(method(performTextFinderAction:))]
+        fn find_action(&self, s: &NSMenuItem) {
+            if let Some(p) = front() {
+                p.find_action(s.tag());
+            }
+        }
+
         #[unsafe(method(countWords:))]
         fn count(&self, _s: Option<&AnyObject>) {
             if let Some(p) = front() {
@@ -1024,6 +1031,8 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
         let i = add(&fm, t, sel!(performTextFinderAction:), k);
         i.setTag(tag.0);
         i.setKeyEquivalentModifierMask(mask);
+        // SAFETY: the app implements the action and lives as long as the menu.
+        unsafe { i.setTarget(Some(d)) };
     }
     line(&fm);
     add(&fm, "Find with Pattern…", sel!(findPattern:), "f").setKeyEquivalentModifierMask(M::Command | M::Control | M::Option);

@@ -28,6 +28,26 @@ pub fn find(v: &TextView, query: &str, how: How, back: bool) -> Result<bool, Str
     Ok(true)
 }
 
+/// Replaces the match the selection holds, or finds the next one. False if
+/// there is none to replace or to find.
+pub fn replace(v: &TextView, query: &str, with: &str, how: How) -> Result<bool, String> {
+    if !v.isEditable() {
+        return Err("The file cannot be changed.".into());
+    }
+    let re = pattern::compile(query, how)?;
+    let text = v.whole().whole();
+    let c = v.chosen();
+    let here = pattern::all(&text, &re).into_iter().find(|m| pattern::units(&text, m.start) == c.start && pattern::units(&text, m.end) == c.end);
+    if let Some(m) = here {
+        let new = pattern::one(&text, &re, m, with, how);
+        let done = if v.is_long() { v.change(c.start..c.end, &new, Some("Replace")) } else { v.edit_here(NSRange::new(c.start, c.end - c.start), &new, Some("Replace")) };
+        if !done {
+            return Err("The file cannot be changed.".into());
+        }
+    }
+    find(v, query, how, false)
+}
+
 /// Replaces every match as one change, so one Undo puts it all back. How
 /// many there were.
 pub fn replace_all(v: &TextView, query: &str, with: &str, how: How) -> Result<usize, String> {
