@@ -1317,7 +1317,10 @@ impl Core {
         let mut r = self.row.borrow_mut();
         let cell = l.cells.partition_point(|c| c.outer.end < rel);
         let end = cell >= l.cells.len();
-        if r.line != line || r.cell > cell || (cell == 0 && rel <= r.first) || r.after.is_some() {
+        // An empty first cell has nothing to show, so its first line stands
+        // for the closing pipe. That pipe is still this row, not a new one.
+        let pipe0 = cell == 0 && l.cells.first().is_some_and(|c| rel == c.outer.end);
+        if r.line != line || r.cell > cell || (cell == 0 && rel <= r.first && !pipe0) || r.after.is_some() {
             let mut top = p.origin.y;
             if matches!(l.kind, Kind::Row(RowKind::Header)) {
                 self.table_head.set((g.lines.start, top));
