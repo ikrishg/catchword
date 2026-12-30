@@ -979,6 +979,7 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
     line(&m);
     add(&m, "Close", sel!(performClose:), "w");
     add(&m, "Close Window", sel!(closeAllTabs:), "W");
+    add(&m, "Close All", sel!(closeAll:), "w").setKeyEquivalentModifierMask(M::Command | M::Option);
     line(&m);
     add(&m, "Save", sel!(saveNow:), "s");
     add(&m, "Save As…", sel!(saveAs:), "S");

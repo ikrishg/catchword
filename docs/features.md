@@ -74,7 +74,7 @@
 |  | Changes made by another program | yes | Both sides are merged or kept |
 |  | New, Save As, Duplicate, Rename, Move | yes |  |
 |  | Open recent, reopen a closed file | yes |  |
-|  | Tabs | no | Each file opens in its own window |
+|  | Tabs | no | Each file opens in its own window. File > Close All closes every window |
 |  | Files come back at the next start | yes | Each in its own window |
 |  | Folder sidebar with tree and list | no | Files open from File > Open, Open Quickly, or a folder chosen with Open Folder |
 |  | Search in a folder | yes | Find > Search in Folder (Shift-Command-F); matching files and lines, without a sidebar |
