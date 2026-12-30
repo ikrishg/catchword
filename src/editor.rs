@@ -2811,6 +2811,11 @@ define_class!(
                 h.allow_web();
                 return;
             }
+            // A click while reading must not move the hidden insertion point.
+            // Leaving reading then keeps marks hidden unless the caret was already there.
+            if self.reading() {
+                return;
+            }
             if e.modifierFlags().contains(NSEventModifierFlags::Shift) && self.click_far(at) {
                 return;
             }
@@ -5068,6 +5073,10 @@ impl TextView {
     /// landed in. Returns the selection now, or nothing over a picture, which
     /// has a menu of its own.
     fn right_click_select(&self, e: &NSEvent) -> Option<NSRange> {
+        // A right-click while reading must not move the hidden insertion point.
+        if self.reading() {
+            return Some(self.sel());
+        }
         let at = self.convertPoint_fromView(e.locationInWindow(), None);
         if let Some((_, _, o)) = self.object_at(at)
             && matches!(o.what, What::Picture(_))
