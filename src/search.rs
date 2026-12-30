@@ -1,8 +1,10 @@
 //! Search in Folder: words, then matching files and lines.
+//! Case, whole words and a regular expression are switches.
 
 use crate::app;
 use crate::theme::{TEXT, colors, font};
 use catchword::find;
+use catchword::pattern::{self, How};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
@@ -15,7 +17,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 const ROW: f64 = 26.0;
 const WIDE: f64 = 560.0;
-const TALL: f64 = 56.0 + ROW * 12.0;
+const SWITCH: f64 = 24.0;
+const TALL: f64 = 56.0 + SWITCH + ROW * 12.0;
 
 /// A row of the results: a file, then each matching line under it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -91,11 +94,16 @@ pub struct Ivars {
     field: Retained<NSTextField>,
     list: Retained<NSTableView>,
     none: Retained<NSTextField>,
+    case: Retained<NSButton>,
+    words: Retained<NSButton>,
+    regex: Retained<NSButton>,
     found: RefCell<Vec<(PathBuf, Vec<(usize, String)>)>>,
     shown: RefCell<Vec<Hit>>,
     /// A search that has been overtaken stops when this moves on.
     turn: Arc<AtomicUsize>,
     done: Cell<bool>,
+    how: Cell<How>,
+    error: RefCell<String>,
 }
 
 define_class!(
@@ -161,6 +169,21 @@ define_class!(
             self.take(self.ivars().list.clickedRow());
         }
 
+        #[unsafe(method(huntCase:))]
+        fn case_on(&self, _s: Option<&AnyObject>) {
+            self.take_how();
+        }
+
+        #[unsafe(method(huntWords:))]
+        fn words_on(&self, _s: Option<&AnyObject>) {
+            self.take_how();
+        }
+
+        #[unsafe(method(huntRegex:))]
+        fn regex_on(&self, _s: Option<&AnyObject>) {
+            self.take_how();
+        }
+
         #[unsafe(method(canBecomeKeyWindow))]
         fn can_be_key(&self) -> bool {
             true
@@ -202,10 +225,15 @@ impl Search {
             field: NSTextField::new(mtm),
             list: NSTableView::new(mtm),
             none: NSTextField::labelWithString(ns_string!(""), mtm),
+            case: NSButton::new(mtm),
+            words: NSButton::new(mtm),
+            regex: NSButton::new(mtm),
             found: RefCell::default(),
             shown: RefCell::default(),
             turn: Arc::default(),
             done: Cell::new(true),
+            how: Cell::new(How::default()),
+            error: RefCell::new(String::new()),
         });
         let frame = NSRect::new(NSPoint::ZERO, NSSize::new(WIDE, TALL));
         let style = NSWindowStyleMask::Titled | NSWindowStyleMask::FullSizeContentView | NSWindowStyleMask::NonactivatingPanel;
@@ -230,6 +258,23 @@ impl Search {
         f.setFont(Some(&font(20.0, TEXT)));
         f.setPlaceholderString(Some(ns_string!("Search in Folder")));
         f.setFrame(NSRect::new(NSPoint::new(20.0, frame.size.height - 44.0), NSSize::new(WIDE - 40.0, 28.0)));
+        let y = frame.size.height - 44.0 - SWITCH;
+        for (b, title, name, action, x, w) in [
+            (&i.case, "Case", ns_string!("Match Case"), sel!(huntCase:), 20.0, 70.0),
+            (&i.words, "Whole Words", ns_string!("Whole Words"), sel!(huntWords:), 96.0, 120.0),
+            (&i.regex, "Regex", ns_string!("Regular Expression"), sel!(huntRegex:), 222.0, 80.0),
+        ] {
+            b.setButtonType(NSButtonType::Switch);
+            b.setTitle(&NSString::from_str(title));
+            b.setFont(Some(&font(12.0, TEXT)));
+            b.setAccessibilityLabel(Some(name));
+            b.setFrame(NSRect::new(NSPoint::new(x, y), NSSize::new(w, 20.0)));
+            // SAFETY: the panel implements the actions and lives as long as the buttons.
+            unsafe {
+                b.setTarget(Some(&q));
+                b.setAction(Some(action));
+            }
+        }
         let l = &i.list;
         let col = NSTableColumn::initWithIdentifier(NSTableColumn::alloc(mtm), ns_string!("name"));
         col.setWidth(WIDE - 34.0);
@@ -256,10 +301,15 @@ impl Search {
         none.setFont(Some(&font(15.0, TEXT)));
         none.setTextColor(Some(&colors().soft));
         none.setAlignment(NSTextAlignment::Center);
-        none.setFrame(NSRect::new(NSPoint::new(20.0, ROW * 12.0 - 60.0), NSSize::new(WIDE - 40.0, 22.0)));
+        none.setFrame(NSRect::new(NSPoint::new(20.0, ROW * 12.0 - 60.0), NSSize::new(WIDE - 40.0, 44.0)));
         none.setHidden(true);
+        none.setLineBreakMode(NSLineBreakMode::ByWordWrapping);
+        none.setMaximumNumberOfLines(2);
         if let Some(v) = q.contentView() {
             v.addSubview(f);
+            v.addSubview(&i.case);
+            v.addSubview(&i.words);
+            v.addSubview(&i.regex);
             v.addSubview(&s);
             v.addSubview(none);
         }
@@ -275,7 +325,28 @@ impl Search {
         f.setTextColor(Some(&c.ink));
         self.ivars().none.setFont(Some(&font(15.0, TEXT)));
         self.ivars().none.setTextColor(Some(&c.soft));
+        for b in [&self.ivars().case, &self.ivars().words, &self.ivars().regex] {
+            b.setFont(Some(&font(12.0, TEXT)));
+        }
         self.ivars().list.reloadData();
+    }
+
+    fn how(&self) -> How {
+        self.ivars().how.get()
+    }
+
+    fn take_how(&self) {
+        let i = self.ivars();
+        i.how.set(How { case: i.case.state() == NSControlStateValueOn, words: i.words.state() == NSControlStateValueOn, regex: i.regex.state() == NSControlStateValueOn });
+        self.look();
+    }
+
+    fn mark_how(&self) {
+        let i = self.ivars();
+        let how = i.how.get();
+        i.case.setState(if how.case { NSControlStateValueOn } else { NSControlStateValueOff });
+        i.words.setState(if how.words { NSControlStateValueOn } else { NSControlStateValueOff });
+        i.regex.setState(if how.regex { NSControlStateValueOn } else { NSControlStateValueOff });
     }
 
     fn press(&self, s: Sel) -> bool {
@@ -318,6 +389,7 @@ impl Search {
         i.shown.borrow_mut().clear();
         i.list.reloadData();
         i.done.set(false);
+        i.error.borrow_mut().clear();
         let Some(root) = app::folder() else {
             i.done.set(true);
             self.tell();
@@ -325,6 +397,13 @@ impl Search {
         };
         if words.trim().is_empty() {
             i.done.set(true);
+            self.tell();
+            return;
+        }
+        let how = i.how.get();
+        if let Err(e) = pattern::compile(words.trim(), how) {
+            i.done.set(true);
+            *i.error.borrow_mut() = e;
             self.tell();
             return;
         }
@@ -348,6 +427,7 @@ impl Search {
                     });
                 });
             };
+            let Ok(re) = pattern::compile(words.trim(), how) else { return };
             let (mut found, mut since) = (Vec::new(), std::time::Instant::now());
             for p in find::walk(&root, &old) {
                 if old() {
@@ -359,7 +439,7 @@ impl Search {
                     send(std::mem::take(&mut found), false);
                     since = std::time::Instant::now();
                 }
-                let hits = find::search_in(std::io::BufReader::new(f), words.trim(), catchword::pattern::How::default(), &old).unwrap_or_default();
+                let hits = find::search_re(std::io::BufReader::new(f), &re, &old);
                 if !hits.is_empty() {
                     found.push((p, hits));
                 }
@@ -385,7 +465,8 @@ impl Search {
 
     fn tell(&self) {
         let i = self.ivars();
-        let said = note(app::folder().is_some(), &self.words(), i.shown.borrow().len(), i.done.get(), None);
+        let err = i.error.borrow();
+        let said = note(app::folder().is_some(), &self.words(), i.shown.borrow().len(), i.done.get(), (!err.is_empty()).then_some(err.as_str()));
         i.none.setStringValue(&NSString::from_str(said.as_deref().unwrap_or_default()));
         i.none.setHidden(said.is_none());
     }
@@ -393,13 +474,14 @@ impl Search {
     fn take(&self, row: isize) {
         let hit = self.ivars().shown.borrow().get(row.max(0) as usize).cloned();
         let words = self.words();
+        let how = self.how();
         self.orderOut(None);
         let Some(hit) = hit.filter(|_| row >= 0) else { return };
         app::open(&hit.path);
         if let Some(line) = hit.line {
             let real = std::fs::canonicalize(&hit.path).unwrap_or_else(|_| hit.path.clone());
             if let Some(p) = app::pages().into_iter().find(|p| p.path() == real) {
-                p.go_line(line, words.trim());
+                p.go_line(line, words.trim(), how);
             }
         }
     }
@@ -452,6 +534,26 @@ pub fn look_for(words: &str) {
         q.ivars().field.setStringValue(&NSString::from_str(words));
         q.look();
     });
+}
+
+#[cfg(feature = "dev")]
+pub fn set_how(how: How) {
+    PANEL.with_borrow(|q| {
+        let Some(q) = q else { return };
+        q.ivars().how.set(how);
+        q.mark_how();
+        q.look();
+    });
+}
+
+#[cfg(feature = "dev")]
+pub fn said() -> String {
+    PANEL.with_borrow(|q| q.as_ref().map(|q| q.ivars().error.borrow().clone()).unwrap_or_default())
+}
+
+#[cfg(feature = "dev")]
+pub fn how() -> How {
+    PANEL.with_borrow(|q| q.as_ref().map(|q| q.how()).unwrap_or_default())
 }
 
 #[cfg(feature = "dev")]
