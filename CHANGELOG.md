@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- When a slide is split, a heading stays with the first piece of the block under it. Each piece of a split code fence is still a code block, and the words after that fence stay ordinary text (#227)
 - View > Present continues a section that is taller than the screen on the next slide, cut between blocks where it can be. File > Export > Slides as PDF does the same for the page, at a normal size, instead of shrinking the type (#184)
 - File > Open from Address… is Option-Command-L. It still asks before it fetches (#189)
 - When a long line in a code block scrolls, the copy button stays clear of the letters. Copy still copies the block, without the fences or the line numbers (#175)
