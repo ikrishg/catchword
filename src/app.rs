@@ -1047,7 +1047,7 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
     add(&m, "Open…", sel!(openFile:), "o");
     add(&m, "Open Folder…", sel!(openFolder:), "o").setKeyEquivalentModifierMask(M::Command | M::Control);
     add(&m, "Open Quickly…", sel!(openQuickly:), "O");
-    add(&m, "Open from Address…", sel!(openAddress:), "");
+    add(&m, "Open from Address…", sel!(openAddress:), "l").setKeyEquivalentModifierMask(M::Command | M::Option);
     let (ri, rm) = menu("Open Recent");
     rm.setDelegate(Some(ProtocolObject::from_ref(d)));
     m.addItem(&ri);
