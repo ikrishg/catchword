@@ -728,12 +728,21 @@ fn step(cmd: &str, rest: &str) -> f64 {
                 p.show_marks(rest == "toggle");
             }
             p.settle_marks();
+            let text = p.view.whole().whole();
             for (i, m) in p.marks.borrow().marks.iter().enumerate() {
-                println!("mark {i} {:?} lost={} start={} len={} quote={:?} note={:?}", m.kind, m.lost, m.start, m.len, m.quote, m.note);
+                println!("mark {i} {:?} lost={} start={} len={} quote={:?} shown={:?} note={:?}", m.kind, m.lost, m.start, m.len, m.quote, catchword::marks::shown(&text, m), m.note);
             }
             println!("{}", p.shown());
         }
         "gomark" => p.go_mark(n()[0] as usize),
+        "unmark" => {
+            if rest.is_empty() {
+                p.remove_mark();
+            } else {
+                p.take_mark(n()[0] as usize);
+            }
+            println!("marks {}", p.marks.borrow().marks.len());
+        }
         "marksmd" => {
             p.export_to("marks-md", Path::new(rest));
         }

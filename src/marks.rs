@@ -216,6 +216,38 @@ fn score(u: &[u16], at: usize, m: &Mark) -> usize {
     n
 }
 
+/// Takes the mark at `i` off. The Markdown is not changed.
+pub fn take_off(marks: &mut Vec<Mark>, i: usize) -> bool {
+    if i >= marks.len() {
+        return false;
+    }
+    marks.remove(i);
+    true
+}
+
+/// The mark on this passage: an exact span if there is one, else the shortest
+/// mark the caret or selection sits in.
+pub fn on_passage(marks: &[Mark], start: usize, len: usize) -> Option<usize> {
+    let end = start + len;
+    if len > 0
+        && let Some(i) = marks.iter().position(|m| !m.lost && m.start == start && m.len == len)
+    {
+        return Some(i);
+    }
+    marks
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| {
+            if m.lost || m.len == 0 {
+                return false;
+            }
+            let m_end = m.start + m.len;
+            if len == 0 { m.start <= start && start < m_end } else { m.start < end && start < m_end }
+        })
+        .min_by_key(|(_, m)| m.len)
+        .map(|(i, _)| i)
+}
+
 /// Marks as Markdown. A mark that lost its place is named as such.
 pub fn export_md(title: &str, marks: &[Mark]) -> String {
     let mut out = format!("# Marks in {title}\n");
@@ -569,6 +601,47 @@ mod tests {
         let m = Mark::bookmark("Hello world", 0);
         assert_eq!(m.quote, "Hello world");
         assert_eq!(shown("Hello world", &m), "Hello world");
+    }
+
+    #[test]
+    fn a_mark_can_be_taken_off() {
+        let mut marks = vec![Mark::span(Kind::Highlight, "Hello world", 0, 5, ""), Mark::span(Kind::Note, "Hello world", 6, 5, "a greeting")];
+        assert!(take_off(&mut marks, 0));
+        assert_eq!(marks.len(), 1);
+        assert_eq!(marks[0].quote, "world");
+        assert_eq!(marks[0].note, "a greeting");
+        assert!(!take_off(&mut marks, 3));
+        assert_eq!(marks.len(), 1);
+    }
+
+    #[test]
+    fn the_mark_on_a_passage_is_the_one_under_the_caret() {
+        let marks = [Mark::span(Kind::Highlight, "Hello world", 0, 5, ""), Mark::span(Kind::Note, "Hello world", 0, 11, "all")];
+        assert_eq!(on_passage(&marks, 2, 0), Some(0));
+        assert_eq!(on_passage(&marks, 0, 5), Some(0));
+        assert_eq!(on_passage(&marks, 6, 5), Some(1));
+        assert_eq!(on_passage(&marks, 11, 0), None);
+    }
+
+    #[test]
+    fn taking_a_mark_off_is_kept_and_the_markdown_is_not_written() {
+        let dir = std::env::temp_dir().join(format!("catchword-marks-off-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let marks_dir = dir.join("Marks");
+        let a = dir.join("a.md");
+        fs::write(&a, "Hello world").unwrap();
+        let before = fs::read(&a).unwrap();
+        let (dev, ino) = id_of(&a).unwrap();
+        let mut kept = Kept { dev, ino, path: a.to_string_lossy().into_owned(), marks: vec![Mark::span(Kind::Highlight, "Hello world", 0, 5, ""), Mark::bookmark("Hello world", 6)] };
+        save(&marks_dir, &kept).unwrap();
+        assert!(take_off(&mut kept.marks, 0));
+        save(&marks_dir, &kept).unwrap();
+        let found = load(&marks_dir, &a);
+        assert_eq!(found.marks.len(), 1);
+        assert_eq!(found.marks[0].kind, Kind::Bookmark);
+        assert_eq!(fs::read(&a).unwrap(), before);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
