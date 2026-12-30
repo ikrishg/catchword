@@ -27,11 +27,13 @@ pub struct Hit {
 }
 
 /// What the panel says in place of the list.
-pub fn note(has_folder: bool, words: &str, found: usize, done: bool) -> Option<&'static str> {
+pub fn note(has_folder: bool, words: &str, found: usize, done: bool, error: Option<&str>) -> Option<String> {
     if !has_folder {
-        Some("No folder is open. Choose one with File > Open Folder.")
+        Some("No folder is open. Choose one with File > Open Folder.".into())
+    } else if let Some(e) = error.filter(|e| !e.is_empty()) {
+        Some(e.lines().next().unwrap_or(e).to_owned())
     } else if done && !words.trim().is_empty() && found == 0 {
-        Some("No results")
+        Some("No results".into())
     } else {
         None
     }
@@ -357,7 +359,7 @@ impl Search {
                     send(std::mem::take(&mut found), false);
                     since = std::time::Instant::now();
                 }
-                let hits = find::search_in(std::io::BufReader::new(f), words.trim(), &old);
+                let hits = find::search_in(std::io::BufReader::new(f), words.trim(), catchword::pattern::How::default(), &old).unwrap_or_default();
                 if !hits.is_empty() {
                     found.push((p, hits));
                 }
@@ -383,8 +385,8 @@ impl Search {
 
     fn tell(&self) {
         let i = self.ivars();
-        let said = note(app::folder().is_some(), &self.words(), i.shown.borrow().len(), i.done.get());
-        i.none.setStringValue(&NSString::from_str(said.unwrap_or_default()));
+        let said = note(app::folder().is_some(), &self.words(), i.shown.borrow().len(), i.done.get(), None);
+        i.none.setStringValue(&NSString::from_str(said.as_deref().unwrap_or_default()));
         i.none.setHidden(said.is_none());
     }
 
@@ -482,17 +484,25 @@ mod tests {
 
     #[test]
     fn no_folder_is_said_in_words() {
-        assert_eq!(note(false, "", 0, true), Some("No folder is open. Choose one with File > Open Folder."));
-        assert_eq!(note(false, "cat", 0, true), Some("No folder is open. Choose one with File > Open Folder."));
+        assert_eq!(note(false, "", 0, true, None).as_deref(), Some("No folder is open. Choose one with File > Open Folder."));
+        assert_eq!(note(false, "cat", 0, true, None).as_deref(), Some("No folder is open. Choose one with File > Open Folder."));
     }
 
     #[test]
     fn no_results_only_when_the_search_is_done() {
-        assert_eq!(note(true, "cat", 0, true), Some("No results"));
-        assert_eq!(note(true, "cat", 0, false), None);
-        assert_eq!(note(true, "", 0, true), None);
-        assert_eq!(note(true, "   ", 0, true), None);
-        assert_eq!(note(true, "cat", 2, true), None);
+        assert_eq!(note(true, "cat", 0, true, None).as_deref(), Some("No results"));
+        assert_eq!(note(true, "cat", 0, false, None), None);
+        assert_eq!(note(true, "", 0, true, None), None);
+        assert_eq!(note(true, "   ", 0, true, None), None);
+        assert_eq!(note(true, "cat", 2, true, None), None);
+    }
+
+    #[test]
+    fn a_broken_pattern_is_said_in_words() {
+        let said = note(true, "(a", 0, true, Some("The pattern is not a valid regular expression."));
+        assert_eq!(said.as_deref(), Some("The pattern is not a valid regular expression."));
+        assert_eq!(note(true, "(a", 0, false, Some("The pattern is not a valid regular expression.")).as_deref(), Some("The pattern is not a valid regular expression."));
+        assert_eq!(note(false, "(a", 0, true, Some("The pattern is not a valid regular expression.")).as_deref(), Some("No folder is open. Choose one with File > Open Folder."));
     }
 
     #[test]

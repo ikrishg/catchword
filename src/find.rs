@@ -1,5 +1,7 @@
 //! Markdown files in a folder: listing, searching and matching names.
 
+use crate::pattern::{self, How};
+use regex::Regex;
 use std::fs;
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
@@ -57,18 +59,31 @@ pub fn walk(root: &Path, stop: &dyn Fn() -> bool) -> Vec<PathBuf> {
     found.into_iter().map(|x| x.0).collect()
 }
 
-/// Lines that hold the words: the number of each and what to show of it. A
-/// capital letter in the query makes case count.
+/// Lines that hold the words: the number of each and what to show of it.
+/// Capitals do not count, and the words are taken as they are.
 pub fn search(text: &str, query: &str) -> Vec<(usize, String)> {
-    search_in(text.as_bytes(), query, &|| false)
+    search_how(text, query, How::default()).unwrap_or_default()
+}
+
+/// The same, with case, whole words and a regular expression as switches.
+/// A pattern that is not valid is told in words.
+pub fn search_how(text: &str, query: &str, how: How) -> Result<Vec<(usize, String)>, String> {
+    search_in(text.as_bytes(), query, how, &|| false)
 }
 
 /// The same for text read a line at a time, so a file of any size is read
 /// without holding all of it. Every line that holds the words is given;
 /// `stop` ends it early.
-pub fn search_in(mut r: impl BufRead, query: &str, stop: &dyn Fn() -> bool) -> Vec<(usize, String)> {
-    let exact = query.chars().any(char::is_uppercase);
-    let low = query.to_lowercase();
+pub fn search_in(r: impl BufRead, query: &str, how: How, stop: &dyn Fn() -> bool) -> Result<Vec<(usize, String)>, String> {
+    if query.is_empty() {
+        return Ok(Vec::new());
+    }
+    let re = pattern::compile(query, how)?;
+    Ok(search_re(r, &re, stop))
+}
+
+/// Lines that match a pattern already made ready.
+pub fn search_re(mut r: impl BufRead, re: &Regex, stop: &dyn Fn() -> bool) -> Vec<(usize, String)> {
     let mut out = Vec::new();
     let mut buf = Vec::new();
     for n in 0.. {
@@ -83,9 +98,8 @@ pub fn search_in(mut r: impl BufRead, query: &str, stop: &dyn Fn() -> bool) -> V
         let raw = buf.strip_suffix(b"\n").unwrap_or(&buf);
         let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
         let line = String::from_utf8_lossy(raw);
-        let hit = if exact { line.find(query) } else { line.to_lowercase().find(&low) };
-        if let Some(at) = hit {
-            out.push((n, snippet(&line, at)));
+        if let Some(m) = re.find(&line) {
+            out.push((n, snippet(&line, m.start())));
         }
     }
     out
@@ -158,11 +172,41 @@ mod tests {
         assert!(fits("note", "a/note.md") > fits("note", "note/abc.md"));
         assert!(fits("नम", "नमस्ते.md").is_some());
         assert_eq!(search("One\ntwo ONE\n\nx", "one"), [(0, "One".into()), (1, "two ONE".into())]);
-        assert_eq!(search("One\ntwo ONE", "One"), [(0, "One".into())]);
+        assert_eq!(search("One\ntwo ONE", "One"), [(0, "One".into()), (1, "two ONE".into())]);
+        assert_eq!(search_how("One\ntwo ONE", "One", How { case: true, ..How::default() }).unwrap(), [(0, "One".into())]);
         let long = format!("{}needle", "é ".repeat(60));
         assert!(search(&long, "needle")[0].1.starts_with('…'));
         assert!(search("İstanbul x", "x").len() == 1);
         assert_eq!(search("a one\r\nb\r\none", "one"), [(0, "a one".into()), (2, "one".into())]);
+    }
+
+    #[test]
+    fn folder_search_takes_case_words_and_regex() {
+        use crate::pattern::How;
+        let re = How { regex: true, ..How::default() };
+        assert_eq!(search_how("a 12\nb\nc 3", r"\d+", re).unwrap(), [(0, "a 12".into()), (2, "c 3".into())]);
+        assert_eq!(search_how("Cat\ncat\ncatch", "cat", How { case: true, ..How::default() }).unwrap(), [(1, "cat".into()), (2, "catch".into())]);
+        assert_eq!(search_how("cat\ncatch\nCat", "cat", How { words: true, ..How::default() }).unwrap(), [(0, "cat".into()), (2, "Cat".into())]);
+        assert_eq!(search_how("a.b\naxb", "a.b", How::default()).unwrap(), [(0, "a.b".into())]);
+        assert_eq!(search_how("a.b\naxb", "a.b", re).unwrap(), [(0, "a.b".into()), (1, "axb".into())]);
+    }
+
+    #[test]
+    fn a_broken_folder_pattern_is_told_in_words() {
+        use crate::pattern::How;
+        let e = search_how("abc", "(a", How { regex: true, ..How::default() }).unwrap_err();
+        assert!(e.starts_with("The pattern is not a valid regular expression."), "{e}");
+        // The same as plain words is fine.
+        assert!(search_how("a(b", "(a", How::default()).is_ok());
+    }
+
+    #[test]
+    fn a_slow_looking_folder_pattern_is_quick() {
+        use crate::pattern::How;
+        let text = format!("{}\n", "a".repeat(100_000));
+        let t = std::time::Instant::now();
+        assert!(search_how(&text, "(a*)*b", How { regex: true, ..How::default() }).unwrap().is_empty());
+        assert!(t.elapsed() < std::time::Duration::from_secs(5));
     }
 
     #[test]
@@ -172,8 +216,8 @@ mod tests {
         // A line that is not UTF-8 is still read, and so are the ones after it.
         let mut bytes = b"x \xff hit\n".to_vec();
         bytes.extend_from_slice(b"hit");
-        assert_eq!(search_in(&bytes[..], "hit", &|| false).len(), 2);
-        assert!(search_in(many.as_bytes(), "hit", &|| true).is_empty());
+        assert_eq!(search_in(&bytes[..], "hit", How::default(), &|| false).unwrap().len(), 2);
+        assert!(search_in(many.as_bytes(), "hit", How::default(), &|| true).unwrap().is_empty());
     }
 
     #[test]
