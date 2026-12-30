@@ -2,7 +2,7 @@
 //! Notes go on a second screen; with one screen they stay hidden.
 
 use crate::editor::{TextDelegate, TextView};
-use crate::theme::{colors, look};
+use crate::theme::colors;
 use crate::window::Page;
 use catchword::slides::{Slide, deck};
 use catchword::text::Text;
@@ -217,6 +217,7 @@ pub fn start(page: &Rc<Page>) {
     view.setEditable(false);
     view.setSelectable(false);
     view.set_reading(true);
+    view.core().slide.set(true);
     view.core().folder.replace(page.view.core().folder.borrow().clone());
     view.core().web.set(page.view.core().web.get());
     view.setAppearance(Some(&page.window.effectiveAppearance()));
@@ -324,12 +325,8 @@ fn place() {
         let Some(show) = show else { return };
         let Some(scroll) = show.view.enclosingScrollView() else { return };
         let b = scroll.contentSize();
-        let size = show.view.core().size.get();
-        let margin = size * 3.2;
-        let measure = (size * look().width).min(b.width - 2.0 * margin).max(size * 6.0);
-        let left = ((b.width - measure) / 2.0).max(margin).round();
         show.view.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(b.width, b.height.max(100.0))));
-        show.view.setTextContainerInset(NSSize::new(left, (b.height * 0.12).max(36.0)));
+        show.view.setTextContainerInset(NSSize::new(0.0, (b.height * 0.12).max(36.0)));
         show.view.fit();
         let high = show.view.frame().size.height.max(b.height);
         show.view.setFrameSize(NSSize::new(b.width, high));
