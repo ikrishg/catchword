@@ -2075,6 +2075,43 @@ impl Layout {
         }
     }
 
+    /// Line numbers, and a wrap mark on each continuation of a numbered line.
+    /// The number stays on the first visual row; the mark keeps a wrap from
+    /// looking like a missing number. Drawn only, so never copied.
+    fn draw_code_gutter(&self, at: usize, l: &Line, n: usize, left: f64, o: NSPoint, s: f64) {
+        let core = self.ivars();
+        let c = colors();
+        let f = font(s * catchword::code::NUMBER_SIZE, MONO);
+        let from = at + l.prefix;
+        let to = at + l.len.max(l.prefix);
+        let put = |label: &str, y: f64| {
+            let w = theme::text_width(&NSString::from_str(label), &f);
+            // Right-aligned, a little short of the code.
+            text(label, NSPoint::new(left + core.indent(l) - s * 0.6 - w + o.x, y + o.y), &f, &c.soft);
+        };
+        if to <= from {
+            put(&catchword::code::gutter_text(n, 0), self.baseline(from) - f.ascender());
+            return;
+        }
+        // SAFETY: a null range pointer is allowed.
+        let glyphs = unsafe { self.glyphRangeForCharacterRange_actualCharacterRange(NSRange::new(from, to - from), std::ptr::null_mut()) };
+        if glyphs.length == 0 {
+            put(&catchword::code::gutter_text(n, 0), self.baseline(from) - f.ascender());
+            return;
+        }
+        let (mut g, end) = (glyphs.location, glyphs.location + glyphs.length);
+        let mut visual = 0;
+        while g < end {
+            let mut line = NSRange::new(0, 0);
+            // SAFETY: `line` is a valid place for the range.
+            let frag = unsafe { self.lineFragmentRectForGlyphAtIndex_effectiveRange(g, &mut line) };
+            let y = frag.origin.y + self.locationForGlyphAtIndex(g).y - f.ascender();
+            put(&catchword::code::gutter_text(n, visual), y);
+            visual += 1;
+            g = (line.location + line.length).max(g + 1);
+        }
+    }
+
     /// Everything drawn that is not a letter.
     fn furniture(&self, glyphs: NSRange, o: NSPoint) {
         self.draw_reader(glyphs, o);
@@ -2135,12 +2172,7 @@ impl Layout {
                         };
                         if let Some(n) = n {
                             numbered = Some((i, n));
-                            let f = font(s * catchword::code::NUMBER_SIZE, MONO);
-                            let label = n.to_string();
-                            let w = theme::text_width(&NSString::from_str(&label), &f);
-                            let y = self.baseline(at + l.prefix) - f.ascender();
-                            // Right-aligned, a little short of the code.
-                            text(&label, NSPoint::new(left + core.indent(l) - s * 0.6 - w + o.x, y + o.y), &f, &c.soft);
+                            self.draw_code_gutter(at, l, n, left, o, s);
                         }
                     }
                     if let Some((t, g)) = core.code_geo(i)
