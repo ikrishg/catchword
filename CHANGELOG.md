@@ -2,12 +2,8 @@
 
 ## Unreleased
 
-<<<<<<< HEAD
-- While reading, Edit > Cut and Edit > Paste are unavailable. Edit > Copy still copies the selection. After leaving Reading Mode, Cut and Paste are available again on a writable file (#205)
-||||||| parent of 15b1be0 (Say that Present is Option-Command-P, and that the same shortcut leaves.)
-=======
 - View > Present is Option-Command-P. The same shortcut starts a presentation and leaves it. Space, the arrows, J and K, and a click still move; Escape still leaves (#182)
->>>>>>> 15b1be0 (Say that Present is Option-Command-P, and that the same shortcut leaves.)
+- While reading, Edit > Cut and Edit > Paste are unavailable. Edit > Copy still copies the selection. After leaving Reading Mode, Cut and Paste are available again on a writable file (#205)
 - In an OCaml, ML or SML code block, `(* … *)` is a comment and `//` is not. F# still colours both `//` and `(* … *)`. Colours cover 70 languages under 517 names (#212)
 - The feature list and the change log now say that code colours cover 69 languages under 517 names, including the names GitHub accepts after the backticks (#176)
 - View > Reading Mode is Command-R. Space, Shift-Space, the arrows, J and K still move the page while reading (#173)
