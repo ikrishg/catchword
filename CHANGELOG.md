@@ -4,6 +4,8 @@
 
 - A click while reading does not move the insertion point, so leaving Reading Mode keeps marks hidden unless the caret or selection is already on that span (#172)
 - Highlights, notes and bookmarks: select a passage and choose Edit > Highlight, Add Note or Bookmark. The Markdown file is not changed. They stay on this Mac, follow the words after an edit, and follow a rename or a move; if the words are gone, the mark says it lost its place. View > Marks lists them in a popover. File > Export > Marks as Markdown writes them out (#35)
+- A bookmark on a heading shows the heading as it is read, without the hidden marks. The Markdown file is not changed (#187)
+- A highlight, note or bookmark can be taken off from the list or from the passage. Edit > Remove Mark takes off the mark on the caret or selection. The Markdown file is not changed (#188)
 - File > Open from Address… fetches a Markdown file from a web address after asking, and says from where. A GitHub page becomes the raw file. It opens in Reading Mode; Save As keeps a copy. The file on the web is not changed (#33)
 - View > Present shows a file full screen, one section to a page, split at headings or at a rule (`---`). The current look is used. A comment `<!-- … -->` is a note for the speaker: notes show on a second screen only, and with one screen they stay hidden on the presenting screen. File > Export > Slides as PDF writes one section to a page (#36)
 - View > Present lays a slide out for the screen, so the words can be read from across a room. The current look is still used (#181)
