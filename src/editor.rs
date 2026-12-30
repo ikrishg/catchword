@@ -234,6 +234,8 @@ pub struct Core {
     tick_ok: Cell<bool>,
     /// Laid out for print, without the window's margins.
     pub paper: Cell<bool>,
+    /// Laid out as a slide: the screen, not the editor column.
+    pub slide: Cell<bool>,
     /// The paper is dark: a picture of a dark window. Print is always light.
     pub night: Cell<bool>,
     /// Each printed page: the part of the view on it, and where that goes.
@@ -348,10 +350,10 @@ struct Formulas {
     numbers: formulas::Numbers,
 }
 
-/// Left edge and width of a slide. Today this is still the editor column.
+/// Left edge and width of a slide: the screen, with room at the sides.
 pub fn slide_column(width: f64, size: f64) -> (f64, f64) {
     let margin = if width < size * 34.0 { size * 1.6 } else { size * 3.2 };
-    let measure = (size * theme::look().width).min(width - 2.0 * margin).max(size * 6.0);
+    let measure = (width - 2.0 * margin).max(size * 6.0);
     (((width - measure) / 2.0).max(margin).round(), measure.round())
 }
 
@@ -396,6 +398,9 @@ impl Core {
     fn margins(&self, width: f64) -> (f64, f64) {
         if self.paper.get() {
             return (0.0, width);
+        }
+        if self.slide.get() {
+            return slide_column(width, self.size.get());
         }
         let s = self.size.get();
         let margin = if width < s * 34.0 { s * 1.6 } else { s * 3.2 };
@@ -6114,7 +6119,9 @@ fn right_click(sel: std::ops::Range<usize>, at: usize, selected: &str) -> std::o
 
 #[cfg(test)]
 mod tests {
-    use super::{READABLE, bare_end, blank_height, body_lifts, carry, cell_at, clamp_shift, code_room, copy_button, fit, on_copy, reading_step, reveal, right_click, slide_column, snap, spread, stick_head};
+    use super::{
+        READABLE, bare_end, blank_height, body_lifts, carry, cell_at, clamp_shift, code_room, copy_button, fit, on_copy, reading_step, reveal, right_click, slide_column, snap, spread, stick_head,
+    };
 
     #[test]
     fn a_slide_is_laid_out_for_the_screen() {
