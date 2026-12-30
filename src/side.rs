@@ -688,7 +688,7 @@ impl Side {
                     send(std::mem::take(&mut found), false);
                     since = std::time::Instant::now();
                 }
-                let hits = find::search_in(std::io::BufReader::new(f), words.trim(), &old);
+                let hits = find::search_in(std::io::BufReader::new(f), words.trim(), catchword::pattern::How::default(), &old).unwrap_or_default();
                 if !hits.is_empty() {
                     found.push((p, hits));
                 }
