@@ -463,7 +463,19 @@ impl Page {
     fn export_marks(&self, to: &Path) -> io::Result<()> {
         self.settle_marks();
         let title = self.path().file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let md = catchword::marks::export_md(&title, &self.marks.borrow().marks);
+        let text = self.view.whole().whole();
+        let marks: Vec<_> = self
+            .marks
+            .borrow()
+            .marks
+            .iter()
+            .map(|m| {
+                let mut m = m.clone();
+                m.quote = catchword::marks::shown(&text, m);
+                m
+            })
+            .collect();
+        let md = catchword::marks::export_md(&title, &marks);
         doc::write_new(to, md.as_bytes(), true)
     }
 
