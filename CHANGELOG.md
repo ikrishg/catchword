@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- In a long file, text or a picture dropped in the view, and a spelling correction chosen there, land where the pointer is, even when the selection is scrolled out of view. Backspace still does not delete at the wrong place (#44)
 - Dragging a selection in a long file keeps loading more text and growing the selection for as long as the drag goes on, past the part that was first in the view (#41)
 - Last saved files come back at the next start, each in its own window, even when Catchword is started by opening a file. A missing file is left out and the others still open (#102)
 - Search in Folder is back, without a sidebar: Find > Search in Folder (Shift-Command-F) lists matching files and lines in the folder chosen with Open Folder, and choosing a result opens that file. If no folder is open, the panel says so.

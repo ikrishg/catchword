@@ -892,9 +892,9 @@ impl Page {
     }
 
     fn insert_pictures(&self, files: &[PathBuf], at: usize) {
-        let at = if self.view.core().wide.get().is_some() {
-            // In place of the selection if it is all in the view, else where
-            // it begins, with nothing taken out.
+        let at = if self.view.core().wide.get().is_some() && at == self.view.selected().location {
+            // Paste or a menu command: the picture goes to the selection, not
+            // to the caret the view shows while that selection is away.
             if !self.view.gather_whole() {
                 self.view.gather(false);
             }
