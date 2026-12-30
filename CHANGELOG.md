@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- File > Open from Address… fetches a Markdown file from a web address after asking, and says from where. A GitHub page becomes the raw file. It opens in Reading Mode; Save As keeps a copy. The file on the web is not changed (#33)
 - View > Present shows a file full screen, one section to a page, split at headings or at a rule (`---`). The current look is used. A comment `<!-- … -->` is a note for the speaker: notes show on a second screen only, and with one screen they stay hidden on the presenting screen. File > Export > Slides as PDF writes one section to a page (#36)
 - Code blocks: a copy button appears on the block under the pointer and copies the block, without the fences or the line numbers. Settings > Code > Long lines in code blocks scroll lets a long line scroll sideways in the block instead of wrapping; the page itself never scrolls sideways (#9)
 - View > Reading Mode reads without a cursor: nothing changes by accident, marks never show, and Space, Shift-Space, the arrows, J and K move through the page. Settings > Reading can open files this way, let a box be ticked, and show how far you are and the minutes left (#22)
