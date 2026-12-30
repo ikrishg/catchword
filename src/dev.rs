@@ -826,7 +826,22 @@ fn step(cmd: &str, rest: &str) -> f64 {
         "findtype" => {
             p.find.set_query(rest);
             p.find.look(v, false, true);
-            println!("find {:?} chosen {:?}", p.find.query(), v.chosen());
+            println!("find {:?} chosen {:?} said {:?}", p.find.query(), v.chosen(), p.find.said());
+        }
+        "findflags" => {
+            // `findflags case,words,regex` or `findflags -` for none.
+            let how = catchword::pattern::How { case: rest.contains("case"), words: rest.contains("words"), regex: rest.contains("regex") };
+            p.find.set_how(how, v);
+            println!("find how {:?} chosen {:?} said {:?}", p.find.how(), v.chosen(), p.find.said());
+        }
+        "findsaid" => println!("find said {:?}", p.find.said()),
+        "findput" => {
+            p.find.put(v);
+            println!("find put chosen {:?} said {:?}", v.chosen(), p.find.said());
+        }
+        "findputall" => {
+            p.find.put_all(v);
+            println!("find put all said {:?}", p.find.said());
         }
         "findescape" => {
             let c = NSString::from_str("\u{1b}");
@@ -854,7 +869,7 @@ fn step(cmd: &str, rest: &str) -> f64 {
                 }
             }
             walk(&p.find.view, 0);
-            println!("find shown={} replace={}", p.find.shown(), p.find.replacing());
+            println!("find shown={} replace={} how={:?} said={:?}", p.find.shown(), p.find.replacing(), p.find.how(), p.find.said());
         }
         "under" => {
             // Where the top of the page sits in the scroll view, under the
