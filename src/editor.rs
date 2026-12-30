@@ -959,9 +959,19 @@ impl Core {
             // Each table keeps its scroll across the change.
             let old = self.tables.borrow().clone();
             let prior: Vec<(usize, &str, f64)> = old.iter().map(|g| (g.lines.start, g.head.as_str(), g.shift)).collect();
-            let kept = |first: usize, head: &str| old.iter().filter(|g| g.head == head).find(|g| g.lines.start == first).or_else(|| old.iter().find(|g| g.head == head));
+            let now_heads: Vec<(usize, String)> = p
+                .tables
+                .iter()
+                .map(|t| {
+                    let first = t.lines.start;
+                    (first, String::from_utf16_lossy(&units[p.starts[first]..p.starts[first] + p.lines[first].len]))
+                })
+                .collect();
+            let old_heads: Vec<(usize, &str)> = old.iter().map(|g| (g.lines.start, g.head.as_str())).collect();
+            let now_refs: Vec<(usize, &str)> = now_heads.iter().map(|(first, head)| (*first, head.as_str())).collect();
+            let from = continued(&old_heads, &now_refs);
             let (body, header) = if self.narrow.get() { (0.76, 0.7) } else { (0.92, 0.82) };
-            for t in &p.tables {
+            for (ti, t) in p.tables.iter().enumerate() {
                 let mut natural: Vec<f64> = Vec::new();
                 let mut least: Vec<f64> = Vec::new();
                 let mut indent = 0.0;
@@ -1069,7 +1079,7 @@ impl Core {
                 }
                 let wide = w.iter().sum::<f64>() + gaps;
                 let first = t.lines.start;
-                let head = String::from_utf16_lossy(&units[p.starts[first]..p.starts[first] + p.lines[first].len]);
+                let head = now_heads[ti].1.clone();
                 let shift = clamp_shift(carry(&prior, first, &head), wide, view);
                 let rtl = p.lines[t.lines.start].rtl;
                 let mut aligns = t.aligns.clone();
@@ -1087,7 +1097,7 @@ impl Core {
                     aligns.iter_mut().filter(|a| **a == Align::Left).for_each(|a| *a = Align::Right);
                     at.iter().zip(&w).map(|(a, w)| (from + wide - a - w).round()).collect()
                 };
-                let was = kept(first, &head);
+                let was = from[ti].map(|j| &old[j]);
                 let sort = was.and_then(|g| g.sort).filter(|(c, _)| *c < w.len());
                 let cells: Vec<Vec<String>> = t
                     .lines
@@ -1645,6 +1655,43 @@ fn reveal(shift: f64, a: f64, b: f64, wide: f64, view: f64) -> f64 {
 fn carry(old: &[(usize, &str, f64)], first: usize, head: &str) -> f64 {
     let same = |o: &&(usize, &str, f64)| o.1 == head;
     old.iter().filter(same).find(|o| o.0 == first).or_else(|| old.iter().find(same)).map_or(0.0, |o| o.2)
+}
+
+/// Which old table each table now continues, if any. A table is known by
+/// its first row: the same row on the same line, else the same row after it
+/// moved, else the table still on this line whose first row no other table
+/// now has, so a heading that was just edited still names the same table.
+fn continued(old: &[(usize, &str)], now: &[(usize, &str)]) -> Vec<Option<usize>> {
+    let mut used = vec![false; old.len()];
+    let mut out = vec![None; now.len()];
+    let take = |used: &mut [bool], out: &mut [Option<usize>], i: usize, j: usize| {
+        if !used[j] && out[i].is_none() {
+            used[j] = true;
+            out[i] = Some(j);
+        }
+    };
+    for (i, (first, head)) in now.iter().enumerate() {
+        if let Some(j) = old.iter().position(|o| o.0 == *first && o.1 == *head) {
+            take(&mut used, &mut out, i, j);
+        }
+    }
+    for (i, (_, head)) in now.iter().enumerate() {
+        if out[i].is_some() {
+            continue;
+        }
+        if let Some(j) = old.iter().enumerate().find(|(j, o)| !used[*j] && o.1 == *head).map(|(j, _)| j) {
+            take(&mut used, &mut out, i, j);
+        }
+    }
+    for (i, (first, _)) in now.iter().enumerate() {
+        if out[i].is_some() {
+            continue;
+        }
+        if let Some(j) = old.iter().enumerate().find(|(j, o)| !used[*j] && o.0 == *first).map(|(j, _)| j) {
+            take(&mut used, &mut out, i, j);
+        }
+    }
+    out
 }
 
 fn hidden(st: &NSTextStorage, at: usize, run: &mut NSRange) -> isize {
@@ -6315,8 +6362,8 @@ fn reading_menu(m: &NSMenu) {
 #[cfg(test)]
 mod tests {
     use super::{
-        READABLE, bare_end, blank_height, body_lifts, carry, cell_at, clamp_shift, code_room, code_view, copy_button, copy_reserve, fit, on_copy, reading_step, reveal, right_click, slide_column,
-        snap, spread, stick_head,
+        READABLE, bare_end, blank_height, body_lifts, carry, cell_at, clamp_shift, code_room, code_view, continued, copy_button, copy_reserve, fit, on_copy, reading_step, reveal, right_click,
+        slide_column, snap, spread, stick_head,
     };
 
     #[test]
@@ -6366,6 +6413,28 @@ mod tests {
         // Two tables with the same first row: the one on the same line wins.
         let twins = [(2, "| a |", 10.0), (8, "| a |", 30.0)];
         assert_eq!(carry(&twins, 8, "| a |"), 30.0);
+    }
+
+    #[test]
+    fn a_table_is_still_the_same_after_its_heading_is_edited() {
+        let old = [(2, "| n | w |")];
+        // Typing in the heading changes the first row; the table is still that table.
+        assert_eq!(continued(&old, &[(2, "| Xn | w |")]), [Some(0)]);
+        // An unchanged heading still names it.
+        assert_eq!(continued(&old, &[(2, "| n | w |")]), [Some(0)]);
+    }
+
+    #[test]
+    fn a_new_table_is_not_taken_for_the_one_it_pushed_down() {
+        let old = [(2, "| a | b |")];
+        assert_eq!(continued(&old, &[(2, "| x | y |"), (6, "| a | b |")]), [None, Some(0)]);
+    }
+
+    #[test]
+    fn a_table_keeps_its_view_sort_when_another_heading_of_the_same_words_is_edited() {
+        let old = [(2, "| a |"), (8, "| a |")];
+        // The first heading is edited; the second still has the old words.
+        assert_eq!(continued(&old, &[(2, "| Xa |"), (8, "| a |")]), [Some(0), Some(1)]);
     }
 
     #[test]
