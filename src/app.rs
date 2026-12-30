@@ -1193,7 +1193,7 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
     add(&m, "Word Count", sel!(countWords:), "I");
     add(&m, "Show Markdown", sel!(showMarks:), "/");
     add(&m, "Read Only", sel!(readOnly:), "");
-    add(&m, "Reading Mode", sel!(readingMode:), "");
+    add(&m, "Reading Mode", sel!(readingMode:), "r");
     add(&m, "Present", sel!(presentSlides:), "");
     add(&m, "Pictures from the Web", sel!(webPictures:), "");
     line(&m);
