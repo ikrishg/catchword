@@ -407,12 +407,11 @@ impl Page {
 
     /// Asks where, then exports. `what` is an ending, or `html-plain`.
     pub fn export(&self, what: &str) {
-        let end = if what == "html-plain" {
-            "html"
-        } else if what == "pdf-slides" {
-            "pdf"
-        } else {
-            what
+        let end = match what {
+            "html-plain" => "html",
+            "pdf-slides" => "pdf",
+            "marks-md" => "md",
+            other => other,
         };
         let panel = NSSavePanel::savePanel(self.view.mtm());
         let own = self.path();
@@ -452,12 +451,20 @@ impl Page {
                     said = format!("Exported {n} pictures, “{}” to “{}”.", name(0), name(n - 1));
                 }
             }),
+            "marks-md" => self.export_marks(to),
             _ => return self.through_pandoc(what, to),
         };
         match done {
             Ok(()) => self.note(&said),
             Err(e) => app::alert("It can’t be exported.", &format!("{}.", explain(&e))),
         }
+    }
+
+    fn export_marks(&self, to: &Path) -> io::Result<()> {
+        self.settle_marks();
+        let title = self.path().file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let md = catchword::marks::export_md(&title, &self.marks.borrow().marks);
+        doc::write_new(to, md.as_bytes(), true)
     }
 
     fn through_pandoc(&self, what: &str, to: &Path) {

@@ -228,6 +228,8 @@ pub struct Core {
     pub source: Cell<bool>,
     /// Reading mode: no caret, marks never show, and the keys turn pages.
     pub reading: Cell<bool>,
+    /// Highlights, notes and bookmarks: whole-file UTF-16 ranges, drawn only.
+    pub reader: RefCell<Vec<(usize, usize)>>,
     /// A tick in reading mode is allowed to change the one character.
     tick_ok: Cell<bool>,
     /// Laid out for print, without the window's margins.
@@ -2000,8 +2002,36 @@ impl Layout {
         }
     }
 
+    /// Highlights, notes and bookmarks, behind the letters. The Markdown is not changed.
+    fn draw_reader(&self, glyphs: NSRange, o: NSPoint) {
+        let core = self.ivars();
+        if glyphs.length == 0 || core.reader.borrow().is_empty() {
+            return;
+        }
+        let from = core.here.borrow().unit;
+        let n = core.text.borrow().encode_utf16().count();
+        // SAFETY: a null range pointer is allowed.
+        let chars = unsafe { self.characterRangeForGlyphRange_actualGlyphRange(glyphs, std::ptr::null_mut()) };
+        let c = colors();
+        let s = core.size.get();
+        for &(start, len) in core.reader.borrow().iter() {
+            let a = start.max(from);
+            let z = (start + len).min(from + n);
+            if a >= z {
+                continue;
+            }
+            let local = a - from;
+            let llen = z - a;
+            if local + llen <= chars.location || local >= chars.location + chars.length {
+                continue;
+            }
+            self.chips(local..local + llen, s, o, &c.mark);
+        }
+    }
+
     /// Everything drawn that is not a letter.
     fn furniture(&self, glyphs: NSRange, o: NSPoint) {
+        self.draw_reader(glyphs, o);
         let core = self.ivars();
         if core.source.get() || glyphs.length == 0 {
             return;
@@ -4252,6 +4282,12 @@ impl TextView {
 
     pub fn core(&self) -> &Rc<Core> {
         self.ivars()
+    }
+
+    /// Ranges of highlights, notes and bookmarks, in the whole file.
+    pub fn set_reader(&self, ranges: Vec<(usize, usize)>) {
+        self.ivars().reader.replace(ranges);
+        self.setNeedsDisplay(true);
     }
 
     pub fn storage(&self) -> Retained<NSTextStorage> {
