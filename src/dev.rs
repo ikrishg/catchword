@@ -640,6 +640,10 @@ fn step(cmd: &str, rest: &str) -> f64 {
                 let far: Option<Retained<NSString>> = unsafe { objc2::msg_send![&**v, accessibilityStringForRange: NSRange::new(200_000, 40)] };
                 println!("ax string 200000 {:?}", far.map(|s| s.to_string()));
             }
+            let line0: NSRange = unsafe { objc2::msg_send![&**v, accessibilityRangeForLine: 0isize] };
+            let index0: isize = unsafe { objc2::msg_send![&**v, accessibilityLineForIndex: 0isize] };
+            let index_far: isize = unsafe { objc2::msg_send![&**v, accessibilityLineForIndex: (v.units().saturating_sub(1) as isize)] };
+            println!("ax line0 {},{} lineFor0={} lineForEnd={}", line0.location, line0.length, index0, index_far);
         }
         "axset" => {
             let r = NSRange::new(n()[0] as usize, n()[1] as usize);
