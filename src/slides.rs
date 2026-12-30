@@ -101,8 +101,9 @@ fn comment_text(s: &str) -> String {
 /// Exclusive end of the first piece whose lines fit in `room`.
 ///
 /// `feet[i]` is the foot of line i. A cut prefers a blank line, keeps a
-/// heading with its underline, and does not leave a fence open or a table
-/// without a body row. At least one line is taken, so a split always moves.
+/// heading with its underline and with the first piece of the block under it,
+/// and does not leave a fence open or a table without a body row. At least
+/// one line is taken, so a split always moves.
 pub fn piece_end(kinds: &[Kind], feet: &[f64], room: f64) -> usize {
     let n = kinds.len().min(feet.len());
     if n == 0 {
@@ -116,26 +117,60 @@ pub fn piece_end(kinds: &[Kind], feet: &[f64], room: f64) -> usize {
         && kinds[end - 1] != Kind::Blank
         && let Some(b) = (1..end).rev().find(|&e| kinds[e - 1] == Kind::Blank)
         && kinds[..b].iter().any(|k| *k != Kind::Blank)
+        && !heading_only(&kinds[..b])
     {
         end = b;
     }
     if end > 1 && end < n && kinds[end] == Kind::Underline {
         end -= 1;
     }
-    while end > 1 && matches!(kinds[end - 1], Kind::Fence { open: true }) {
-        end -= 1;
+    if end > 1 && matches!(kinds[end - 1], Kind::Fence { open: true }) {
+        if heading_only(&kinds[..end - 1]) {
+            if end < n {
+                end += 1;
+            }
+        } else {
+            while end > 1 && matches!(kinds[end - 1], Kind::Fence { open: true }) {
+                end -= 1;
+            }
+        }
     }
-    while end > 1 && matches!(kinds[end - 1], Kind::Row(RowKind::Header | RowKind::Delimiter)) {
-        end -= 1;
+    if end > 1 && matches!(kinds[end - 1], Kind::Row(RowKind::Header | RowKind::Delimiter)) {
+        if table_starts_after_heading(kinds, end) {
+            while end < n && !matches!(kinds[end - 1], Kind::Row(RowKind::Body)) {
+                end += 1;
+            }
+        } else {
+            while end > 1 && matches!(kinds[end - 1], Kind::Row(RowKind::Header | RowKind::Delimiter)) {
+                end -= 1;
+            }
+        }
     }
     end.max(1).min(n)
 }
 
+fn heading_only(kinds: &[Kind]) -> bool {
+    kinds.iter().all(|k| matches!(k, Kind::Blank | Kind::Heading(_) | Kind::Underline))
+}
+
+fn table_starts_after_heading(kinds: &[Kind], end: usize) -> bool {
+    let mut i = end;
+    while i > 0 && matches!(kinds[i - 1], Kind::Row(RowKind::Header | RowKind::Delimiter) | Kind::Blank) {
+        i -= 1;
+    }
+    heading_only(&kinds[..i])
+}
+
 /// Lines `from..to` of `body`, with a fence or a table heading put back when
-/// the cut falls inside one.
+/// the cut falls inside one. A cut that starts on a closing fence skips that
+/// fence, because the piece before it already closed the block.
 pub fn slice_body(body: &str, from: usize, to: usize) -> String {
     let p = parse(body);
     let to = to.min(p.lines.len());
+    let mut from = from.min(to);
+    if from > 0 && from < p.lines.len() && matches!(p.lines[from].kind, Kind::Fence { open: false }) {
+        from += 1;
+    }
     let from = from.min(to);
     let mut s = String::new();
     if from > 0
@@ -174,12 +209,12 @@ fn line_src(body: &str, p: &Parsed, i: usize) -> String {
 }
 
 fn fence_open(p: &Parsed, i: usize) -> Option<usize> {
-    let open = (0..=i).rev().find(|&j| matches!(p.lines[j].kind, Kind::Fence { open: true }))?;
+    let open = (0..i).rev().find(|&j| matches!(p.lines[j].kind, Kind::Fence { open: true }))?;
     (!(open + 1..=i).any(|k| matches!(p.lines[k].kind, Kind::Fence { open: false }))).then_some(open)
 }
 
 fn inside_fence(p: &Parsed, i: usize) -> bool {
-    matches!(p.lines[i].kind, Kind::Code { .. } | Kind::Fence { open: true }) && fence_open(p, i).is_some()
+    matches!(p.lines[i].kind, Kind::Fence { open: true }) || matches!(p.lines[i].kind, Kind::Code { .. }) && fence_open(p, i).is_some()
 }
 
 #[cfg(test)]
@@ -316,5 +351,165 @@ mod tests {
         assert!(tail.contains("| a | b |"), "{tail}");
         assert!(tail.contains("| 3 | 4 |"), "{tail}");
         assert!(!tail.contains("| 1 | 2 |"), "{tail}");
+    }
+
+    /// Split like `fit_one`, with a made-up line height, so the cut can be
+    /// checked without a window.
+    fn split_all(text: &str, room: f64) -> Vec<String> {
+        let mut body = text.trim_matches(['\n', '\r']).to_owned();
+        let mut pieces = Vec::new();
+        for _ in 0..50 {
+            let k = kinds(&body);
+            let feet: Vec<f64> = (1..=k.len()).map(|i| i as f64 * 20.0).collect();
+            if k.is_empty() || feet.last().copied().unwrap_or(0.0) <= room + 0.5 {
+                pieces.push(body);
+                return pieces;
+            }
+            let end = piece_end(&k, &feet, room).max(1).min(k.len());
+            if end >= k.len() {
+                pieces.push(body);
+                return pieces;
+            }
+            let head = slice_body(&body, 0, end);
+            let tail = slice_body(&body, end, k.len());
+            if head.is_empty() || tail.is_empty() || tail == body {
+                pieces.push(body);
+                return pieces;
+            }
+            pieces.push(head);
+            body = tail;
+        }
+        pieces.push(body);
+        pieces
+    }
+
+    fn fence_slide(lines: usize) -> String {
+        let mut text = String::from("# Code slide\n\n```\n");
+        for i in 1..=lines {
+            text.push_str(&format!("code line {i:02}\n"));
+        }
+        text.push_str("```\n\nAFTER-FENCE\n");
+        text
+    }
+
+    #[test]
+    fn a_heading_stays_with_the_first_piece_of_a_long_fence() {
+        let pieces = split_all(&fence_slide(6), 120.0);
+        assert!(pieces.len() > 1, "{pieces:?}");
+        assert!(pieces[0].contains("Code slide"), "{:?}", pieces[0]);
+        assert!(pieces[0].contains("code line 01"), "{:?}", pieces[0]);
+    }
+
+    fn table_slide(rows: usize) -> String {
+        let mut text = String::from("# Table slide\n\n| n | words |\n| --- | --- |\n");
+        for i in 1..=rows {
+            text.push_str(&format!("| {i:02} | row {i:02} |\n"));
+        }
+        text.push_str("\nAFTER-TABLE\n");
+        text
+    }
+
+    #[test]
+    fn a_heading_stays_with_the_first_piece_of_a_long_table() {
+        let pieces = split_all(&table_slide(6), 120.0);
+        assert!(pieces.len() > 1, "{pieces:?}");
+        assert!(pieces[0].contains("Table slide"), "{:?}", pieces[0]);
+        assert!(pieces[0].contains("row 01"), "{:?}", pieces[0]);
+    }
+
+    fn fenced_piece(body: &str) -> bool {
+        let k = kinds(body);
+        let open = k.iter().position(|kind| matches!(kind, Kind::Fence { open: true }));
+        let close = k.iter().rposition(|kind| matches!(kind, Kind::Fence { open: false }));
+        matches!((open, close), (Some(a), Some(b)) if a < b) && k.iter().any(|kind| matches!(kind, Kind::Code { .. }))
+    }
+
+    #[test]
+    fn each_piece_of_a_split_fence_is_still_a_code_block() {
+        let pieces = split_all(&fence_slide(6), 120.0);
+        let code: Vec<_> = pieces.iter().filter(|p| p.contains("code line")).collect();
+        assert!(code.len() > 1, "{pieces:?}");
+        for p in code {
+            assert!(fenced_piece(p), "{p}");
+            assert!(!p.starts_with("```\n```"), "{p}");
+        }
+    }
+
+    #[test]
+    fn a_slice_that_starts_on_an_opening_fence_does_not_write_it_twice() {
+        let text = fence_slide(6);
+        let k = kinds(&text);
+        let open = k.iter().position(|kind| matches!(kind, Kind::Fence { open: true })).unwrap();
+        let piece = slice_body(&text, open, open + 4);
+        assert!(piece.starts_with("```\ncode line 01"), "{piece}");
+        assert!(!piece.starts_with("```\n```"), "{piece}");
+        assert!(fenced_piece(&piece), "{piece}");
+    }
+
+    #[test]
+    fn a_fence_after_a_paragraph_keeps_its_fences_when_split() {
+        let mut text = String::from("intro paragraph\n\n```\n");
+        for i in 1..=6 {
+            text.push_str(&format!("code line {i:02}\n"));
+        }
+        text.push_str("```\n\nAFTER-FENCE\n");
+        let pieces = split_all(&text, 80.0);
+        let code: Vec<_> = pieces.iter().filter(|p| p.contains("code line")).collect();
+        assert!(code.len() > 1, "{pieces:?}");
+        for p in &code {
+            assert!(fenced_piece(p), "{p}");
+            assert!(!p.starts_with("```\n```"), "{p}");
+        }
+        let after = pieces.iter().find(|p| p.contains("AFTER-FENCE")).expect("after");
+        assert!(!after.contains("```"), "{after}");
+        assert!(kinds(after).iter().all(|k| !matches!(k, Kind::Code { .. } | Kind::Fence { .. })), "{after}");
+    }
+
+    #[test]
+    fn the_line_after_a_split_fence_is_ordinary_text() {
+        let pieces = split_all(&fence_slide(6), 120.0);
+        let after = pieces.iter().find(|p| p.contains("AFTER-FENCE")).expect("after");
+        assert_eq!(after.trim(), "AFTER-FENCE");
+        assert!(kinds(after).iter().any(|k| matches!(k, Kind::Para)));
+        assert!(kinds(after).iter().all(|k| !matches!(k, Kind::Code { .. } | Kind::Fence { .. })), "{after}");
+    }
+
+    #[test]
+    fn a_long_paragraph_slide_still_continues() {
+        let mut text = String::from("# Long slide\n\n");
+        for i in 1..=8 {
+            text.push_str(&format!("Paragraph {i:02} of the long section.\n\n"));
+        }
+        let pieces = split_all(&text, 120.0);
+        assert!(pieces.len() > 1, "{pieces:?}");
+        assert!(pieces[0].contains("Long slide"), "{:?}", pieces[0]);
+        assert!(pieces[0].contains("Paragraph 01"), "{:?}", pieces[0]);
+        assert!(pieces.iter().any(|p| p.contains("Paragraph 08")), "{pieces:?}");
+    }
+
+    #[test]
+    fn a_short_slide_stays_one_piece() {
+        let text = "# Short slide\n\nThis short slide should fit.\n";
+        let pieces = split_all(text, 1_000.0);
+        assert_eq!(pieces.len(), 1, "{pieces:?}");
+        assert!(pieces[0].contains("Short slide"), "{:?}", pieces[0]);
+        assert!(pieces[0].contains("This short slide should fit."), "{:?}", pieces[0]);
+    }
+
+    #[test]
+    fn a_heading_is_not_left_alone_when_only_the_opening_fence_fits() {
+        let pieces = split_all(&fence_slide(6), 60.0);
+        assert!(pieces.len() > 1, "{pieces:?}");
+        assert!(pieces[0].contains("Code slide"), "{:?}", pieces[0]);
+        assert!(pieces[0].contains("code line 01"), "{:?}", pieces[0]);
+        assert!(fenced_piece(&pieces[0]), "{:?}", pieces[0]);
+    }
+
+    #[test]
+    fn a_heading_is_not_left_alone_when_only_the_table_heading_fits() {
+        let pieces = split_all(&table_slide(6), 80.0);
+        assert!(pieces.len() > 1, "{pieces:?}");
+        assert!(pieces[0].contains("Table slide"), "{:?}", pieces[0]);
+        assert!(pieces[0].contains("row 01"), "{:?}", pieces[0]);
     }
 }
