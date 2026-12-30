@@ -2692,6 +2692,12 @@ impl Core {
             return new;
         }
         if rel < l.prefix {
+            // A paragraph's leading spaces are still places in the text. Cut of
+            // the first word leaves them, and the caret must stay in front so
+            // Paste puts the words back.
+            if l.kind == Kind::Para && l.marker.is_none() && l.quote == 0 {
+                return new;
+            }
             return step_back(l.prefix).unwrap_or(at + l.prefix);
         }
         new
