@@ -1225,6 +1225,11 @@ impl Core {
             return self.place_cell(p, l, i, rel, &t[g]);
         }
         let mut y = p.origin.y;
+        // A sorted table's last file row may sit at the top. The line after
+        // the table still starts under the lowest body row.
+        if let Some(bottom) = self.below_sorted_table(i) {
+            y = y.max(bottom);
+        }
         let row = self.row.borrow();
         if let Some((line, bottom)) = row.after
             && line == i
@@ -1313,6 +1318,17 @@ impl Core {
             at = end;
         }
         w
+    }
+
+    /// Where the line after a sorted table may start, under every body row.
+    fn below_sorted_table(&self, line: usize) -> Option<f64> {
+        let g = self.tables.borrow().iter().find(|g| g.sorted() && g.lines.end == line).cloned()?;
+        let head = self.table_head.get();
+        if head.0 != g.lines.start {
+            return None;
+        }
+        let gap = if g.gap > 0.0 { g.gap } else { g.head_h };
+        Some(head.1 + gap + g.tall.iter().sum::<f64>())
     }
 
     /// A line of text that starts with `<br>` holds nothing else.
