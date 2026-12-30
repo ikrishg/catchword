@@ -152,7 +152,16 @@ define_class!(
         #[unsafe(method(scrolled:))]
         fn scrolled(&self, _n: &NSNotification) {
             if let Some(p) = self.page() {
+                // The page never scrolls sideways: a wide table does that in its own frame.
+                if let Some(scroll) = p.view.enclosingScrollView() {
+                    let clip = scroll.contentView();
+                    let o = clip.bounds().origin;
+                    if o.x != 0.0 {
+                        clip.setBoundsOrigin(NSPoint::new(0.0, o.y));
+                    }
+                }
                 p.view.follow_page();
+                p.view.setNeedsDisplay(true);
                 p.catchword();
             }
         }
@@ -987,6 +996,7 @@ impl Page {
         let scroll = Scroll::make(mtm, NSRect::new(NSPoint::new(0.0, FOOT), NSSize::new(b.size.width, b.size.height - FOOT)));
         scroll.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
         scroll.setHasVerticalScroller(true);
+        scroll.setHasHorizontalScroller(false);
         scroll.setAutohidesScrollers(true);
         scroll.setBorderType(NSBorderType::NoBorder);
         scroll.setBackgroundColor(&c.paper);

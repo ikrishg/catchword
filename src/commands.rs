@@ -167,16 +167,23 @@ impl TextView {
         if self.is_long()
             && let Some(done) = self.command_far(cmd, name)
         {
+            if matches!(cmd, Cmd::Sort(_)) {
+                self.clear_view_sort();
+            }
             return done;
         }
         let s = self.selected();
-        match run(&self.text(), &self.parsed(), s.location..s.location + s.length, cmd) {
+        let ok = match run(&self.text(), &self.parsed(), s.location..s.location + s.length, cmd) {
             Some(c) => self.apply(c, name),
             None => {
                 NSBeep();
                 false
             }
+        };
+        if matches!(cmd, Cmd::Sort(_)) {
+            self.clear_view_sort();
         }
+        ok
     }
 
     fn apply(&self, c: Change, name: &str) -> bool {
@@ -462,7 +469,7 @@ impl TextView {
         }
         let r = self.selected();
         if let Copy::Csv = how {
-            let csv = catchword::edit::table_csv(&self.parsed(), r.location, |x| self.shown(NSRange::new(x.start, x.len())));
+            let csv = catchword::edit::table_csv_as(&self.parsed(), r.location, |x| self.shown(NSRange::new(x.start, x.len())), self.view_order().as_deref());
             if let Some(c) = csv {
                 let b = board();
                 b.clearContents();
