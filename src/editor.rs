@@ -137,6 +137,27 @@ impl Geo {
     }
 }
 
+/// A code block that can scroll sideways in its own band.
+#[derive(Clone, Default, PartialEq)]
+struct CodeGeo {
+    lines: Range<usize>,
+    /// The longest line, and the left and width of the frame it shows in.
+    wide: f64,
+    left: f64,
+    view: f64,
+    /// How far it is scrolled from its start.
+    shift: f64,
+    /// Its first line as written, to know it again after an edit.
+    head: String,
+}
+
+impl CodeGeo {
+    /// Wider than its frame, so it scrolls sideways.
+    fn scrolls(&self) -> bool {
+        self.wide > self.view + 0.5
+    }
+}
+
 /// Where the table row being laid out has got to.
 #[derive(Clone, Default)]
 struct Row {
@@ -265,6 +286,8 @@ pub struct Core {
     hover_code: Cell<Option<usize>>,
     /// The block whose copy button last said Copied.
     copied: Cell<Option<usize>>,
+    /// Each code block that may scroll sideways.
+    codes: RefCell<Rc<Vec<CodeGeo>>>,
 }
 
 /// Something drawn in the text, at its size on the page.
@@ -1091,6 +1114,86 @@ impl Core {
         (t.get(i)?.lines.contains(&line)).then_some((t, i))
     }
 
+    /// Long lines of code scroll in the block, unless the page is paper or source.
+    fn code_slides(&self) -> bool {
+        crate::settings::code_scrolls() && !self.paper.get() && !self.source.get()
+    }
+
+    fn code_geo(&self, line: usize) -> Option<(Rc<Vec<CodeGeo>>, usize)> {
+        let t = self.codes.borrow().clone();
+        let i = t.partition_point(|g| g.lines.end <= line);
+        (t.get(i)?.lines.contains(&line)).then_some((t, i))
+    }
+
+    /// Measures each code block: how wide its longest line is, and how far it is scrolled.
+    fn measure_codes(&self, width: f64) -> Vec<Range<usize>> {
+        if !self.code_slides() {
+            let had = !self.codes.borrow().is_empty();
+            *self.codes.borrow_mut() = Rc::new(Vec::new());
+            return if had { vec![0..self.parsed().lines.len()] } else { Vec::new() };
+        }
+        let p = self.parsed();
+        let text = self.text.borrow().clone();
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let (left, column) = self.column(width);
+        let s = self.size.get();
+        let f = font(s * 0.82, MONO);
+        let old = self.codes.borrow().clone();
+        let prior: Vec<(usize, &str, f64)> = old.iter().map(|g| (g.lines.start, g.head.as_str(), g.shift)).collect();
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < p.lines.len() {
+            if !matches!(p.lines[i].kind, Kind::Code { .. } | Kind::Fence { .. }) {
+                i += 1;
+                continue;
+            }
+            let a = i;
+            i += 1;
+            while i < p.lines.len() && matches!(p.lines[i].kind, Kind::Code { .. } | Kind::Fence { .. }) {
+                i += 1;
+            }
+            let lines = a..i;
+            let first = lines.clone().find(|&j| matches!(p.lines[j].kind, Kind::Code { .. })).unwrap_or(a);
+            let l = &p.lines[first];
+            if l.rtl {
+                continue;
+            }
+            let indent = self.indent(l);
+            let view = (column - indent).max(8.0);
+            let mut words: f64 = 0.0;
+            for j in lines.clone() {
+                if !matches!(p.lines[j].kind, Kind::Code { .. }) {
+                    continue;
+                }
+                let lj = &p.lines[j];
+                let from = (p.starts[j] + lj.prefix).min(units.len());
+                let to = (p.starts[j] + lj.len.max(lj.prefix)).min(units.len());
+                let slice = String::from_utf16_lossy(&units[from..to]);
+                words = words.max(theme::text_width(&NSString::from_str(&slice), &f));
+            }
+            let wide = code_room(false, column, indent, words + s * 0.5);
+            let head = String::from_utf16_lossy(&units[p.starts[a]..p.starts[a] + p.lines[a].len.min(units.len().saturating_sub(p.starts[a]))]);
+            let shift = clamp_shift(carry(&prior, a, &head), wide, view);
+            out.push(CodeGeo { lines, wide, left: left + indent, view, shift, head });
+        }
+        let moved = out
+            .iter()
+            .filter(|g| old.iter().find(|o| o.lines == g.lines).is_none_or(|o| o.wide != g.wide || o.view != g.view || o.shift != g.shift || o.left != g.left))
+            .map(|g| g.lines.clone())
+            .collect();
+        *self.codes.borrow_mut() = Rc::new(out);
+        moved
+    }
+
+    /// Scrolls a code block sideways; `measure_codes` lays it out there.
+    fn set_code_shift(&self, g: usize, to: f64) {
+        let mut t = (**self.codes.borrow()).clone();
+        if let Some(geo) = t.get_mut(g) {
+            geo.shift = clamp_shift(to, geo.wide, geo.view);
+        }
+        *self.codes.borrow_mut() = Rc::new(t);
+    }
+
     /// Decides where the line of text starting at a character goes.
     fn place(&self, p: NSRect, ci: usize, width: f64) -> NSRect {
         let parsed = self.parsed();
@@ -1126,6 +1229,15 @@ impl Core {
         }
         let mut x = left + if l.rtl { 0.0 } else { self.indent(l) };
         let mut w = measure - self.indent(l);
+        if self.code_slides()
+            && matches!(l.kind, Kind::Code { .. } | Kind::Fence { .. })
+            && !l.rtl
+            && let Some((t, g)) = self.code_geo(i)
+        {
+            x -= t[g].shift;
+            // Wide enough that the line does not wrap; the band clips what does not fit.
+            w = 1e5;
+        }
         if let Kind::Heading(_) = l.kind
             && rel <= l.prefix
             && !l.rtl
@@ -1668,7 +1780,7 @@ define_class!(
     impl Layout {
         #[unsafe(method(drawBackgroundForGlyphRange:atPoint:))]
         fn draw_background(&self, glyphs: NSRange, origin: NSPoint) {
-            self.clipped(glyphs, origin, |g| {
+            self.clipped(glyphs, origin, false, |g| {
                 self.furniture(g, origin);
                 // SAFETY: the same call, passed on.
                 unsafe { msg_send![super(self), drawBackgroundForGlyphRange: g, atPoint: origin] }
@@ -1678,21 +1790,35 @@ define_class!(
         #[unsafe(method(drawGlyphsForGlyphRange:atPoint:))]
         fn draw_glyphs(&self, glyphs: NSRange, origin: NSPoint) {
             // SAFETY: the same call, passed on.
-            self.clipped(glyphs, origin, |g| unsafe { msg_send![super(self), drawGlyphsForGlyphRange: g, atPoint: origin] });
+            self.clipped(glyphs, origin, true, |g| unsafe { msg_send![super(self), drawGlyphsForGlyphRange: g, atPoint: origin] });
         }
     }
 );
 
 impl Layout {
-    /// Draws a run of glyphs in parts, each table that scrolls sideways cut to its frame.
-    fn clipped(&self, glyphs: NSRange, origin: NSPoint, draw: impl Fn(NSRange)) {
+    /// Draws a run of glyphs in parts, each table or code block that scrolls sideways cut to its frame.
+    fn clipped(&self, glyphs: NSRange, origin: NSPoint, glyphs_only: bool, draw: impl Fn(NSRange)) {
         let core = self.ivars();
-        let (t, p) = (core.tables.borrow().clone(), core.parsed());
+        let p = core.parsed();
         let (mut at, end) = (glyphs.location, glyphs.location + glyphs.length);
         if !core.source.get() {
-            for g in t.iter().filter(|g| g.scrolls() && g.lines.end <= p.lines.len()) {
-                let last = g.lines.end - 1;
-                let a = p.starts[g.lines.start];
+            let mut frames: Vec<(usize, f64, f64)> = Vec::new();
+            for g in core.tables.borrow().iter().filter(|g| g.scrolls() && g.lines.end <= p.lines.len()) {
+                frames.push((g.lines.start, g.left, g.view));
+            }
+            // Line numbers and the band are drawn with the background, so only the letters are cut.
+            if glyphs_only {
+                for g in core.codes.borrow().iter().filter(|g| g.scrolls() && g.lines.end <= p.lines.len()) {
+                    frames.push((g.lines.start, g.left, g.view));
+                }
+            }
+            frames.sort_by_key(|f| f.0);
+            for (start, left, view) in frames {
+                let lines_end =
+                    core.tables.borrow().iter().find(|g| g.lines.start == start).map(|g| g.lines.end).or_else(|| core.codes.borrow().iter().find(|g| g.lines.start == start).map(|g| g.lines.end));
+                let Some(lines_end) = lines_end.filter(|e| *e <= p.lines.len() && *e > 0) else { continue };
+                let last = lines_end - 1;
+                let a = p.starts[start];
                 let z = p.starts[last] + p.lines[last].full;
                 // SAFETY: a null range pointer is allowed.
                 let r = unsafe { self.glyphRangeForCharacterRange_actualCharacterRange(NSRange::new(a, z - a), std::ptr::null_mut()) };
@@ -1704,7 +1830,7 @@ impl Layout {
                     draw(NSRange::new(at, ga - at));
                 }
                 NSGraphicsContext::saveGraphicsState_class();
-                NSBezierPath::clipRect(NSRect::new(NSPoint::new(g.left + origin.x, -1e7), NSSize::new(g.view, 2e7)));
+                NSBezierPath::clipRect(NSRect::new(NSPoint::new(left + origin.x, -1e7), NSSize::new(view, 2e7)));
                 draw(NSRange::new(ga, gz - ga));
                 NSGraphicsContext::restoreGraphicsState_class();
                 at = gz;
@@ -1940,6 +2066,15 @@ impl Layout {
                             // Right-aligned, a little short of the code.
                             text(&label, NSPoint::new(left + core.indent(l) - s * 0.6 - w + o.x, y + o.y), &f, &c.soft);
                         }
+                    }
+                    if let Some((t, g)) = core.code_geo(i)
+                        && i + 1 == t[g].lines.end
+                        && t[g].scrolls()
+                    {
+                        let part = t[g].view / t[g].wide;
+                        c.line.setFill();
+                        let r = rect(t[g].left + t[g].shift / t[g].wide * t[g].view, y1 + 3.0, t[g].view * part, 4.0);
+                        NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(r, 2.0, 2.0).fill();
                     }
                 }
                 Kind::Meta if l.part == Part::None || core.is_active(i) => {
@@ -2511,6 +2646,16 @@ define_class!(
     pub struct TextView;
 
     impl TextView {
+        #[unsafe(method(textContainerOrigin))]
+        fn container_origin(&self) -> NSPoint {
+            // A scrolled code line can start left of the container. AppKit would
+            // otherwise slide the whole page to keep that used rect in view.
+            let inset = self.textContainerInset();
+            // SAFETY: the same call, passed on, then the sideways origin is kept.
+            let o: NSPoint = unsafe { msg_send![super(self), textContainerOrigin] };
+            NSPoint::new(inset.width, o.y)
+        }
+
         #[unsafe(method(setFrameSize:))]
         fn set_frame_size(&self, s: NSSize) {
             let core = self.ivars();
@@ -2521,6 +2666,7 @@ define_class!(
             if (old - s.width).abs() > 0.1 {
                 core.row.take();
                 core.measure_tables(s.width);
+                core.measure_codes(s.width);
             }
             // SAFETY: the same call, passed on.
             let _: () = unsafe { msg_send![super(self), setFrameSize: s] };
@@ -2570,7 +2716,7 @@ define_class!(
 
         #[unsafe(method(scrollWheel:))]
         fn scroll_wheel(&self, e: &NSEvent) {
-            if !self.slide_table(e) {
+            if !self.slide_table(e) && !self.slide_code(e) {
                 // SAFETY: the same call, passed on.
                 unsafe { msg_send![super(self), scrollWheel: e] }
             }
@@ -3400,6 +3546,7 @@ impl TextView {
     /// The cursor was moved.
     pub fn moved_cursor(&self) {
         self.show_cell();
+        self.show_code();
         self.update_active();
     }
 
@@ -3421,12 +3568,40 @@ impl TextView {
         true
     }
 
+    /// A sideways scroll over a code block that is wider than its frame moves that
+    /// block only. Returns whether it did.
+    fn slide_code(&self, e: &NSEvent) -> bool {
+        let (dx, dy) = (e.scrollingDeltaX(), e.scrollingDeltaY());
+        if dx.abs() <= dy.abs() || dx == 0.0 {
+            return false;
+        }
+        let dx = if e.hasPreciseScrollingDeltas() { dx } else { dx * 8.0 };
+        let point = self.convertPoint_fromView(e.locationInWindow(), None);
+        let core = self.ivars();
+        let line = self.parsed().line_at(self.characterIndexForInsertionAtPoint(point));
+        let Some((t, g)) = core.code_geo(line).filter(|(t, g)| t[*g].scrolls()) else { return false };
+        core.set_code_shift(g, t[g].shift - dx);
+        self.slid_code();
+        true
+    }
+
     /// Lays out again the tables whose scroll has changed.
     fn slid(&self) {
         let core = self.ivars();
         let p = core.parsed();
         for r in core.measure_tables(self.frame().size.width) {
             self.relayout(&p, r);
+        }
+        self.setNeedsDisplay(true);
+    }
+
+    /// Lays out again the code blocks whose scroll has changed.
+    fn slid_code(&self) {
+        let core = self.ivars();
+        let p = core.parsed();
+        core.measure_codes(self.frame().size.width);
+        for g in core.codes.borrow().iter() {
+            self.relayout(&p, g.lines.clone());
         }
         self.setNeedsDisplay(true);
     }
@@ -3749,11 +3924,15 @@ impl TextView {
         self.slid();
     }
 
-    /// The frame, in the view, of a table that scrolls sideways and holds a character.
+    /// The frame, in the view, of a table or code block that scrolls sideways and holds a character.
     fn frame_at(&self, ch: usize) -> Option<NSRect> {
         let core = self.ivars();
-        let (t, g) = core.geo(core.parsed().line_at(ch)).filter(|(t, g)| t[*g].scrolls())?;
+        let line = core.parsed().line_at(ch);
         let o = self.textContainerOrigin();
+        if let Some((t, g)) = core.geo(line).filter(|(t, g)| t[*g].scrolls()) {
+            return Some(NSRect::new(NSPoint::new(t[g].left + o.x, -1e7), NSSize::new(t[g].view, 2e7)));
+        }
+        let (t, g) = core.code_geo(line).filter(|(t, g)| t[*g].scrolls())?;
         Some(NSRect::new(NSPoint::new(t[g].left + o.x, -1e7), NSSize::new(t[g].view, 2e7)))
     }
 
@@ -3794,6 +3973,30 @@ impl TextView {
         // While an edit is under way, `refresh` follows and lays it out.
         if core.styled.borrow().is_none() {
             self.slid();
+        }
+    }
+
+    /// Scrolls the code block that holds the cursor so the cursor is in the frame.
+    fn show_code(&self) {
+        let core = self.ivars();
+        let sel = self.sel();
+        let at = if sel.length > 0 { sel.location + sel.length } else { sel.location };
+        let p = core.parsed();
+        let i = p.line_at(at.min(p.starts.last().copied().unwrap_or(0).saturating_add(p.lines.last().map_or(0, |l| l.full))));
+        let Some((t, g)) = core.code_geo(i).filter(|(t, g)| t[*g].scrolls()) else { return };
+        let geo = &t[g];
+        let lm = self.layout();
+        let ch = at.min(self.storage().length().saturating_sub(1));
+        let gl = lm.glyphIndexForCharacterAtIndex(ch);
+        let gx = lm.frag(ch).origin.x + if lm.isValidGlyphIndex(gl) { lm.locationForGlyphAtIndex(gl).x } else { 0.0 };
+        let c = gx - geo.left + geo.shift;
+        let to = reveal(geo.shift, c - 2.0, c + 2.0, geo.wide, geo.view);
+        if (to - geo.shift).abs() < 0.5 {
+            return;
+        }
+        core.set_code_shift(g, to);
+        if core.styled.borrow().is_none() {
+            self.slid_code();
         }
     }
 
@@ -4438,6 +4641,7 @@ impl TextView {
         core.caret.set(self.wanted_caret(sel));
         core.hold.set((sel.location, sel.location + sel.length));
         let moved = core.measure_tables(self.frame().size.width);
+        let moved_codes = core.measure_codes(self.frame().size.width);
         let (old, was) = match core.styled.take() {
             Some((o, a)) => (o, a),
             None => {
@@ -4476,8 +4680,8 @@ impl TextView {
             }
         }
         st.endEditing();
-        if !moved.is_empty() {
-            moved.into_iter().for_each(|r| self.invalidate(&p, r));
+        if !moved.is_empty() || !moved_codes.is_empty() {
+            moved.into_iter().chain(moved_codes).for_each(|r| self.invalidate(&p, r));
             self.redraw();
         }
         self.set_peek(self.wanted_peek());
@@ -4527,6 +4731,7 @@ impl TextView {
         core.row.take();
         core.narrow.set(self.frame().size.width < core.size.get() * 34.0);
         core.measure_tables(self.frame().size.width);
+        core.measure_codes(self.frame().size.width);
         core.active.set(self.wanted_active(self.sel()));
         core.cell.set(self.wanted_cell(self.sel()));
         core.caret.set(self.wanted_caret(self.sel()));
@@ -4556,6 +4761,7 @@ impl TextView {
         core.hold.set((sel.location, sel.location + sel.length));
         let old = core.tables.borrow().clone();
         core.measure_tables(self.frame().size.width);
+        let moved_codes = core.measure_codes(self.frame().size.width);
         let st = self.storage();
         st.beginEditing();
         for i in (0..p.lines.len()).filter(|i| which(*i)) {
@@ -4567,6 +4773,9 @@ impl TextView {
             if old.iter().any(|o| o.lines == g.lines && (o.x != g.x || o.w != g.w)) {
                 self.invalidate(p, g.lines.clone());
             }
+        }
+        for r in moved_codes {
+            self.invalidate(p, r);
         }
     }
 
@@ -4889,6 +5098,9 @@ impl TextView {
             for r in core.measure_tables(self.frame().size.width) {
                 self.relayout(&p, r);
             }
+            for r in core.measure_codes(self.frame().size.width) {
+                self.relayout(&p, r);
+            }
             for i in lines {
                 self.relayout(&p, i..i + 1);
             }
@@ -5178,6 +5390,34 @@ impl TextView {
     #[cfg(feature = "dev")]
     pub fn copy_at_point(&self) -> Option<NSPoint> {
         self.copy_shown().map(|(_, r)| NSPoint::new(r.origin.x + r.size.width / 2.0, r.origin.y + r.size.height / 2.0))
+    }
+
+    /// What a script needs to see of wrapping and scrolling in code blocks.
+    #[cfg(feature = "dev")]
+    pub fn code_said(&self) -> String {
+        let core = self.ivars();
+        let p = core.parsed();
+        let origin = self.textContainerOrigin();
+        let mut out = format!("scroll={} wrap={} origin={:.0}", crate::settings::code_scrolls(), !core.code_slides(), origin.x);
+        for (n, g) in core.codes.borrow().iter().enumerate() {
+            out.push_str(&format!("\ncode {n} lines={}..{} shift={:.1} wide={:.1} view={:.1} scrolls={}", g.lines.start, g.lines.end, g.shift, g.wide, g.view, g.scrolls()));
+            if g.lines.start < p.lines.len() {
+                let i = g.lines.clone().find(|&j| matches!(p.lines[j].kind, Kind::Code { .. })).unwrap_or(g.lines.start);
+                let f = self.layout().frag(p.starts[i] + p.lines[i].prefix);
+                out.push_str(&format!(" frag={:.0}x{:.0}", f.size.width, f.size.height));
+            }
+        }
+        out
+    }
+
+    /// Moves the code block with the cursor sideways, as a trackpad would.
+    #[cfg(feature = "dev")]
+    pub fn slide_code_here(&self, dx: f64) {
+        let core = self.ivars();
+        let line = core.parsed().line_at(self.sel().location);
+        let Some((t, g)) = core.code_geo(line).filter(|(t, g)| t[*g].scrolls()) else { return };
+        core.set_code_shift(g, t[g].shift + dx);
+        self.slid_code();
     }
 
     /// What a script needs to see of the copy button.
