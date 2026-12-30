@@ -69,6 +69,8 @@ pub struct Page {
     read_mode: Cell<bool>,
     /// Show Markdown was on when reading began.
     was_source: Cell<bool>,
+    /// Words in the file, once counted, for minutes left while reading.
+    counted: Cell<Option<usize>>,
     timer: RefCell<Option<Retained<NSTimer>>>,
     /// When the oldest unsaved change was made.
     since: Cell<Option<Instant>>,
@@ -167,6 +169,9 @@ define_class!(
                 p.view.follow_page();
                 p.view.setNeedsDisplay(true);
                 p.catchword();
+                if p.reading() {
+                    p.show_count();
+                }
             }
         }
 
@@ -506,6 +511,37 @@ fn standing_count(s: &str) -> bool {
     n.chars().all(|c| c.is_ascii_digit() || c == ',') && matches!(rest, "word" | "words")
 }
 
+/// How far through the page, from the scroll, as a whole percent.
+fn how_far(y: f64, doc: f64, view: f64) -> usize {
+    let max = (doc - view).max(0.0);
+    if max <= 1.0 { 100 } else { ((y / max) * 100.0).round().clamp(0.0, 100.0) as usize }
+}
+
+/// Minutes left from the words still ahead, at the usual reading pace.
+fn minutes_left(words: usize, far: usize) -> Option<String> {
+    let left = words.saturating_mul(100usize.saturating_sub(far.min(100))) / 100;
+    if far >= 100 || left == 0 {
+        None
+    } else if left < 240 {
+        Some("less than a minute left".into())
+    } else {
+        Some(format!("{} left", some((left + 120) / 240, "minute")))
+    }
+}
+
+/// The reading foot: how far you are, and the minutes left when the words are known.
+fn reading_place(far: usize, words: Option<usize>) -> String {
+    match words.and_then(|n| minutes_left(n, far)) {
+        Some(m) => format!("{far}% · {m}"),
+        None => format!("{far}%"),
+    }
+}
+
+/// A standing foot line, so the next heading can sit beside it.
+fn standing_foot(s: &str) -> bool {
+    standing_count(s) || s == "Reading" || s == "Read only" || s.ends_with('%') || s.contains("% · ")
+}
+
 fn some(n: usize, one: &str) -> String {
     let mut s = n.to_string();
     let mut i = s.len();
@@ -743,6 +779,12 @@ impl Host for Page {
 
     fn may_tick(&self) -> bool {
         !self.readonly.get() && self.doc.borrow_mut().check_lock().is_none()
+    }
+
+    fn changed_view(&self) {
+        if self.read_mode.get() {
+            self.show_count();
+        }
     }
 }
 
@@ -1070,6 +1112,7 @@ impl Page {
                 readonly: Cell::new(false),
                 read_mode: Cell::new(false),
                 was_source: Cell::new(false),
+                counted: Cell::new(None),
                 timer: RefCell::new(None),
                 since: Cell::new(None),
                 saving: Cell::new(false),
@@ -1692,11 +1735,11 @@ impl Page {
             match lock {
                 Some(Locked::Permission) => self.show("Read only"),
                 Some(Locked::NotText) => self.show("Read only: not text in an encoding Catchword knows. File > Reopen with Encoding can try one."),
-                None if self.read_mode.get() => self.show("Reading"),
+                None if self.read_mode.get() => self.show_reading(),
                 None if self.readonly.get() => self.show("Read only"),
                 None => {
                     let n = self.foot.note.stringValue().to_string();
-                    if n.starts_with("Read only") || n == "Reading" {
+                    if n.starts_with("Read only") || n == "Reading" || standing_foot(&n) && n.contains('%') {
                         self.show_count();
                     }
                 }
@@ -1960,14 +2003,12 @@ impl Page {
     }
 
     /// The word count stays at the foot, without a shortcut.
-    fn show_count(&self) {
+    pub(crate) fn show_count(&self) {
         if self.stuck.get().is_some() || self.note_timer.borrow().is_some() {
             return;
         }
         if self.read_mode.get() {
-            if self.foot.note.stringValue().to_string() != "Reading" {
-                self.show("Reading");
-            }
+            self.show_reading();
             return;
         }
         if self.readonly.get() {
@@ -1985,7 +2026,34 @@ impl Page {
         let core = self.view.core();
         let text = core.text.borrow().clone();
         let n = words(&text, &core.parsed.borrow());
+        self.counted.set(Some(n));
         self.show(&some(n, "word"));
+    }
+
+    /// The foot while reading: Reading, or how far you are if that is wanted.
+    fn show_reading(&self) {
+        if !crate::settings::on("ReadPlace") {
+            if self.foot.note.stringValue().to_string() != "Reading" {
+                self.show("Reading");
+            }
+            return;
+        }
+        if self.counted.get().is_none() {
+            if self.view.is_long() {
+                self.count_long_into_foot();
+            } else {
+                let core = self.view.core();
+                let text = core.text.borrow().clone();
+                self.counted.set(Some(words(&text, &core.parsed.borrow())));
+            }
+        }
+        let y = self.scroll.contentView().bounds().origin.y;
+        let doc = self.view.frame().size.height;
+        let view = self.scroll.contentSize().height;
+        let s = reading_place(how_far(y, doc, view), self.counted.get());
+        if self.foot.note.stringValue().to_string() != s {
+            self.show(&s);
+        }
     }
 
     /// A long file is counted away from the window, and by its words and lines.
@@ -2032,10 +2100,13 @@ impl Page {
                 if let Some(p) = tag.page()
                     && p.stuck.get().is_none()
                     && p.note_timer.borrow().is_none()
-                    && !p.readonly.get()
-                    && !p.read_mode.get()
                 {
-                    p.show(&some(n, "word"));
+                    p.counted.set(Some(n));
+                    if p.read_mode.get() {
+                        p.show_reading();
+                    } else if !p.readonly.get() {
+                        p.show(&some(n, "word"));
+                    }
                 }
             });
         });
@@ -2073,7 +2144,7 @@ impl Page {
             return;
         }
         let note = self.foot.note.stringValue().to_string();
-        let busy = !note.is_empty() && !standing_count(&note);
+        let busy = !note.is_empty() && !standing_foot(&note);
         let word = &self.foot.word;
         let Some(h) = below else {
             word.setHidden(true);
@@ -2519,5 +2590,25 @@ mod tests {
         assert!(!standing_count("Read only"));
         assert!(!standing_count("Reading"));
         assert!(!standing_count("12 words, 40 characters, 3 lines"));
+    }
+
+    #[test]
+    fn reading_progress_is_how_far_and_the_minutes_left() {
+        assert_eq!(how_far(0.0, 2000.0, 800.0), 0);
+        assert_eq!(how_far(600.0, 2000.0, 800.0), 50);
+        assert_eq!(how_far(1200.0, 2000.0, 800.0), 100);
+        assert_eq!(how_far(0.0, 400.0, 800.0), 100);
+        assert_eq!(minutes_left(960, 0).as_deref(), Some("4 minutes left"));
+        assert_eq!(minutes_left(960, 50).as_deref(), Some("2 minutes left"));
+        assert_eq!(minutes_left(960, 90).as_deref(), Some("less than a minute left"));
+        assert_eq!(minutes_left(960, 100), None);
+        assert_eq!(reading_place(0, Some(960)), "0% · 4 minutes left");
+        assert_eq!(reading_place(50, Some(960)), "50% · 2 minutes left");
+        assert_eq!(reading_place(100, Some(960)), "100%");
+        assert_eq!(reading_place(42, None), "42%");
+        assert!(standing_foot("Reading"));
+        assert!(standing_foot("42% · 3 minutes left"));
+        assert!(standing_foot("100%"));
+        assert!(!standing_foot("Counting…"));
     }
 }
