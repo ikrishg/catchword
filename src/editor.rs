@@ -2710,7 +2710,17 @@ impl Core {
             if l.kind == Kind::Para && l.marker.is_none() && l.quote == 0 {
                 return new;
             }
-            return step_back(l.prefix).unwrap_or(at + l.prefix);
+            // One step left of the first word still goes to the line above.
+            if let Some(to) = step_back(l.prefix) {
+                return to;
+            }
+            // A list or quote prefix grows over the spaces Cut of the first
+            // word leaves. Those spaces are still places, so Paste can put
+            // the words back.
+            if l.kind == Kind::Para && self.text.borrow().encode_utf16().skip(at + rel).take(l.prefix - rel).all(|u| u == u16::from(b' ') || u == u16::from(b'\t')) {
+                return new;
+            }
+            return at + l.prefix;
         }
         new
     }
