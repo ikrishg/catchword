@@ -556,7 +556,7 @@ fn step(cmd: &str, rest: &str) -> f64 {
         "chosen" => println!("chosen {:?} of {} agrees={}", v.chosen(), v.units(), v.agrees()),
         "heads" => println!("{} headings, last {:?}", v.head_count(), v.head(v.head_count().wrapping_sub(1))),
         "goheading" => p.go_to(n()[0] as usize),
-        "goline" => p.go_line(n()[0] as usize, ""),
+        "goline" => p.go_line(n()[0] as usize, "", catchword::pattern::How::default()),
         "scroll" => {
             let t = Instant::now();
             let d = v.enclosingScrollView().and_then(|s| s.documentView()).unwrap();
@@ -1004,6 +1004,12 @@ fn step(cmd: &str, rest: &str) -> f64 {
         "letters" => println!("{:#?}", crate::quick::test(rest)),
         "hunt" => crate::search::show(mtm),
         "huntfor" => crate::search::look_for(rest),
+        "huntflags" => {
+            let how = catchword::pattern::How { case: rest.contains("case"), words: rest.contains("words"), regex: rest.contains("regex") };
+            crate::search::set_how(how);
+            println!("hunt how {:?}", crate::search::how());
+        }
+        "huntsaid" => println!("hunt said {:?}", crate::search::said()),
         "huntrows" => println!("{:#?}", crate::search::rows()),
         "huntrow" => crate::search::press_row(rest.parse().unwrap()),
         "huntshot" => crate::search::shot(rest),

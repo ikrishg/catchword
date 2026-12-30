@@ -635,7 +635,7 @@ impl Side {
         if let Some(line) = v.at {
             let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
             if let Some(p) = app::pages().into_iter().find(|p| p.path() == real) {
-                p.go_line(line, &i.field.stringValue().to_string());
+                p.go_line(line, &i.field.stringValue().to_string(), catchword::pattern::How::default());
             }
         }
     }
