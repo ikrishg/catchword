@@ -1349,6 +1349,31 @@ fn clamp_shift(shift: f64, wide: f64, view: f64) -> f64 {
     shift.clamp(0.0, (wide - view).max(0.0))
 }
 
+/// Where a heading row is drawn while the page scrolls: none while it still
+/// stands in its own place, or the table has left the view; else at the top
+/// of the view, and never past the last of the table.
+fn stick_head(head_top: f64, head_h: f64, table_bottom: f64, view_top: f64) -> Option<f64> {
+    if head_h <= 0.0 || head_top + 0.5 >= view_top || table_bottom <= view_top {
+        return None;
+    }
+    let y = view_top.min(table_bottom - head_h);
+    (y + head_h > view_top + 0.5).then_some(y)
+}
+
+/// How far each body row sits from the first body row, in the order `order`
+/// shows them. `order[k]` is the file index of the row at visual place `k`.
+fn body_lifts(heights: &[f64], order: &[usize]) -> Vec<f64> {
+    let mut lift = vec![0.0; heights.len()];
+    let mut y = 0.0;
+    for &file in order {
+        if let Some(h) = heights.get(file) {
+            lift[file] = y;
+            y += h;
+        }
+    }
+    lift
+}
+
 /// The scroll that shows the span `a..b` of a table, moving as little as it can.
 /// A span wider than the frame shows its start.
 fn reveal(shift: f64, a: f64, b: f64, wide: f64, view: f64) -> f64 {
@@ -5113,7 +5138,7 @@ fn right_click(sel: std::ops::Range<usize>, at: usize, selected: &str) -> std::o
 
 #[cfg(test)]
 mod tests {
-    use super::{READABLE, bare_end, blank_height, carry, cell_at, clamp_shift, fit, reveal, right_click, snap, spread};
+    use super::{READABLE, bare_end, blank_height, body_lifts, carry, cell_at, clamp_shift, fit, reveal, right_click, snap, spread, stick_head};
 
     #[test]
     fn a_right_click_beside_a_line_puts_the_cursor_at_its_end() {
@@ -5202,6 +5227,27 @@ mod tests {
         assert_eq!(clamp_shift(900.0, 1000.0, 400.0), 600.0);
         assert_eq!(clamp_shift(50.0, 300.0, 400.0), 0.0);
         assert_eq!(clamp_shift(120.0, 1000.0, 400.0), 120.0);
+    }
+
+    #[test]
+    fn a_heading_row_stays_at_the_top_of_the_view_until_the_table_leaves() {
+        // Still in its own place.
+        assert_eq!(stick_head(100.0, 24.0, 400.0, 80.0), None);
+        // The page has moved past it: it sits at the top of the view.
+        assert_eq!(stick_head(100.0, 24.0, 400.0, 140.0), Some(140.0));
+        // The table is leaving: the heading rides up with the last of it.
+        assert_eq!(stick_head(100.0, 24.0, 160.0, 140.0), Some(136.0));
+        // Gone.
+        assert_eq!(stick_head(100.0, 24.0, 140.0, 140.0), None);
+        assert_eq!(stick_head(100.0, 24.0, 130.0, 140.0), None);
+    }
+
+    #[test]
+    fn a_view_sort_places_each_body_row_by_the_heights_of_those_before_it() {
+        // File order, no move.
+        assert_eq!(body_lifts(&[20.0, 30.0, 10.0], &[0, 1, 2]), [0.0, 20.0, 50.0]);
+        // Last row first: it takes the top, the others follow.
+        assert_eq!(body_lifts(&[20.0, 30.0, 10.0], &[2, 0, 1]), [10.0, 30.0, 0.0]);
     }
 
     #[test]
