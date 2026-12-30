@@ -16,13 +16,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// Larger files are refused instead of freezing the app.
-pub const MAX_BYTES: u64 = 32 << 20;
-
-/// A test build opens anything, to measure what the view does with it.
-fn most() -> u64 {
-    if cfg!(feature = "dev") { u64::MAX - 1 } else { MAX_BYTES }
-}
 /// How long a save from here is protected from a program with an older copy.
 const RECENT: Duration = Duration::from_secs(120);
 
@@ -655,11 +648,12 @@ fn read_stamped(path: &Path) -> io::Result<(Vec<u8>, Option<Stamp>)> {
     if !meta.is_file() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a file"));
     }
-    let mut v = Vec::with_capacity(meta.len().min(most()) as usize + 1);
-    (&f).take(most() + 1).read_to_end(&mut v)?;
-    if v.len() as u64 > most() {
-        return Err(io::Error::new(io::ErrorKind::FileTooLarge, "over 32 MB"));
+    let len = meta.len();
+    let mut v = Vec::new();
+    if v.try_reserve(len as usize).is_err() {
+        return Err(io::Error::new(io::ErrorKind::OutOfMemory, "not enough memory"));
     }
+    (&f).read_to_end(&mut v)?;
     // The path, not the open file: the stamp is compared with the path later.
     let now = fs::metadata(path).ok().filter(|m| m.ino() == meta.ino() && m.dev() == meta.dev());
     let stamp = now.and_then(|m| trusted(Stamp::of(&meta), Stamp::of(&m), SystemTime::now())).filter(|s| s.len == v.len() as u64);
@@ -812,6 +806,24 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn a_file_over_32_mb_opens_and_saves_an_edit() {
+        let d = Dir::new();
+        let n = (32 << 20) + 64;
+        let mut src = vec![b'a'; n];
+        src[n - 1] = b'\n';
+        let p = d.put(&src);
+        let (mut doc, t) = d.open(&p);
+        assert_eq!(t.len(), n);
+        assert!(!doc.dirty(&t));
+        let mut edited = t.clone();
+        edited.replace_range(0..0, "X");
+        assert_eq!(doc.save(&edited).unwrap(), Saved::Written);
+        let now = fs::read(&p).unwrap();
+        assert_eq!(&now[..1], b"X");
+        assert_eq!(&now[1..], &src);
     }
 
     #[test]
