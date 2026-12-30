@@ -48,6 +48,8 @@ It makes no network calls, with two exceptions: a Markdown file you ask it to op
 | Go to a heading | <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>J</kbd> |
 | Outline | <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>1</kbd> |
 | Focus | <kbd>F8</kbd> |
+| Reading Mode | <kbd>⌘</kbd> <kbd>R</kbd> |
+| Move while reading | <kbd>Space</kbd>, <kbd>⇧</kbd> <kbd>Space</kbd>, the arrows, <kbd>J</kbd> and <kbd>K</kbd> |
 
 The rest are in the menus.
 
