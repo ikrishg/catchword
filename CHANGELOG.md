@@ -4,6 +4,7 @@
 
 - View > Present continues a section that is taller than the screen on the next slide, cut between blocks where it can be. File > Export > Slides as PDF does the same for the page, at a normal size, instead of shrinking the type (#184)
 - File > Open from Address… is Option-Command-L. It still asks before it fetches (#189)
+- When a long line in a code block wraps, the copy button stays clear of the letters of the first row. Copy still copies the block, without the fences or the line numbers (#225)
 - When a long line in a code block scrolls, the copy button stays clear of the letters. Copy still copies the block, without the fences or the line numbers (#175)
 - After Cut of the first word of a paragraph, the caret stays at the start of what is left, so Paste puts the words back (#216)
 - View > Present is Option-Command-P. The same shortcut starts a presentation and leaves it. Space, the arrows, J and K, and a click still move; Escape still leaves (#182)
