@@ -51,9 +51,9 @@ fn stand_in(i: usize) -> String {
 /// image so Save Image gets the picture rather than an empty stand-in.
 fn carry(mut page: String, carried: &[(PathBuf, String, NSSize)]) -> String {
     let mut rules = String::new();
-    for (i, (_, data, size)) in carried.iter().enumerate() {
+    for (i, (_, data, _)) in carried.iter().enumerate() {
         let used = format!("src=\"{}\"", stand_in(i));
-        if size.width <= 0.0 || page.matches(&used).count() < 2 {
+        if page.matches(&used).count() < 2 {
             page = page.replace(&used, &format!("src=\"{data}\""));
             continue;
         }
@@ -523,6 +523,22 @@ mod tests {
         assert!(!out.contains("image/svg+xml"), "{out}");
         assert!(out.contains(&format!("script-src 'sha256-{PICTURE_SCRIPT_HASH}'")), "{out}");
         assert!(out.contains(PICTURE_SCRIPT), "{out}");
+    }
+
+    #[test]
+    fn an_unsized_picture_used_twice_is_carried_once() {
+        let red = "data:image/png;base64,UkVE";
+        let page = format!(
+            "<html><head><meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'none'; object-src 'none'; frame-src 'none'\"><style></style></head><body>\
+             <img src=\"{0}\" alt=\"red\" /><img src=\"{0}\" alt=\"red\" />\
+             </body></html>",
+            stand_in(0)
+        );
+        let out = carry(page, &[(PathBuf::from("red.png"), red.into(), NSSize::ZERO)]);
+        assert_eq!(out.matches(red).count(), 1, "{out}");
+        assert_eq!(out.matches("<img").count(), 2, "{out}");
+        assert_eq!(out.matches("data-picture=\"0\" alt=").count(), 2, "{out}");
+        assert!(!out.contains("x-catchword-picture"), "{out}");
     }
 
     #[test]
