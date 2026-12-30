@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- With line numbers on, a wrapped code line keeps its number on the first row, and each continuation is marked so it does not look like a missing number. The numbers are still drawn only, so they are never copied (#177)
 - When a slide is split, a heading stays with the first piece of the block under it. Each piece of a split code fence is still a code block, and the words after that fence stay ordinary text (#227)
 - After Cut of the first word of a list item or a quote, the caret stays at the start of what is left, so Paste puts the words back (#221)
 - View > Present continues a section that is taller than the screen on the next slide, cut between blocks where it can be. File > Export > Slides as PDF does the same for the page, at a normal size, instead of shrinking the type (#184)
