@@ -240,6 +240,14 @@ define_class!(
             }
         }
 
+        #[unsafe(method(takeMark:))]
+        fn take_mark(&self, s: Option<&AnyObject>) {
+            let Some(b) = s.and_then(|s| s.downcast_ref::<NSButton>()) else { return };
+            if let Some(p) = self.page() {
+                p.take_mark(b.tag() as usize);
+            }
+        }
+
         #[unsafe(method(showOutline:))]
         fn show_outline(&self, _s: Option<&AnyObject>) {
             if let Some(p) = self.page() {
@@ -2494,6 +2502,35 @@ impl Page {
         self.window.makeFirstResponder(Some(&self.view));
     }
 
+    /// Takes a mark off. The Markdown file is not changed.
+    pub fn take_mark(&self, i: usize) {
+        let open = self.popover.borrow().is_some();
+        {
+            let mut k = self.marks.borrow_mut();
+            if !catchword::marks::take_off(&mut k.marks, i) {
+                return;
+            }
+            let _ = catchword::marks::save(&Self::marks_dir(), &k);
+        }
+        self.draw_marks();
+        self.hide_outline();
+        if open {
+            self.show_marks(false);
+        }
+    }
+
+    /// Takes off the mark on the caret or selection.
+    pub fn remove_mark(&self) {
+        self.settle_marks();
+        let r = self.view.chosen();
+        let i = catchword::marks::on_passage(&self.marks.borrow().marks, r.start, r.end.saturating_sub(r.start));
+        let Some(i) = i else {
+            self.note("This passage has no mark.");
+            return;
+        };
+        self.take_mark(i);
+    }
+
     /// The marks, as a popover. Same kind of place as the outline.
     pub fn show_marks(&self, toggle: bool) {
         if self.focus.get() {
@@ -2547,8 +2584,22 @@ impl Page {
                 b.setAction(Some(sel!(goMark:)));
             }
             let y = doc_h - 6.0 - (i as f64 + 1.0) * row;
-            b.setFrame(NSRect::new(NSPoint::new(8.0, y), NSSize::new(wide - 16.0, row)));
+            b.setFrame(NSRect::new(NSPoint::new(8.0, y), NSSize::new(wide - 40.0, row)));
             doc.addSubview(&b);
+            // SAFETY: the target and action are set below, before the button can be pressed.
+            let x = unsafe { NSButton::buttonWithTitle_target_action(ns_string!("×"), None, None, mtm) };
+            x.setBordered(false);
+            x.setFont(Some(&font(13.0, TEXT)));
+            x.setContentTintColor(Some(&c.soft));
+            x.setTag(i as isize);
+            x.setToolTip(Some(ns_string!("Remove")));
+            // SAFETY: the delegate implements the action and lives as long as the page.
+            unsafe {
+                x.setTarget(d.as_deref().map(|d| -> &AnyObject { d }));
+                x.setAction(Some(sel!(takeMark:)));
+            }
+            x.setFrame(NSRect::new(NSPoint::new(wide - 28.0, y), NSSize::new(22.0, row)));
+            doc.addSubview(&x);
         }
         let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), NSRect::new(NSPoint::ZERO, NSSize::new(wide, tall)));
         scroll.setHasVerticalScroller(true);

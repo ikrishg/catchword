@@ -882,6 +882,13 @@ define_class!(
             }
         }
 
+        #[unsafe(method(removeMark:))]
+        fn remove_mark(&self, _s: Option<&AnyObject>) {
+            if let Some(p) = front() {
+                p.remove_mark();
+            }
+        }
+
         #[unsafe(method(showMarkList:))]
         fn show_mark_list(&self, _s: Option<&AnyObject>) {
             if let Some(p) = front() {
@@ -936,7 +943,7 @@ define_class!(
                     let what = i.representedObject().and_then(|o| o.downcast::<NSString>().ok()).map(|s| s.to_string()).unwrap_or_default();
                     front().is_some() && (matches!(&*what, "pdf" | "pdf-slides" | "html" | "html-plain" | "png" | "marks-md") || catchword::pandoc::find().is_some())
                 }
-                Some(a) if [sel!(highlight:), sel!(addNote:), sel!(bookmark:), sel!(showMarkList:)].contains(&a) => front().is_some(),
+                Some(a) if [sel!(highlight:), sel!(addNote:), sel!(bookmark:), sel!(removeMark:), sel!(showMarkList:)].contains(&a) => front().is_some(),
                 Some(a) if a == sel!(importFile:) => catchword::pandoc::find().is_some(),
                 Some(a) if a == sel!(focusMode:) => {
                     on(crate::settings::on("Focus"));
@@ -1106,6 +1113,7 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
     add(&m, "Highlight", sel!(highlight:), "");
     add(&m, "Add Note…", sel!(addNote:), "");
     add(&m, "Bookmark", sel!(bookmark:), "");
+    add(&m, "Remove Mark", sel!(removeMark:), "");
     line(&m);
     let (li, lm) = menu("Lines");
     commands::fill(&lm, commands::LINES);

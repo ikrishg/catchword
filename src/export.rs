@@ -471,7 +471,7 @@ impl Page {
             .iter()
             .map(|m| {
                 let mut m = m.clone();
-                m.quote = catchword::marks::shown(&text, m);
+                m.quote = catchword::marks::shown(&text, &m);
                 m
             })
             .collect();
