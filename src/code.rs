@@ -543,6 +543,16 @@ pub fn gutter(digits: usize) -> f64 {
     digits.max(1) as f64 * 0.6 * NUMBER_SIZE + 0.8
 }
 
+/// Mark beside a wrapped continuation of a numbered line. Drawn only, never copied.
+pub const WRAP: &str = "↳";
+
+/// What is drawn beside visual row `visual` of a numbered code line.
+/// The number is only on the first row; each later row gets the wrap mark, so
+/// a continuation does not look like a missing number.
+pub fn gutter_text(number: usize, visual: usize) -> String {
+    if visual == 0 { number.to_string() } else { WRAP.to_string() }
+}
+
 /// Every name a language goes by, for completion.
 pub fn names() -> impl Iterator<Item = &'static str> {
     LANGS.iter().filter_map(|l| l.names.split(' ').next()).chain(["mermaid", "math", "typescript", "json", "text"])
@@ -788,5 +798,20 @@ mod tests {
         assert!(gutter(1) < gutter(2) && gutter(3) < gutter(4));
         // Wide enough for the digits, with room between them and the code.
         assert!(gutter(3) > 3.0 * 0.6 * NUMBER_SIZE + 0.5);
+    }
+
+    #[test]
+    fn a_wrapped_numbered_line_keeps_its_number_on_the_first_row() {
+        // The number is only beside the first visual row of that source line.
+        assert_eq!(gutter_text(1, 0), "1");
+        assert_eq!(gutter_text(12, 0), "12");
+        // Each continuation is marked, and the mark is not a number, so a wrap
+        // does not look like a missing number.
+        let wrap = gutter_text(1, 1);
+        assert_eq!(wrap, "↳");
+        assert_ne!(wrap, "1");
+        assert!(!wrap.chars().any(|c| c.is_ascii_digit()));
+        assert_eq!(gutter_text(1, 2), wrap);
+        assert_eq!(gutter_text(12, 1), wrap);
     }
 }
