@@ -42,6 +42,8 @@ pub struct Page {
     outline: Retained<NSButton>,
     /// The headings, as a popover from the outline button.
     popover: RefCell<Option<Retained<NSView>>>,
+    /// Highlights, notes and bookmarks of this file. Kept on this Mac.
+    pub(crate) marks: RefCell<catchword::marks::Kept>,
     /// Find, as a small overlay in the top right.
     pub(crate) find: FindBar,
     /// The file's name in the title bar, in the page's own type.
@@ -226,6 +228,15 @@ define_class!(
             if let Some(p) = self.page() {
                 p.hide_outline();
                 p.go_to(b.tag() as usize);
+            }
+        }
+
+        #[unsafe(method(goMark:))]
+        fn go_mark(&self, s: Option<&AnyObject>) {
+            let Some(b) = s.and_then(|s| s.downcast_ref::<NSButton>()) else { return };
+            if let Some(p) = self.page() {
+                p.hide_outline();
+                p.go_mark(b.tag() as usize);
             }
         }
 
@@ -471,6 +482,22 @@ pub fn ask_name(mtm: MainThreadMarker, old: &str, ending: Option<String>) -> Opt
     })
 }
 
+/// Asks for the words of a note. Empty is allowed.
+pub fn ask_note(mtm: MainThreadMarker, old: &str) -> Option<String> {
+    let a = NSAlert::new(mtm);
+    a.setMessageText(ns_string!("Note"));
+    a.addButtonWithTitle(ns_string!("Add"));
+    a.addButtonWithTitle(ns_string!("Cancel"));
+    let f = NSTextField::textFieldWithString(&NSString::from_str(old), mtm);
+    f.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(260.0, 24.0)));
+    a.setAccessoryView(Some(&f));
+    a.window().setInitialFirstResponder(Some(&f));
+    if a.runModal() != NSAlertFirstButtonReturn {
+        return None;
+    }
+    Some(f.stringValue().to_string())
+}
+
 /// What the title bar shows besides the traffic lights.
 #[derive(Debug, PartialEq, Eq)]
 struct Bar {
@@ -635,6 +662,7 @@ impl Host for Page {
     fn changed(&self) {
         self.passing.set(false);
         self.read_soon();
+        self.settle_marks();
         self.set_edited(self.doc.borrow().changed(&self.view.whole()));
         self.catchword();
         self.show_count();
@@ -1095,6 +1123,7 @@ impl Page {
                 foot,
                 outline,
                 popover: RefCell::new(None),
+                marks: RefCell::new(catchword::marks::Kept { dev: 0, ino: 0, path: String::new(), marks: Vec::new() }),
                 find: FindBar::new(mtm, me.clone()),
                 title,
                 main: main.clone(),
@@ -1185,6 +1214,7 @@ impl Page {
         page.name();
         page.settle_folder();
         page.view.load(&text);
+        page.load_marks();
         page.show_bar();
         page.show_lock();
         page.start_watch();
@@ -1255,6 +1285,8 @@ impl Page {
     /// After the file got another name or place.
     fn renamed(&self) {
         self.free();
+        let _ = catchword::marks::moved(&crate::app::marks_dir(), &self.path());
+        self.load_marks();
         self.name();
         self.settle_folder();
         self.view.restyle();
@@ -1309,6 +1341,7 @@ impl Page {
             crate::app::alert("The file can’t be saved there.", &format!("{}.", reason(&e)));
             return false;
         }
+        let _ = catchword::marks::rekey(&crate::app::marks_dir(), &old, &self.path());
         self.renamed();
         if draft {
             // Its text is now in the file with a name.
@@ -1571,6 +1604,7 @@ impl Page {
                 if failed {
                     self.show("");
                 }
+                self.retie_marks();
                 self.doc.borrow().changed(&self.view.whole());
                 self.set_edited(false);
                 self.foot.mine.setHidden(true);
@@ -1720,6 +1754,7 @@ impl Page {
 
     fn after_take(&self) {
         self.read_soon();
+        self.settle_marks();
         self.set_edited(self.doc.borrow().changed(&self.view.whole()));
         self.catchword();
         self.show_count();
@@ -2358,6 +2393,173 @@ impl Page {
             _ => {}
         }
         self.arrange();
+    }
+
+    fn marks_dir() -> PathBuf {
+        crate::app::marks_dir()
+    }
+
+    /// Reads the marks of this file, finds them again in the text, and draws them.
+    pub fn load_marks(&self) {
+        let path = self.path();
+        let mut kept = catchword::marks::load(&Self::marks_dir(), &path);
+        kept.path = path.to_string_lossy().into_owned();
+        if let Some((dev, ino)) = catchword::marks::id_of(&path) {
+            kept.dev = dev;
+            kept.ino = ino;
+        }
+        self.marks.replace(kept);
+        self.settle_marks();
+        if self.marks.borrow().marks.iter().any(|m| m.lost) {
+            self.note("A mark lost its place.");
+        }
+    }
+
+    /// Puts each mark back on its words, or says it lost its place. Writes
+    /// only Catchword's own store, never the Markdown file.
+    pub(crate) fn settle_marks(&self) {
+        let text = self.view.whole().whole();
+        {
+            let mut k = self.marks.borrow_mut();
+            catchword::marks::relocate(&mut k.marks, &text);
+            let _ = catchword::marks::save(&Self::marks_dir(), &k);
+        }
+        self.draw_marks();
+    }
+
+    /// After the Markdown is saved, the file may have a new inode.
+    fn retie_marks(&self) {
+        let path = self.path();
+        let mut k = self.marks.borrow_mut();
+        let _ = catchword::marks::retie(&Self::marks_dir(), &mut k, &path);
+    }
+
+    fn draw_marks(&self) {
+        let ranges = self.marks.borrow().marks.iter().filter(|m| !m.lost && m.len > 0).map(|m| (m.start, m.len)).collect();
+        self.view.set_reader(ranges);
+    }
+
+    fn keep_mark(&self, m: catchword::marks::Mark) {
+        self.marks.borrow_mut().marks.push(m);
+        self.settle_marks();
+    }
+
+    fn span_or_note(&self) -> Option<(usize, usize)> {
+        let r = self.view.chosen();
+        (r.start < r.end).then_some((r.start, r.end - r.start))
+    }
+
+    /// Marks the selected passage. The file is not changed.
+    pub fn highlight(&self) {
+        let Some((start, len)) = self.span_or_note() else {
+            self.note("Select a passage to mark.");
+            return;
+        };
+        let text = self.view.whole().whole();
+        self.keep_mark(catchword::marks::Mark::span(catchword::marks::Kind::Highlight, &text, start, len, ""));
+    }
+
+    /// Marks the selected passage and keeps a note with it.
+    pub fn add_note(&self, words: Option<&str>) {
+        let Some((start, len)) = self.span_or_note() else {
+            self.note("Select a passage to mark.");
+            return;
+        };
+        let note = match words {
+            Some(s) => s.to_owned(),
+            None => match ask_note(self.view.mtm(), "") {
+                Some(s) => s,
+                None => return,
+            },
+        };
+        let text = self.view.whole().whole();
+        self.keep_mark(catchword::marks::Mark::span(catchword::marks::Kind::Note, &text, start, len, &note));
+    }
+
+    /// Marks this place in the file.
+    pub fn bookmark(&self) {
+        let at = self.view.chosen().start;
+        let text = self.view.whole().whole();
+        self.keep_mark(catchword::marks::Mark::bookmark(&text, at));
+    }
+
+    pub fn go_mark(&self, i: usize) {
+        let Some(m) = self.marks.borrow().marks.get(i).cloned() else { return };
+        if m.lost {
+            self.note("This mark lost its place.");
+            return;
+        }
+        self.view.go_unit(m.start, self.view.visibleRect().size.height * 0.3);
+        self.view.choose(m.start, m.start + m.len);
+        self.window.makeFirstResponder(Some(&self.view));
+    }
+
+    /// The marks, as a popover. Same kind of place as the outline.
+    pub fn show_marks(&self, toggle: bool) {
+        if self.focus.get() {
+            return;
+        }
+        if self.popover.borrow().is_some() {
+            self.hide_outline();
+            if toggle {
+                return;
+            }
+        }
+        self.settle_marks();
+        let marks = self.marks.borrow().marks.clone();
+        if marks.is_empty() {
+            self.note("This file has no marks.");
+            return;
+        }
+        let mtm = self.view.mtm();
+        let row = 24.0;
+        let wide = 280.0;
+        let tall = (marks.len() as f64 * row + 12.0).min(320.0);
+        let doc_h = marks.len() as f64 * row + 12.0;
+        let doc = NSView::initWithFrame(NSView::alloc(mtm), NSRect::new(NSPoint::ZERO, NSSize::new(wide, doc_h.max(tall))));
+        let d = self.delegate.borrow();
+        let c = colors();
+        for (i, m) in marks.iter().enumerate() {
+            let mut t: String = if m.lost {
+                format!("Lost its place: {}", m.quote.chars().take(40).collect::<String>())
+            } else if !m.note.is_empty() {
+                format!("{} — {}", m.quote.chars().take(28).collect::<String>(), m.note.chars().take(24).collect::<String>())
+            } else if m.kind == catchword::marks::Kind::Bookmark {
+                format!("Bookmark: {}", m.quote.chars().take(40).collect::<String>())
+            } else {
+                m.quote.chars().take(48).collect()
+            };
+            if t.trim().is_empty() {
+                t = "Untitled".into();
+            }
+            // SAFETY: the target and action are set below, before the button can be pressed.
+            let b = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str(&t), None, None, mtm) };
+            b.setBordered(false);
+            b.setAlignment(NSTextAlignment::Left);
+            b.setFont(Some(&font(13.0, TEXT)));
+            b.setContentTintColor(Some(if m.lost { &c.soft } else { &c.ink }));
+            b.setTag(i as isize);
+            // SAFETY: the delegate implements the action and lives as long as the page.
+            unsafe {
+                b.setTarget(d.as_deref().map(|d| -> &AnyObject { d }));
+                b.setAction(Some(sel!(goMark:)));
+            }
+            let y = doc_h - 6.0 - (i as f64 + 1.0) * row;
+            b.setFrame(NSRect::new(NSPoint::new(8.0, y), NSSize::new(wide - 16.0, row)));
+            doc.addSubview(&b);
+        }
+        let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), NSRect::new(NSPoint::ZERO, NSSize::new(wide, tall)));
+        scroll.setHasVerticalScroller(true);
+        scroll.setAutohidesScrollers(true);
+        scroll.setBorderType(NSBorderType::NoBorder);
+        scroll.setDrawsBackground(true);
+        scroll.setBackgroundColor(&c.wash);
+        scroll.setDocumentView(Some(&doc));
+        let Some(all) = self.window.contentView() else { return };
+        let b = all.bounds();
+        scroll.setFrame(NSRect::new(NSPoint::new((b.size.width - wide - 10.0).max(8.0), (b.size.height - tall - 8.0).max(8.0)), NSSize::new(wide, tall)));
+        all.addSubview(&scroll);
+        self.popover.replace(Some(scroll.into_super()));
     }
 
     /// The headings, as a popover. The button toggles it; Go to Heading

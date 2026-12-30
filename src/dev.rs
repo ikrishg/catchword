@@ -711,6 +711,32 @@ fn step(cmd: &str, rest: &str) -> f64 {
             p.show_outline(rest == "toggle");
             println!("{}", p.shown());
         }
+        "highlight" => {
+            p.highlight();
+            println!("marks {}", p.marks.borrow().marks.len());
+        }
+        "note" => {
+            p.add_note(Some(rest));
+            println!("marks {}", p.marks.borrow().marks.len());
+        }
+        "bookmark" => {
+            p.bookmark();
+            println!("marks {}", p.marks.borrow().marks.len());
+        }
+        "marks" => {
+            if rest == "show" || rest == "toggle" {
+                p.show_marks(rest == "toggle");
+            }
+            p.settle_marks();
+            for (i, m) in p.marks.borrow().marks.iter().enumerate() {
+                println!("mark {i} {:?} lost={} start={} len={} quote={:?} note={:?}", m.kind, m.lost, m.start, m.len, m.quote, m.note);
+            }
+            println!("{}", p.shown());
+        }
+        "gomark" => p.go_mark(n()[0] as usize),
+        "marksmd" => {
+            p.export_to("marks-md", Path::new(rest));
+        }
         "fuzz" => {
             let (mut seed, times) = (n()[0] as u64 * 7919 + 1, n()[1] as usize);
             let mut rnd = |k: usize| {
