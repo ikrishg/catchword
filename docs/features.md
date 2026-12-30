@@ -26,7 +26,7 @@
 |  | Table: set the alignment | yes |  |
 |  | Table: drag to change its size | yes | A handle at the far corner adds or takes away rows and columns |
 |  | Table: wide ones scroll sideways in their own frame | yes | The page itself never scrolls sideways |
-|  | Table: sort the rows by a column | yes | A click on a heading sorts what you see, and a second click turns the order around; the file stays as it is until Table > Sort Rows by Column writes the new order, as one undo step |
+|  | Table: sort the rows by a column | yes | A click on a heading sorts what you see, and a second click turns the order around; typing in that heading keeps the order shown; the file stays as it is until Table > Sort Rows by Column writes the new order, as one undo step |
 |  | Table: heading row stays in view while a long table scrolls | yes | The heading stays at the top of the view, and follows a wide table's sideways scroll |
 |  | Table: copy as CSV | yes | Edit > Copy As > Table as CSV; a view sort is copied in the order shown |
 |  | Footnotes | yes | A click goes to the text of the note; pointing at a reference, or the cursor on it, shows the note's words beside the line |
