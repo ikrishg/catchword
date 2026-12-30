@@ -377,6 +377,11 @@ pub fn jump(s: Step) {
     }
 }
 
+/// A click on the slide goes to the next slide, and stays on the last.
+pub fn clicked() {
+    go(Step::Next);
+}
+
 fn show_slide() {
     SHOW.with_borrow(|show| {
         let Some(show) = show else { return };
