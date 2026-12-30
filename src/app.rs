@@ -68,7 +68,7 @@ fn text_size() -> f64 {
 }
 
 /// Everything Catchword keeps for itself. A test build has a place of its own.
-fn support() -> PathBuf {
+pub(crate) fn support() -> PathBuf {
     if cfg!(feature = "dev") {
         return std::env::temp_dir().join("catchword-dev");
     }
@@ -80,6 +80,11 @@ fn support() -> PathBuf {
 /// can be edited anywhere and be a link into a synced folder.
 pub fn snippets_file() -> PathBuf {
     support().join("Snippets.txt")
+}
+
+/// Highlights, notes and bookmarks, kept on this Mac.
+pub fn marks_dir() -> PathBuf {
+    catchword::marks::folder(&support())
 }
 
 pub fn kept_folder() -> PathBuf {
@@ -842,6 +847,34 @@ define_class!(
             }
         }
 
+        #[unsafe(method(highlight:))]
+        fn highlight(&self, _s: Option<&AnyObject>) {
+            if let Some(p) = front() {
+                p.highlight();
+            }
+        }
+
+        #[unsafe(method(addNote:))]
+        fn add_note(&self, _s: Option<&AnyObject>) {
+            if let Some(p) = front() {
+                p.add_note(None);
+            }
+        }
+
+        #[unsafe(method(bookmark:))]
+        fn bookmark(&self, _s: Option<&AnyObject>) {
+            if let Some(p) = front() {
+                p.bookmark();
+            }
+        }
+
+        #[unsafe(method(showMarkList:))]
+        fn show_mark_list(&self, _s: Option<&AnyObject>) {
+            if let Some(p) = front() {
+                p.show_marks(true);
+            }
+        }
+
         #[unsafe(method(showMarks:))]
         fn show_marks(&self, _s: Option<&AnyObject>) {
             if let Some(p) = front() {
@@ -883,8 +916,9 @@ define_class!(
                 }
                 Some(a) if a == sel!(exportFile:) => {
                     let what = i.representedObject().and_then(|o| o.downcast::<NSString>().ok()).map(|s| s.to_string()).unwrap_or_default();
-                    front().is_some() && (matches!(&*what, "pdf" | "html" | "html-plain" | "png") || catchword::pandoc::find().is_some())
+                    front().is_some() && (matches!(&*what, "pdf" | "html" | "html-plain" | "png" | "marks-md") || catchword::pandoc::find().is_some())
                 }
+                Some(a) if [sel!(highlight:), sel!(addNote:), sel!(bookmark:), sel!(showMarkList:)].contains(&a) => front().is_some(),
                 Some(a) if a == sel!(importFile:) => catchword::pandoc::find().is_some(),
                 Some(a) if a == sel!(focusMode:) => {
                     on(crate::settings::on("Focus"));
@@ -1015,7 +1049,7 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
     add(&m, "Kept Versions", sel!(showKept:), "");
     line(&m);
     let (ei, em) = menu("Export");
-    for (n, t) in [("PDF…", "pdf"), ("HTML…", "html"), ("HTML without Styles…", "html-plain"), ("Picture…", "png")] {
+    for (n, t) in [("PDF…", "pdf"), ("HTML…", "html"), ("HTML without Styles…", "html-plain"), ("Picture…", "png"), ("Marks as Markdown…", "marks-md")] {
         let i = add(&em, n, sel!(exportFile:), "");
         // SAFETY: a string, as `exportFile:` expects.
         unsafe { i.setRepresentedObject(Some(&NSString::from_str(t))) };
@@ -1049,6 +1083,10 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
     add(&cm, "Table as CSV", sel!(copyCSV:), "");
     m.addItem(&ci);
     add(&m, "Paste as Plain Text", sel!(pastePlain:), "V");
+    line(&m);
+    add(&m, "Highlight", sel!(highlight:), "");
+    add(&m, "Add Note…", sel!(addNote:), "");
+    add(&m, "Bookmark", sel!(bookmark:), "");
     line(&m);
     let (li, lm) = menu("Lines");
     commands::fill(&lm, commands::LINES);
@@ -1122,6 +1160,7 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
     let cc = M::Command | M::Control;
     add(&m, "Outline", sel!(sideOutline:), "1").setKeyEquivalentModifierMask(cc);
     add(&m, "Go to Heading", sel!(outline:), "j").setKeyEquivalentModifierMask(cc);
+    add(&m, "Marks", sel!(showMarkList:), "2").setKeyEquivalentModifierMask(cc);
     line(&m);
     add(&m, "Focus Mode", sel!(focusMode:), "\u{F70B}").setKeyEquivalentModifierMask(M::empty());
     add(&m, "Word Count", sel!(countWords:), "I");

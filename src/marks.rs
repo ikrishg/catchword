@@ -300,6 +300,32 @@ pub fn moved(dir: &Path, new: &Path) -> io::Result<()> {
     save(dir, &kept)
 }
 
+/// A save of the Markdown can give the file a new inode. The marks follow it
+/// while the path is still the old one, so a later move can still find them.
+pub fn retie(dir: &Path, kept: &mut Kept, path: &Path) -> io::Result<()> {
+    let Some((dev, ino)) = id_of(path) else { return Ok(()) };
+    let path_s = path.to_string_lossy().into_owned();
+    if kept.dev == dev && kept.ino == ino && kept.path == path_s {
+        return Ok(());
+    }
+    if kept.marks.is_empty() {
+        kept.dev = dev;
+        kept.ino = ino;
+        kept.path = path_s;
+        return Ok(());
+    }
+    let old = dir.join(file_name(kept.dev, kept.ino));
+    kept.dev = dev;
+    kept.ino = ino;
+    kept.path = path_s;
+    save(dir, kept)?;
+    let new = dir.join(file_name(dev, ino));
+    if old != new {
+        let _ = fs::remove_file(old);
+    }
+    Ok(())
+}
+
 fn render(k: &Kept) -> String {
     let mut out = format!("dev {}\nino {}\npath {}\n", k.dev, k.ino, k.path);
     for m in &k.marks {
@@ -490,6 +516,51 @@ mod tests {
         let found = load(&marks_dir, &a);
         assert_eq!(found.marks[0].note, "top\nline");
         assert_eq!(found.marks[0].kind, Kind::Note);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn marks_survive_a_save_that_changes_the_inode_and_then_a_move() {
+        let dir = std::env::temp_dir().join(format!("catchword-marks-inode-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let marks_dir = dir.join("Marks");
+        let a = dir.join("a.md");
+        fs::write(&a, "Hello world").unwrap();
+        let (dev, ino) = id_of(&a).unwrap();
+        let mut kept = Kept { dev, ino, path: a.to_string_lossy().into_owned(), marks: vec![Mark::span(Kind::Highlight, "Hello world", 6, 5, "")] };
+        save(&marks_dir, &kept).unwrap();
+        // An atomic save writes a new file and swaps it in, so the inode changes.
+        let tmp = dir.join("a.md.tmp");
+        fs::write(&tmp, "Hello world").unwrap();
+        fs::rename(&tmp, &a).unwrap();
+        let (dev2, ino2) = id_of(&a).unwrap();
+        assert_ne!((dev, ino), (dev2, ino2), "the swap must change the inode");
+        retie(&marks_dir, &mut kept, &a).unwrap();
+        let b = dir.join("b.md");
+        fs::rename(&a, &b).unwrap();
+        let found = load(&marks_dir, &b);
+        assert_eq!(found.marks.len(), 1);
+        assert_eq!(found.marks[0].quote, "world");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_rewritten_in_place_is_found_by_its_path() {
+        let dir = std::env::temp_dir().join(format!("catchword-marks-path-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let marks_dir = dir.join("Marks");
+        let a = dir.join("a.md");
+        fs::write(&a, "Hello world").unwrap();
+        let (dev, ino) = id_of(&a).unwrap();
+        let kept = Kept { dev, ino, path: a.to_string_lossy().into_owned(), marks: vec![Mark::span(Kind::Highlight, "Hello world", 6, 5, "")] };
+        save(&marks_dir, &kept).unwrap();
+        let tmp = dir.join("a.md.tmp");
+        fs::write(&tmp, "Hello world").unwrap();
+        fs::rename(&tmp, &a).unwrap();
+        let found = load(&marks_dir, &a);
+        assert_eq!(found.marks[0].quote, "world");
         let _ = fs::remove_dir_all(&dir);
     }
 }
