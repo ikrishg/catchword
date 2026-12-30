@@ -604,6 +604,49 @@ fn step(cmd: &str, rest: &str) -> f64 {
             let a: Option<Retained<NSString>> = unsafe { objc2::msg_send![&**v, accessibilityStringForRange: r] };
             println!("{:?}", a.unwrap().to_string());
         }
+        "ax" => {
+            // The attributes VoiceOver reads from a text view.
+            let nchars: isize = unsafe { objc2::msg_send![&**v, accessibilityNumberOfCharacters] };
+            let value: Option<Retained<AnyObject>> = unsafe { objc2::msg_send![&**v, accessibilityValue] };
+            let selected: Option<Retained<NSString>> = unsafe { objc2::msg_send![&**v, accessibilitySelectedText] };
+            let sel: NSRange = unsafe { objc2::msg_send![&**v, accessibilitySelectedTextRange] };
+            let vis: NSRange = unsafe { objc2::msg_send![&**v, accessibilityVisibleCharacterRange] };
+            let text = value.as_ref().and_then(|o| o.downcast_ref::<NSString>()).map(|s| s.to_string()).unwrap_or_else(|| value.as_ref().map(|o| format!("{o:?}")).unwrap_or_default());
+            let units: Vec<u16> = text.encode_utf16().collect();
+            let head: String = String::from_utf16_lossy(&units[..units.len().min(70)]);
+            let tail: String = String::from_utf16_lossy(&units[units.len().saturating_sub(70)..]);
+            println!(
+                "ax chars={nchars} units={} storage={} here={} value_len={} selected={:?} range={},{} visible={},{}",
+                v.units(),
+                v.storage().length(),
+                v.core().here.borrow().unit,
+                units.len(),
+                selected.as_ref().map(|s| s.to_string()),
+                sel.location,
+                sel.length,
+                vis.location,
+                vis.length
+            );
+            println!("ax value head {head:?}");
+            println!("ax value tail {tail:?}");
+            let start: Option<Retained<NSString>> = unsafe { objc2::msg_send![&**v, accessibilityStringForRange: NSRange::new(0, 70.min(nchars.max(0) as usize))] };
+            println!("ax string 0 {:?}", start.map(|s| s.to_string()));
+            if nchars > 70 {
+                let at = (nchars as usize).saturating_sub(70);
+                let end: Option<Retained<NSString>> = unsafe { objc2::msg_send![&**v, accessibilityStringForRange: NSRange::new(at, 70)] };
+                println!("ax string end {:?}", end.map(|s| s.to_string()));
+            }
+            if v.units() > 200_000 {
+                let far: Option<Retained<NSString>> = unsafe { objc2::msg_send![&**v, accessibilityStringForRange: NSRange::new(200_000, 40)] };
+                println!("ax string 200000 {:?}", far.map(|s| s.to_string()));
+            }
+        }
+        "axset" => {
+            let r = NSRange::new(n()[0] as usize, n()[1] as usize);
+            // SAFETY: VoiceOver moves the insertion point this way.
+            let _: () = unsafe { objc2::msg_send![&**v, setAccessibilitySelectedTextRange: r] };
+            println!("axset chosen {:?} of {} agrees={}", v.chosen(), v.units(), v.agrees());
+        }
         "outline" => {
             p.show_outline(rest == "toggle");
             println!("{}", p.shown());
