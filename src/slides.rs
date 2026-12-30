@@ -1,7 +1,8 @@
 //! A file as slides: one section to a page, split at headings or rules.
+//! A section taller than the screen or the page is cut again so each piece fits.
 //! Notes are HTML comments, kept off the slide.
 
-use crate::markdown::{Kind, parse};
+use crate::markdown::{Kind, Parsed, RowKind, parse};
 
 /// One slide: the Markdown the audience sees, and the speaker's notes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,6 +98,90 @@ fn comment_text(s: &str) -> String {
     inner.trim().to_owned()
 }
 
+/// Exclusive end of the first piece whose lines fit in `room`.
+///
+/// `feet[i]` is the foot of line i. A cut prefers a blank line, keeps a
+/// heading with its underline, and does not leave a fence open or a table
+/// without a body row. At least one line is taken, so a split always moves.
+pub fn piece_end(kinds: &[Kind], feet: &[f64], room: f64) -> usize {
+    let n = kinds.len().min(feet.len());
+    if n == 0 {
+        return 0;
+    }
+    if feet[n - 1] <= room + 0.5 {
+        return n;
+    }
+    let mut end = (0..n).rfind(|&i| feet[i] <= room + 0.5).map(|i| i + 1).unwrap_or(1).max(1).min(n);
+    if end < n
+        && kinds[end - 1] != Kind::Blank
+        && let Some(b) = (1..end).rev().find(|&e| kinds[e - 1] == Kind::Blank)
+        && kinds[..b].iter().any(|k| *k != Kind::Blank)
+    {
+        end = b;
+    }
+    if end > 1 && end < n && kinds[end] == Kind::Underline {
+        end -= 1;
+    }
+    while end > 1 && matches!(kinds[end - 1], Kind::Fence { open: true }) {
+        end -= 1;
+    }
+    while end > 1 && matches!(kinds[end - 1], Kind::Row(RowKind::Header | RowKind::Delimiter)) {
+        end -= 1;
+    }
+    end.max(1).min(n)
+}
+
+/// Lines `from..to` of `body`, with a fence or a table heading put back when
+/// the cut falls inside one.
+pub fn slice_body(body: &str, from: usize, to: usize) -> String {
+    let p = parse(body);
+    let to = to.min(p.lines.len());
+    let from = from.min(to);
+    let mut s = String::new();
+    if from > 0
+        && from < p.lines.len()
+        && let Some(open) = fence_open(&p, from)
+    {
+        s.push_str(&line_src(body, &p, open));
+        if !s.ends_with('\n') {
+            s.push('\n');
+        }
+    }
+    if from > 0
+        && let Some(t) = p.tables.iter().find(|t| from > t.lines.start + 1 && from < t.lines.end)
+    {
+        for i in t.lines.start..(t.lines.start + 2).min(t.lines.end) {
+            s.push_str(&line_src(body, &p, i));
+        }
+    }
+    for i in from..to {
+        s.push_str(&line_src(body, &p, i));
+    }
+    if to > from && to < p.lines.len() && inside_fence(&p, to - 1) {
+        if !s.ends_with('\n') {
+            s.push('\n');
+        }
+        s.push_str("```\n");
+    }
+    trim_slide(&s)
+}
+
+fn line_src(body: &str, p: &Parsed, i: usize) -> String {
+    let units: Vec<u16> = body.encode_utf16().collect();
+    let a = p.starts[i];
+    let z = p.starts.get(i + 1).copied().unwrap_or(units.len());
+    String::from_utf16_lossy(&units[a..z])
+}
+
+fn fence_open(p: &Parsed, i: usize) -> Option<usize> {
+    let open = (0..=i).rev().find(|&j| matches!(p.lines[j].kind, Kind::Fence { open: true }))?;
+    (!(open + 1..=i).any(|k| matches!(p.lines[k].kind, Kind::Fence { open: false }))).then_some(open)
+}
+
+fn inside_fence(p: &Parsed, i: usize) -> bool {
+    matches!(p.lines[i].kind, Kind::Code { .. } | Kind::Fence { open: true }) && fence_open(p, i).is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,5 +258,63 @@ mod tests {
     #[test]
     fn two_rules_in_a_row_do_not_make_an_empty_slide() {
         assert_eq!(bodies("a\n\n---\n\n---\n\nb\n"), ["a", "b"]);
+    }
+
+    fn kinds(text: &str) -> Vec<Kind> {
+        parse(text).lines.into_iter().map(|l| l.kind).collect()
+    }
+
+    #[test]
+    fn a_piece_keeps_every_line_that_fits() {
+        let k = kinds("# One\n\nhi\n");
+        let feet: Vec<f64> = (1..=k.len()).map(|i| i as f64 * 20.0).collect();
+        assert_eq!(piece_end(&k, &feet, 1_000.0), k.len());
+    }
+
+    #[test]
+    fn a_piece_cuts_at_a_blank_when_the_rest_does_not_fit() {
+        let text = "# One\n\nfirst\n\nsecond\n";
+        let k = kinds(text);
+        let feet: Vec<f64> = (1..=k.len()).map(|i| i as f64 * 20.0).collect();
+        let second = (0..k.len()).find(|&i| slice_body(text, i, i + 1).contains("second")).expect("second paragraph");
+        let room = feet[second] - 1.0;
+        let end = piece_end(&k, &feet, room);
+        assert!(end < k.len(), "cut {end} of {}", k.len());
+        assert_eq!(k[end - 1], Kind::Blank);
+        let head = slice_body(text, 0, end);
+        let tail = slice_body(text, end, k.len());
+        assert!(head.contains("first"), "{head}");
+        assert!(!head.contains("second"), "{head}");
+        assert!(tail.contains("second"), "{tail}");
+    }
+
+    #[test]
+    fn a_piece_takes_one_line_when_even_that_is_tall() {
+        let k = kinds("only\n");
+        assert_eq!(piece_end(&k, &[400.0], 80.0), 1);
+    }
+
+    #[test]
+    fn a_cut_inside_a_fence_closes_and_opens_it() {
+        let text = "```\none\ntwo\nthree\n```\n";
+        let k = kinds(text);
+        let mid = k.iter().position(|kind| matches!(kind, Kind::Code { first: false, last: false })).unwrap_or(2);
+        let head = slice_body(text, 0, mid + 1);
+        let tail = slice_body(text, mid + 1, k.len());
+        assert!(head.trim_end().ends_with("```"), "{head}");
+        assert!(tail.trim_start().starts_with("```"), "{tail}");
+        assert!(head.contains("one"), "{head}");
+        assert!(tail.contains("three"), "{tail}");
+    }
+
+    #[test]
+    fn a_cut_inside_a_table_repeats_the_heading() {
+        let text = "| a | b |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |\n";
+        let k = kinds(text);
+        let row = k.iter().position(|kind| matches!(kind, Kind::Row(RowKind::Body))).unwrap();
+        let tail = slice_body(text, row + 1, k.len());
+        assert!(tail.contains("| a | b |"), "{tail}");
+        assert!(tail.contains("| 3 | 4 |"), "{tail}");
+        assert!(!tail.contains("| 1 | 2 |"), "{tail}");
     }
 }

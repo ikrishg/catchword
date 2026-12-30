@@ -171,7 +171,6 @@ impl Page {
     /// One slide to a page, in the look of the paper.
     pub fn pdf_slides(&self, to: &Path) -> io::Result<()> {
         self.view.finish_composing();
-        let slides = catchword::slides::deck(&self.view.whole().whole());
         let info = Self::print_info();
         let paper = info.paperSize();
         if paper.height > paper.width {
@@ -180,6 +179,7 @@ impl Page {
         let size = info.paperSize();
         let width = (size.width - info.leftMargin() - info.rightMargin()).max(100.0);
         let height = (size.height - info.topMargin() - info.bottomMargin()).max(100.0);
+        let slides = crate::present::fitted(self, catchword::slides::deck(&self.view.whole().whole()), width, height, 18.0, true);
         let n = slides.len().max(1);
         let mtm = self.view.mtm();
         let holder = NSView::initWithFrame(NSView::alloc(mtm), NSRect::new(NSPoint::ZERO, NSSize::new(width, height * n as f64)));
@@ -187,14 +187,6 @@ impl Page {
         let mut kept = Vec::new();
         for (i, slide) in slides.iter().enumerate() {
             let (v, d) = crate::present::paper_slide(self, &slide.body, width, false);
-            let mut text = 18.0;
-            while v.frame().size.height > height && text > 11.0 {
-                text -= 1.0;
-                v.core().size.set(text);
-                v.restyle();
-                v.setFrameSize(NSSize::new(width, 100.0));
-                v.fit();
-            }
             let y = (n - 1 - i) as f64 * height;
             v.setFrameOrigin(NSPoint::new(0.0, y + (height - v.frame().size.height).max(0.0) / 2.0));
             holder.addSubview(&v);

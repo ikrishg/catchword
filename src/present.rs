@@ -1,10 +1,11 @@
 //! Full-screen slides: one section to a page, in the current look.
+//! A section taller than the screen continues on the next slide.
 //! Notes go on a second screen; with one screen they stay hidden.
 
 use crate::editor::{TextDelegate, TextView};
 use crate::theme::colors;
 use crate::window::Page;
-use catchword::slides::{Slide, deck};
+use catchword::slides::{Slide, deck, piece_end, slice_body};
 use catchword::text::Text;
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
@@ -272,10 +273,12 @@ fn shot_window(w: &NSWindow, to: &str) {
 pub fn start(page: &Rc<Page>) {
     stop();
     page.view.finish_composing();
-    let slides = deck(&page.view.whole().whole());
     let mtm = mtm();
     let screen = page.window.screen().or_else(|| NSScreen::mainScreen(mtm)).expect("a screen");
     let frame = screen.frame();
+    let inset = (frame.size.height * 0.12).max(36.0);
+    let room = (frame.size.height - 2.0 * inset).max(100.0);
+    let slides = fitted(page, deck(&page.view.whole().whole()), frame.size.width, room, 29.0, false);
     let window = stage_window(mtm, frame);
     window.setBackgroundColor(Some(&colors().paper));
     window.setAppearance(Some(&page.window.effectiveAppearance()));
@@ -446,6 +449,78 @@ fn notes_window(mtm: MainThreadMarker, presenting: &NSScreen, appearance: &NSApp
     content.addSubview(&place);
     content.addSubview(&words);
     Some(Notes { window, words, place })
+}
+
+/// Splits any slide that is taller than `room` so each piece can be read
+/// without scrolling or shrinking the type.
+pub fn fitted(page: &Page, slides: Vec<Slide>, width: f64, room: f64, size: f64, paper: bool) -> Vec<Slide> {
+    let mut out = Vec::new();
+    for slide in slides {
+        out.extend(fit_one(page, slide, width, room, size, paper));
+    }
+    if out.is_empty() {
+        out.push(Slide { body: String::new(), notes: String::new() });
+    }
+    out
+}
+
+fn fit_one(page: &Page, slide: Slide, width: f64, room: f64, size: f64, paper: bool) -> Vec<Slide> {
+    let mut body = slide.body;
+    let mut pieces = Vec::new();
+    for _ in 0..500 {
+        let (view, _text) = measure(page, &body, width, size, paper);
+        let parsed = view.parsed();
+        let kinds: Vec<_> = parsed.lines.iter().map(|l| l.kind).collect();
+        let feet = view.line_feet();
+        let n = kinds.len();
+        if n == 0 || feet.last().copied().unwrap_or(0.0) <= room + 0.5 {
+            pieces.push(Slide { body, notes: slide.notes });
+            return pieces;
+        }
+        let end = piece_end(&kinds, &feet, room).max(1).min(n);
+        if end >= n {
+            pieces.push(Slide { body, notes: slide.notes });
+            return pieces;
+        }
+        let head = slice_body(&body, 0, end);
+        let tail = slice_body(&body, end, n);
+        if head.is_empty() || tail.is_empty() || tail == body {
+            // A cut that does not move would loop; keep the rest as one piece.
+            if !head.is_empty() && head != body {
+                pieces.push(Slide { body: head, notes: slide.notes.clone() });
+                body = tail;
+                continue;
+            }
+            pieces.push(Slide { body, notes: slide.notes });
+            return pieces;
+        }
+        pieces.push(Slide { body: head, notes: slide.notes.clone() });
+        body = tail;
+    }
+    pieces.push(Slide { body, notes: slide.notes });
+    pieces
+}
+
+fn measure(page: &Page, body: &str, width: f64, size: f64, paper: bool) -> (Retained<TextView>, Retained<TextDelegate>) {
+    if paper {
+        return paper_slide(page, body, width, false);
+    }
+    let mtm = page.view.mtm();
+    let none: Weak<Page> = Weak::new();
+    let host: Weak<dyn crate::editor::Host> = none;
+    let (v, d) = TextView::new(mtm, size, host);
+    v.core().slide.set(true);
+    v.core().folder.replace(page.view.core().folder.borrow().clone());
+    v.core().web.set(page.view.core().web.get());
+    v.setDrawsBackground(false);
+    v.setEditable(false);
+    v.set_reading(true);
+    v.setAppearance(Some(&page.window.effectiveAppearance()));
+    v.setTextContainerInset(NSSize::ZERO);
+    v.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(width, 100.0)));
+    v.load(&Text::from_bytes(body.as_bytes().to_vec()));
+    v.fit();
+    (v, d)
 }
 
 /// A view of one slide, as it would be drawn on paper.
