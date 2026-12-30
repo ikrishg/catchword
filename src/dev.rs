@@ -1006,6 +1006,7 @@ fn step(cmd: &str, rest: &str) -> f64 {
                 "md" => crate::commands::Copy::Markdown,
                 "html" => crate::commands::Copy::Html,
                 "words" => crate::commands::Copy::Words,
+                "csv" => crate::commands::Copy::Csv,
                 _ => crate::commands::Copy::Usual,
             });
         }
@@ -1081,6 +1082,21 @@ fn step(cmd: &str, rest: &str) -> f64 {
         "state" => println!("{} edited={} editable={}", p.state(), w.isDocumentEdited(), v.isEditable()),
         "same" => println!("same as {rest}: {}", std::fs::read(rest).unwrap() == v.whole().whole().as_bytes()),
         "id" => println!("window {}", w.windowNumber()),
+        "table" => println!("{}", v.table_said()),
+        "slide" => {
+            v.slide_here(n()[0]);
+            println!("{}", v.table_said());
+        }
+        "board" => {
+            // SAFETY: the type name is a constant exported by AppKit.
+            let s = crate::commands::board().stringForType(unsafe { NSPasteboardTypeString });
+            println!("board {:?}", s.map(|s| s.to_string()));
+        }
+        "pagex" => {
+            let clip = v.enclosingScrollView().unwrap().contentView();
+            let o = clip.bounds().origin;
+            println!("page x={} y={}", o.x, o.y);
+        }
         "shot" => {
             w.displayIfNeeded();
             let c = w.contentView().unwrap();

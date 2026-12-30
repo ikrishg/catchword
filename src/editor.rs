@@ -106,12 +106,28 @@ struct Geo {
     shift: f64,
     /// Its first row as written, to know it again after an edit.
     head: String,
+    /// View sort: column, and last to first. The file stays as it is.
+    sort: Option<(usize, bool)>,
+    /// File index of each body row in the order the view shows them.
+    order: Vec<usize>,
+    /// Height of each body row, from the last layout.
+    tall: Vec<f64>,
+    /// How far each body row sits from the first body row, in the view.
+    lift: Vec<f64>,
+    /// Height of the heading row, and how far the first body row is below it.
+    head_h: f64,
+    gap: f64,
 }
 
 impl Geo {
     /// Wider than its frame, so it scrolls sideways.
     fn scrolls(&self) -> bool {
         self.wide > self.view + 0.5
+    }
+
+    /// Body rows laid out in an order other than the file's.
+    fn sorted(&self) -> bool {
+        self.sort.is_some() && self.lift.len() + 2 == self.lines.len() && self.lift.len() == self.tall.len()
     }
 }
 
@@ -169,6 +185,8 @@ pub struct Core {
     /// Numbers are being put in order: that is not a change to put in order.
     renumbering: Cell<bool>,
     tables: RefCell<Rc<Vec<Geo>>>,
+    /// Where the heading of the table being laid out starts, and that table's first line.
+    table_head: Cell<(usize, f64)>,
     /// The selection as it was, to tell which end of it moved.
     chosen: Cell<(usize, usize)>,
     active: Cell<Option<usize>>,
@@ -887,6 +905,7 @@ impl Core {
             // Each table keeps its scroll across the change.
             let old = self.tables.borrow().clone();
             let prior: Vec<(usize, &str, f64)> = old.iter().map(|g| (g.lines.start, g.head.as_str(), g.shift)).collect();
+            let kept = |first: usize, head: &str| old.iter().filter(|g| g.head == head).find(|g| g.lines.start == first).or_else(|| old.iter().find(|g| g.head == head));
             let (body, header) = if self.narrow.get() { (0.76, 0.7) } else { (0.92, 0.82) };
             for t in &p.tables {
                 let mut natural: Vec<f64> = Vec::new();
@@ -1014,11 +1033,30 @@ impl Core {
                     aligns.iter_mut().filter(|a| **a == Align::Left).for_each(|a| *a = Align::Right);
                     at.iter().zip(&w).map(|(a, w)| (from + wide - a - w).round()).collect()
                 };
-                out.push(Geo { lines: t.lines.clone(), x, w, aligns, rtl, at, wide, left: x0, view, shift, head });
+                let was = kept(first, &head);
+                let sort = was.and_then(|g| g.sort).filter(|(c, _)| *c < w.len());
+                let cells: Vec<Vec<String>> = t
+                    .lines
+                    .clone()
+                    .skip(2)
+                    .map(|i| {
+                        let (l, s) = (&p.lines[i], p.starts[i]);
+                        l.cells.iter().map(|c| String::from_utf16_lossy(&units[s + c.inner.start..s + c.inner.end])).collect()
+                    })
+                    .collect();
+                let order = sort.map(|(col, down)| catchword::edit::view_order(&cells, col, down)).unwrap_or_default();
+                let tall = was.filter(|g| g.tall.len() == cells.len()).map(|g| g.tall.clone()).unwrap_or_default();
+                let lift = if !order.is_empty() && tall.len() == order.len() { body_lifts(&tall, &order) } else { Vec::new() };
+                let (head_h, gap) = was.map(|g| (g.head_h, g.gap)).unwrap_or((0.0, 0.0));
+                out.push(Geo { lines: t.lines.clone(), x, w, aligns, rtl, at, wide, left: x0, view, shift, head, sort, order, tall, lift, head_h, gap });
             }
         }
         let old = std::mem::replace(&mut *self.tables.borrow_mut(), Rc::new(out.clone()));
-        out.iter().enumerate().filter(|(i, g)| old.get(*i).is_none_or(|o| o.x != g.x || o.rtl != g.rtl || o.w != g.w || o.aligns != g.aligns)).map(|(_, g)| g.lines.clone()).collect()
+        out.iter()
+            .enumerate()
+            .filter(|(i, g)| old.get(*i).is_none_or(|o| o.x != g.x || o.rtl != g.rtl || o.w != g.w || o.aligns != g.aligns || o.lift != g.lift))
+            .map(|(_, g)| g.lines.clone())
+            .collect()
     }
 
     /// Scrolls a table sideways; `measure_tables` lays it out there.
@@ -1150,7 +1188,17 @@ impl Core {
         let end = cell >= l.cells.len();
         if r.line != line || r.cell > cell || (cell == 0 && rel <= r.first) || r.after.is_some() {
             let mut top = p.origin.y;
-            if let Some((after, bottom)) = r.after
+            if matches!(l.kind, Kind::Row(RowKind::Header)) {
+                self.table_head.set((g.lines.start, top));
+            }
+            if g.sorted()
+                && matches!(l.kind, Kind::Row(RowKind::Body))
+                && let Some(body) = line.checked_sub(g.lines.start + 2)
+                && let Some(&lift) = g.lift.get(body)
+                && self.table_head.get().0 == g.lines.start
+            {
+                top = self.table_head.get().1 + g.gap + lift;
+            } else if let Some((after, bottom)) = r.after
                 && after == line
             {
                 top = top.max(bottom);
@@ -1197,7 +1245,15 @@ impl Core {
         r.h = p.size.height;
         r.bottom = r.bottom.max(r.y + r.h);
         if c.outer.end >= l.len {
-            r.after = Some((line + 1, r.bottom + pad));
+            let bottom = if g.sorted() && line + 1 == g.lines.end && self.table_head.get().0 == g.lines.start {
+                self.table_head.get().1 + g.gap + g.tall.iter().sum::<f64>() + pad
+            } else if g.sorted() && matches!(l.kind, Kind::Row(RowKind::Body)) {
+                // The next file row finds its own place from the sort.
+                r.bottom
+            } else {
+                r.bottom + pad
+            };
+            r.after = Some((line + 1, bottom));
             let after = r.after;
             let keep = r.clone();
             *r = Row { after, ..keep };
@@ -2445,8 +2501,10 @@ define_class!(
 
         #[unsafe(method(drawRect:))]
         fn draw(&self, r: NSRect) {
+            self.restack();
             // SAFETY: the same call, passed on.
             let _: () = unsafe { msg_send![super(self), drawRect: r] };
+            self.draw_stuck();
             self.draw_corner();
             self.draw_peek();
         }
@@ -2483,6 +2541,9 @@ define_class!(
             let at = self.convertPoint_fromView(e.locationInWindow(), None);
             if self.out_of_frame(at) {
                 // A cell scrolled out of sight takes no click.
+                return;
+            }
+            if self.sort_heading(at) {
                 return;
             }
             if let Some((ch, r)) = self.box_at(at) {
@@ -3267,9 +3328,8 @@ impl TextView {
         }
         let dx = if e.hasPreciseScrollingDeltas() { dx } else { dx * 8.0 };
         let point = self.convertPoint_fromView(e.locationInWindow(), None);
-        let ci = self.characterIndexForInsertionAtPoint(point);
-        let line = self.parsed().line_at(ci);
         let core = self.ivars();
+        let line = if let Some((g, _, _)) = self.stuck_at(point) { core.tables.borrow()[g].lines.start } else { self.parsed().line_at(self.characterIndexForInsertionAtPoint(point)) };
         let Some((t, g)) = core.geo(line).filter(|(t, g)| t[*g].scrolls()) else { return false };
         let by = if t[g].rtl { dx } else { -dx };
         core.set_shift(g, t[g].shift + by);
@@ -3285,6 +3345,324 @@ impl TextView {
             self.relayout(&p, r);
         }
         self.setNeedsDisplay(true);
+    }
+
+    /// After a layout, puts each sorted table's rows where the view sort says.
+    fn restack(&self) {
+        let core = self.ivars();
+        if core.source.get() {
+            return;
+        }
+        let p = core.parsed();
+        if p.tables.is_empty() {
+            return;
+        }
+        // Unsorted tables keep the file's order; measuring them here would
+        // lay the table out again on every draw and stretch a row.
+        if core.tables.borrow().iter().all(|g| g.sort.is_none() && g.lift.is_empty()) {
+            return;
+        }
+        let lm = self.layout();
+        let mut t = (**core.tables.borrow()).clone();
+        let mut dirty = Vec::new();
+        let units: Vec<u16> = core.text.borrow().encode_utf16().collect();
+        for g in &mut t {
+            if g.lines.end > p.lines.len() || g.lines.len() < 3 {
+                continue;
+            }
+            if g.sort.is_none() && g.lift.is_empty() {
+                continue;
+            }
+            let a = p.starts[g.lines.start];
+            let last = g.lines.end - 1;
+            let z = p.starts[last] + p.lines[last].full;
+            lm.ensureLayoutForCharacterRange(NSRange::new(a, z.saturating_sub(a)));
+            let head_top = lm.frag(a).origin.y;
+            let head_h = (lm.row_bottom(a, &p.lines[g.lines.start], core.pad()) - head_top).max(1.0);
+            let delim = g.lines.start + 1;
+            let gap = if delim < p.lines.len() {
+                let f = lm.frag(p.starts[delim]);
+                (f.origin.y + f.size.height - head_top).max(head_h)
+            } else {
+                head_h
+            };
+            let mut tall = Vec::new();
+            for i in g.lines.clone().skip(2) {
+                let top = lm.frag(p.starts[i]).origin.y;
+                tall.push((lm.row_bottom(p.starts[i], &p.lines[i], core.pad()) - top).max(1.0));
+            }
+            let (order, lift) = match g.sort {
+                Some((col, down)) => {
+                    let cells: Vec<Vec<String>> = g
+                        .lines
+                        .clone()
+                        .skip(2)
+                        .map(|i| {
+                            let (l, s) = (&p.lines[i], p.starts[i]);
+                            l.cells.iter().map(|c| String::from_utf16_lossy(&units[s + c.inner.start..s + c.inner.end])).collect()
+                        })
+                        .collect();
+                    let order = catchword::edit::view_order(&cells, col, down);
+                    let lift = body_lifts(&tall, &order);
+                    (order, lift)
+                }
+                None => (Vec::new(), Vec::new()),
+            };
+            if g.tall != tall || g.lift != lift || g.order != order || (g.head_h - head_h).abs() > 0.5 || (g.gap - gap).abs() > 0.5 {
+                g.tall = tall;
+                g.lift = lift;
+                g.order = order;
+                g.head_h = head_h;
+                g.gap = gap;
+                dirty.push(g.lines.clone());
+            }
+        }
+        if dirty.is_empty() {
+            return;
+        }
+        *core.tables.borrow_mut() = Rc::new(t);
+        for r in dirty {
+            self.invalidate(&p, r);
+        }
+        // The layout that follows uses the new places. One more pass is enough
+        // once the heights are known.
+        for g in core.tables.borrow().iter() {
+            if g.sorted() {
+                let a = p.starts[g.lines.start];
+                let last = g.lines.end - 1;
+                let z = p.starts[last] + p.lines[last].full;
+                lm.ensureLayoutForCharacterRange(NSRange::new(a, z.saturating_sub(a)));
+            }
+        }
+    }
+
+    /// A click on a heading sorts the view. The file is not written.
+    /// The caret goes into that heading cell, so typing still edits it.
+    fn sort_heading(&self, at: NSPoint) -> bool {
+        let Some((g, col)) = self.heading_at(at) else { return false };
+        self.sort_view(g, col);
+        self.caret_in_heading(g, col);
+        true
+    }
+
+    /// Puts the caret in heading cell `col` of table `g`, without scrolling
+    /// a stuck heading back into its own place.
+    fn caret_in_heading(&self, gi: usize, col: usize) {
+        let p = self.parsed();
+        let t = self.ivars().tables.borrow().clone();
+        let Some(g) = t.get(gi) else { return };
+        let line = g.lines.start;
+        let Some(l) = p.lines.get(line) else { return };
+        let Some(c) = l.cells.get(col) else { return };
+        let at = p.starts[line] + c.inner.start;
+        let u = self.ivars().here.borrow().unit + at;
+        self.choose(u, u);
+        self.update_active();
+    }
+
+    /// The heading cell at a point, including a heading that stays in view.
+    fn heading_at(&self, at: NSPoint) -> Option<(usize, usize)> {
+        let core = self.ivars();
+        if core.source.get() {
+            return None;
+        }
+        let p = core.parsed();
+        let o = self.textContainerOrigin();
+        let q = NSPoint::new(at.x - o.x, at.y - o.y);
+        if let Some((g, col, _)) = self.stuck_at(at) {
+            return Some((g, col));
+        }
+        let ch = self.characterIndexForInsertionAtPoint(at);
+        let i = p.line_at(ch);
+        let (t, gi) = core.geo(i)?;
+        if !matches!(p.lines.get(i)?.kind, Kind::Row(RowKind::Header)) {
+            return None;
+        }
+        let col = t[gi].x.iter().zip(&t[gi].w).position(|(x, w)| q.x >= *x && q.x < x + w)?;
+        Some((gi, col))
+    }
+
+    /// The stuck heading under a point: table, column, and the heading's own top.
+    fn stuck_at(&self, at: NSPoint) -> Option<(usize, usize, f64)> {
+        let core = self.ivars();
+        if core.source.get() {
+            return None;
+        }
+        let vis = self.visibleRect();
+        let o = self.textContainerOrigin();
+        let p = core.parsed();
+        let t = core.tables.borrow().clone();
+        for (gi, g) in t.iter().enumerate() {
+            if g.lines.end > p.lines.len() || g.lines.is_empty() {
+                continue;
+            }
+            let Some((head_top, head_h, table_bottom)) = self.table_ys(g, &p) else { continue };
+            let Some(y) = stick_head(head_top, head_h, table_bottom, vis.origin.y) else { continue };
+            if at.y < y || at.y >= y + head_h {
+                continue;
+            }
+            let q = NSPoint::new(at.x - o.x, at.y - o.y);
+            if g.scrolls() && (q.x < g.left || q.x > g.left + g.view) {
+                continue;
+            }
+            let col = g.x.iter().zip(&g.w).position(|(x, w)| q.x >= *x && q.x < x + w)?;
+            return Some((gi, col, head_top));
+        }
+        None
+    }
+
+    fn table_ys(&self, g: &Geo, p: &Parsed) -> Option<(f64, f64, f64)> {
+        if g.lines.end > p.lines.len() || g.lines.is_empty() {
+            return None;
+        }
+        let lm = self.layout();
+        let o = self.textContainerOrigin();
+        let core = self.ivars();
+        let a = p.starts[g.lines.start];
+        let head_top = lm.frag(a).origin.y + o.y;
+        let head_h = if g.head_h > 0.0 { g.head_h } else { (lm.row_bottom(a, &p.lines[g.lines.start], core.pad()) + o.y - head_top).max(1.0) };
+        let last = g.lines.end - 1;
+        let table_bottom = lm.row_bottom(p.starts[last], &p.lines[last], core.pad()) + o.y;
+        // A sorted table's last file row may not be the lowest on screen.
+        let table_bottom = if g.sorted() {
+            let gap = if g.gap > 0.0 { g.gap } else { head_h };
+            head_top + gap + g.tall.iter().sum::<f64>()
+        } else {
+            table_bottom
+        };
+        Some((head_top, head_h, table_bottom))
+    }
+
+    /// Sorts the view of table `g` by `col`. A second click turns the order around.
+    fn sort_view(&self, gi: usize, col: usize) {
+        let core = self.ivars();
+        let mut t = (**core.tables.borrow()).clone();
+        let Some(g) = t.get_mut(gi) else { return };
+        if col >= g.w.len() {
+            return;
+        }
+        g.sort = Some(catchword::edit::next_sort(g.sort, col));
+        g.lift.clear();
+        *core.tables.borrow_mut() = Rc::new(t);
+        self.restack();
+        self.setNeedsDisplay(true);
+        core.engaged.set(true);
+    }
+
+    /// The view order of the table with the cursor, if that view is sorted.
+    pub fn view_order(&self) -> Option<Vec<usize>> {
+        let p = self.parsed();
+        let (t, g) = self.ivars().geo(p.line_at(self.sel().location))?;
+        let g = &t[g];
+        (!g.order.is_empty()).then(|| g.order.clone())
+    }
+
+    /// Writes nothing: the file order is what Sort Rows by Column puts there.
+    pub fn clear_view_sort(&self) {
+        let core = self.ivars();
+        let p = core.parsed();
+        let line = p.line_at(self.sel().location);
+        let Some((_, gi)) = core.geo(line) else { return };
+        let mut t = (**core.tables.borrow()).clone();
+        if let Some(g) = t.get_mut(gi)
+            && g.sort.is_some()
+        {
+            g.sort = None;
+            g.order.clear();
+            g.lift.clear();
+            *core.tables.borrow_mut() = Rc::new(t);
+            self.invalidate(&p, core.tables.borrow()[gi].lines.clone());
+            self.setNeedsDisplay(true);
+        }
+    }
+
+    /// The heading row of a long table, drawn at the top of the view.
+    fn draw_stuck(&self) {
+        let core = self.ivars();
+        if core.source.get() || core.paper.get() {
+            return;
+        }
+        let vis = self.visibleRect();
+        let o = self.textContainerOrigin();
+        let p = core.parsed();
+        let t = core.tables.borrow().clone();
+        let lm = self.layout();
+        let c = colors();
+        for g in t.iter() {
+            let Some((head_top, head_h, table_bottom)) = self.table_ys(g, &p) else { continue };
+            let Some(y) = stick_head(head_top, head_h, table_bottom, vis.origin.y) else { continue };
+            let dy = y - head_top;
+            let last = g.lines.start;
+            let a = p.starts[last];
+            let z = a + p.lines[last].full;
+            let range = unsafe { lm.glyphRangeForCharacterRange_actualCharacterRange(NSRange::new(a, z.saturating_sub(a)), std::ptr::null_mut()) };
+            let (x, w) = if g.scrolls() {
+                (g.left, g.view)
+            } else {
+                (g.x.iter().copied().fold(f64::MAX, f64::min), g.x.iter().zip(&g.w).map(|(x, w)| x + w).fold(0.0, f64::max) - g.x.iter().copied().fold(f64::MAX, f64::min))
+            };
+            NSGraphicsContext::saveGraphicsState_class();
+            NSBezierPath::clipRect(NSRect::new(NSPoint::new(x + o.x, y), NSSize::new(w.max(8.0), head_h)));
+            c.paper.setFill();
+            fill(NSRect::new(NSPoint::new(x + o.x, y), NSSize::new(w.max(8.0), head_h + 2.0)));
+            lm.drawBackgroundForGlyphRange_atPoint(range, NSPoint::new(o.x, o.y + dy));
+            lm.drawGlyphsForGlyphRange_atPoint(range, NSPoint::new(o.x, o.y + dy));
+            NSGraphicsContext::restoreGraphicsState_class();
+        }
+    }
+
+    /// What a script needs to see of the tables: scroll, heading, row places.
+    #[cfg(feature = "dev")]
+    pub fn table_said(&self) -> String {
+        self.restack();
+        let core = self.ivars();
+        let p = core.parsed();
+        let vis = self.visibleRect();
+        let clip = self.enclosingScrollView().map(|s| s.contentView().bounds().origin).unwrap_or(NSPoint::ZERO);
+        let mut out = format!("page x={:.1} y={:.1} view y={:.1}", clip.x, clip.y, vis.origin.y);
+        for (n, g) in core.tables.borrow().iter().enumerate() {
+            let ys = self.table_ys(g, &p);
+            let stuck = ys.and_then(|(top, h, bot)| stick_head(top, h, bot, vis.origin.y));
+            out.push_str(&format!(
+                "\ntable {n} lines={}..{} shift={:.1} wide={:.1} view={:.1} scrolls={} sort={:?} order={:?} head={:?} stuck={:?}",
+                g.lines.start,
+                g.lines.end,
+                g.shift,
+                g.wide,
+                g.view,
+                g.scrolls(),
+                g.sort,
+                g.order,
+                ys.map(|y| (y.0.round(), y.1.round(), y.2.round())),
+                stuck.map(|y| y.round())
+            ));
+            for (k, i) in g.lines.clone().enumerate() {
+                if i >= p.lines.len() {
+                    break;
+                }
+                let y = self.layout().frag(p.starts[i]).origin.y;
+                let cell = p.lines[i]
+                    .cells
+                    .first()
+                    .map(|c| {
+                        let s = p.starts[i];
+                        self.shown(NSRange::new(s + c.inner.start, c.inner.len()))
+                    })
+                    .unwrap_or_default();
+                out.push_str(&format!("\n  row {k} y={:.1} {cell:?}", y));
+            }
+        }
+        out
+    }
+
+    /// Moves the table with the cursor sideways, as a trackpad would.
+    #[cfg(feature = "dev")]
+    pub fn slide_here(&self, dx: f64) {
+        let core = self.ivars();
+        let line = core.parsed().line_at(self.sel().location);
+        let Some((t, g)) = core.geo(line).filter(|(t, g)| t[*g].scrolls()) else { return };
+        core.set_shift(g, t[g].shift + dx);
+        self.slid();
     }
 
     /// The frame, in the view, of a table that scrolls sideways and holds a character.
