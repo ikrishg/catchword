@@ -125,6 +125,9 @@ pub fn open_at(path: &Path, place: Place) {
             }
             PAGES.with_borrow_mut(|v| v.push(p.clone()));
             p.set_focus(on("Focus"));
+            if on("ReadOpen") {
+                p.set_reading(true);
+            }
             p.arrange();
             // Every file is its own window, whatever the caller asked.
             let _ = place;
