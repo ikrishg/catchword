@@ -317,11 +317,13 @@ impl FindBar {
         self.field.stringValue().to_string()
     }
 
+    #[cfg(feature = "dev")]
     pub fn how(&self) -> How {
         self.how.get()
     }
 
     /// What the overlay last said of a pattern, or nothing.
+    #[cfg(feature = "dev")]
     pub fn said(&self) -> String {
         self.said.borrow().clone()
     }
@@ -344,6 +346,7 @@ impl FindBar {
         }
     }
 
+    #[cfg(feature = "dev")]
     fn mark_how(&self) {
         let how = self.how.get();
         self.case.setState(if how.case { NSControlStateValueOn } else { NSControlStateValueOff });
