@@ -1173,7 +1173,7 @@ impl Core {
                 continue;
             }
             let indent = self.indent(l);
-            let view = (column - indent).max(8.0);
+            let view = code_view(column, indent, s);
             let mut words: f64 = 0.0;
             for j in lines.clone() {
                 if !matches!(p.lines[j].kind, Kind::Code { .. }) {
@@ -1185,7 +1185,7 @@ impl Core {
                 let slice = String::from_utf16_lossy(&units[from..to]);
                 words = words.max(theme::text_width(&NSString::from_str(&slice), &f));
             }
-            let wide = code_room(false, column, indent, words + s * 0.5);
+            let wide = code_room(false, column - copy_reserve(s), indent, words + s * 0.5);
             let head = String::from_utf16_lossy(&units[p.starts[a]..p.starts[a] + p.lines[a].len.min(units.len().saturating_sub(p.starts[a]))]);
             let shift = clamp_shift(carry(&prior, a, &head), wide, view);
             out.push(CodeGeo { lines, wide, left: left + indent, view, shift, head });
@@ -1574,6 +1574,18 @@ fn copy_button(band: NSRect, size: f64, rtl: bool) -> NSRect {
     let pad = (size * 0.35).round();
     let x = if rtl { band.origin.x + pad } else { band.origin.x + band.size.width - w - pad };
     NSRect::new(NSPoint::new(x, band.origin.y + pad), NSSize::new(w, h))
+}
+
+/// Room at the right of a scrolling code line so the copy button does not sit on the letters.
+fn copy_reserve(size: f64) -> f64 {
+    let w = (size * 3.2).round();
+    let pad = (size * 0.35).round();
+    w + pad * 2.0
+}
+
+/// Width a scrolling code line may show: the column, less the indent and the copy button.
+fn code_view(column: f64, indent: f64, size: f64) -> f64 {
+    (column - indent - copy_reserve(size)).max(8.0)
 }
 
 /// A point on the copy button, or near enough to take it.
@@ -2797,11 +2809,11 @@ define_class!(
             }
             let core = self.ivars();
             let at = self.convertPoint_fromView(e.locationInWindow(), None);
-            if self.out_of_frame(at) {
-                // A cell scrolled out of sight takes no click.
+            if self.copy_at(at) {
                 return;
             }
-            if self.copy_at(at) {
+            if self.out_of_frame(at) {
+                // A cell scrolled out of sight takes no click.
                 return;
             }
             // A heading click sorts and moves the caret; a corner drag resizes.
@@ -6239,7 +6251,8 @@ fn reading_menu(m: &NSMenu) {
 #[cfg(test)]
 mod tests {
     use super::{
-        READABLE, bare_end, blank_height, body_lifts, carry, cell_at, clamp_shift, code_room, copy_button, fit, on_copy, reading_step, reveal, right_click, slide_column, snap, spread, stick_head,
+        READABLE, bare_end, blank_height, body_lifts, carry, cell_at, clamp_shift, code_room, code_view, copy_button, copy_reserve, fit, on_copy, reading_step, reveal, right_click, slide_column,
+        snap, spread, stick_head,
     };
 
     #[test]
@@ -6448,6 +6461,20 @@ mod tests {
         let rtl = copy_button(band, 17.0, true);
         assert!(rtl.origin.x <= band.origin.x + 12.0);
         assert!(rtl.origin.x + rtl.size.width < band.origin.x + band.size.width / 2.0);
+    }
+
+    #[test]
+    fn scrolling_code_stops_before_the_copy_button() {
+        use objc2_foundation::{NSPoint, NSRect, NSSize};
+        let size = 17.0;
+        let band = NSRect::new(NSPoint::new(40.0, 80.0), NSSize::new(400.0, 120.0));
+        let button = copy_button(band, size, false);
+        // The letters of a scrolling line use the band, less the room kept for Copy.
+        let view = code_view(band.size.width, 0.0, size);
+        assert!(band.origin.x + view <= button.origin.x);
+        assert!(copy_reserve(size) >= band.origin.x + band.size.width - button.origin.x);
+        // A line that fills the old column still has somewhere to scroll.
+        assert!(code_room(false, band.size.width - copy_reserve(size), 0.0, band.size.width) > view);
     }
 
     #[test]
