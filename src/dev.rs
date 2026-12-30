@@ -577,6 +577,7 @@ fn step(cmd: &str, rest: &str) -> f64 {
                 "space" => (' ', 49, false),
                 "j" => ('j', 38, false),
                 "k" => ('k', 40, false),
+                "r" => ('r', 15, false),
                 _ => panic!("no key {name}"),
             };
             if fkey {
@@ -594,8 +595,14 @@ fn step(cmd: &str, rest: &str) -> f64 {
                 &c,
                 false,
                 code,
-            );
-            v.keyDown(&e.unwrap());
+            )
+            .unwrap();
+            // Command-R is a menu shortcut, so it goes through the app.
+            if name == "r" && flags.contains(NSEventModifierFlags::Command) {
+                app.sendEvent(&e);
+            } else {
+                v.keyDown(&e);
+            }
         }
         "do" => send(objc2::runtime::Sel::register(&std::ffi::CString::new(rest).unwrap())),
         "undo" | "redo" => {
