@@ -348,6 +348,13 @@ struct Formulas {
     numbers: formulas::Numbers,
 }
 
+/// Left edge and width of a slide. Today this is still the editor column.
+pub fn slide_column(width: f64, size: f64) -> (f64, f64) {
+    let margin = if width < size * 34.0 { size * 1.6 } else { size * 3.2 };
+    let measure = (size * theme::look().width).min(width - 2.0 * margin).max(size * 6.0);
+    (((width - measure) / 2.0).max(margin).round(), measure.round())
+}
+
 impl Core {
     /// A formula as it is laid out: with its number, and references as the
     /// numbers they refer to. The text keeps what was written.
@@ -6107,7 +6114,18 @@ fn right_click(sel: std::ops::Range<usize>, at: usize, selected: &str) -> std::o
 
 #[cfg(test)]
 mod tests {
-    use super::{READABLE, bare_end, blank_height, body_lifts, carry, cell_at, clamp_shift, code_room, copy_button, fit, on_copy, reading_step, reveal, right_click, snap, spread, stick_head};
+    use super::{READABLE, bare_end, blank_height, body_lifts, carry, cell_at, clamp_shift, code_room, copy_button, fit, on_copy, reading_step, reveal, right_click, slide_column, snap, spread, stick_head};
+
+    #[test]
+    fn a_slide_is_laid_out_for_the_screen() {
+        let size = 29.0;
+        let width = 1470.0;
+        let (left, measure) = slide_column(width, size);
+        let editor = size * crate::theme::look().width;
+        assert!(measure > editor, "slide {measure} is still the editor column {editor}");
+        let right = width - left - measure;
+        assert!((left - right).abs() <= 1.0, "left {left} right {right}");
+    }
 
     #[test]
     fn a_right_click_beside_a_line_puts_the_cursor_at_its_end() {
