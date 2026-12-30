@@ -85,6 +85,7 @@
 |  | Focus mode | yes | F8; on most keyboards with fn |
 |  | Read only | yes | View > Read Only keeps a writable file from being changed; the foot says Read only |
 |  | Reading mode | yes | View > Reading Mode: no cursor, marks never show, and Space, Shift-Space, the arrows, J and K move through the page. Settings > Reading can open files this way, allow ticking a box, and show how far you are and the minutes left |
+|  | Slides | yes | View > Present shows the file full screen, one section to a page, split at headings or at a rule (`---`). The current look is used: Rose Pine Dawn in light, Ayu Dark in dark. A comment `<!-- … -->` is a note. Notes show on a second screen only; with one screen they stay hidden on the presenting screen. Space, the arrows, J and K move; Escape leaves |
 |  | Full screen | yes |  |
 |  | Zoom | yes | As text size |
 |  | Always on top | yes | View, Keep on Top |
@@ -96,6 +97,7 @@
 |  | Print | yes |  |
 |  | Choose margins, header and footer for a PDF | not yet | It takes the paper from Page Setup |
 |  | PDF, with bookmarks | yes | Links work as well |
+|  | Slides as PDF | yes | File > Export > Slides as PDF: one section to a page |
 |  | HTML, styled and plain | yes | A styled page carries its pictures, whatever their size; a picture shown more than once is carried once, even when its size cannot be read, and can still be saved from the page; scripts in the text are not run |
 |  | Picture of the page | yes | PNG. A page too long for one picture becomes several, numbered in order and cut between blocks where it can be |
 |  | Word, EPUB, LaTeX and others through Pandoc | yes | If Pandoc is installed. Also OpenDocument, RTF, reStructuredText, MediaWiki, Textile and OPML |
