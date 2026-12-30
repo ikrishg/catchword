@@ -521,6 +521,9 @@ fn step(cmd: &str, rest: &str) -> f64 {
                 "backspace" => ('\u{7f}', 51, false),
                 "delete" => ('\u{F728}', 117, true),
                 "escape" => ('\u{1b}', 53, false),
+                "space" => (' ', 49, false),
+                "j" => ('j', 38, false),
+                "k" => ('k', 40, false),
                 _ => panic!("no key {name}"),
             };
             if fkey {

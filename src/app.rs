@@ -831,6 +831,13 @@ define_class!(
             }
         }
 
+        #[unsafe(method(readingMode:))]
+        fn reading_mode(&self, _s: Option<&AnyObject>) {
+            if let Some(p) = front() {
+                p.set_reading(!p.reading());
+            }
+        }
+
         #[unsafe(method(showMarks:))]
         fn show_marks(&self, _s: Option<&AnyObject>) {
             if let Some(p) = front() {
@@ -858,11 +865,16 @@ define_class!(
                 Some(a) if a == sel!(showMarks:) => {
                     let p = front();
                     on(p.as_ref().is_some_and(|p| p.view.core().source.get()));
-                    p.is_some()
+                    p.as_ref().is_some_and(|p| !p.reading())
                 }
                 Some(a) if a == sel!(readOnly:) => {
                     let p = front();
                     on(p.as_ref().is_some_and(|p| p.read_only()));
+                    p.is_some()
+                }
+                Some(a) if a == sel!(readingMode:) => {
+                    let p = front();
+                    on(p.as_ref().is_some_and(|p| p.reading()));
                     p.is_some()
                 }
                 Some(a) if a == sel!(exportFile:) => {
@@ -1111,6 +1123,7 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
     add(&m, "Word Count", sel!(countWords:), "I");
     add(&m, "Show Markdown", sel!(showMarks:), "/");
     add(&m, "Read Only", sel!(readOnly:), "");
+    add(&m, "Reading Mode", sel!(readingMode:), "");
     add(&m, "Pictures from the Web", sel!(webPictures:), "");
     line(&m);
     add(&m, "Larger Text", sel!(bigger:), "+");
