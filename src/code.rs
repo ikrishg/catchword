@@ -744,6 +744,18 @@ mod tests {
         assert_eq!(show("text", "a // b 'c'"), "");
     }
 
+    #[test]
+    fn ocaml_and_fsharp_comments() {
+        for name in ["ocaml", "ml", "mli", "sml", "standardml"] {
+            assert_eq!(show(name, "let x = 1 (* note *)"), "wlet|c(* note *)", "{name}");
+            assert_eq!(show(name, "let x = 1 // not a comment"), "wlet", "{name}");
+        }
+        for name in ["fsharp", "fs", "f#", "fsi", "fsx"] {
+            assert_eq!(show(name, "let x = 1 // note"), "wlet|c// note", "{name}");
+            assert_eq!(show(name, "let x = 1 (* note *)"), "wlet|c(* note *)", "{name}");
+        }
+    }
+
     /// The names GitHub's own highlighter accepts after the backticks, one or
     /// more for each language.
     const GITHUB: &str = "actionscript ada agda apacheconf apex applescript arduino asciidoc asm assembly autohotkey awk ballerina bash basic batch bibtex blade c c# c++ cairo carbon chapel clojure cmake cobol coffeescript common-lisp console coq cpp crystal cs csharp css csv cuda cue d dart delphi dhall diff django docker dockerfile dot ebuild edn elisp elixir elm emacs-lisp erb erlang f# fennel fish fortran fsharp gdscript gherkin gitconfig gleam glsl go golang gradle graphql groovy handlebars haskell haxe hcl hlsl html http idris ini java javascript jinja jq jl json json5 jsonc jsonnet jsx julia kotlin latex lean less liquid lisp llvm lua makefile markdown matlab meson mojo moonscript nasm nginx nim nix nushell objc objective-c ocaml octave odin pascal perl php plaintext plantuml postcss powershell prisma processing prolog proto protobuf ps1 puppet purescript python r racket raku razor rego restructuredtext rst ruby rust sass scala scheme scss sh shell smalltalk sml solidity sql sqlite starlark stylus svelte svg swift systemverilog tcl terraform tex text toml tsx twig typescript typst v vala vb vbnet verilog vhdl vim vue wasm wat wgsl wolfram xml yaml zig zsh";
