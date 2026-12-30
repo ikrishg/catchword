@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- While presenting, a click on the slide goes to the next slide, and a click on the last slide stays there. Space, the arrows, J and K still move, and Escape still leaves (#183)
 - A click while reading does not move the insertion point, so leaving Reading Mode keeps marks hidden unless the caret or selection is already on that span (#172)
 - A table row whose first cell is empty is the same height as the other rows, before and after a view sort (#166)
 - Highlights, notes and bookmarks: select a passage and choose Edit > Highlight, Add Note or Bookmark. The Markdown file is not changed. They stay on this Mac, follow the words after an edit, and follow a rename or a move; if the words are gone, the mark says it lost its place. View > Marks lists them in a popover. File > Export > Marks as Markdown writes them out (#35)
