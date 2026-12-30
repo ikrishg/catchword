@@ -1194,7 +1194,7 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
     add(&m, "Show Markdown", sel!(showMarks:), "/");
     add(&m, "Read Only", sel!(readOnly:), "");
     add(&m, "Reading Mode", sel!(readingMode:), "r");
-    add(&m, "Present", sel!(presentSlides:), "");
+    add(&m, "Present", sel!(presentSlides:), "p").setKeyEquivalentModifierMask(M::Command | M::Option);
     add(&m, "Pictures from the Web", sel!(webPictures:), "");
     line(&m);
     add(&m, "Larger Text", sel!(bigger:), "+");
