@@ -224,7 +224,16 @@ const LANGS: &[Lang] = &[
         words: "and case cond def defmacro defn defun do else false fn for if lambda let loop nil not ns or recur require set true when",
     },
     Lang {
-        names: "ocaml ml mli fsharp fs f# fsi fsx sml standardml",
+        names: "ocaml ml mli sml standardml",
+        line: &[],
+        block: Some(("(*", "*)")),
+        quotes: "\"",
+        long: &[],
+        kind: Style::Plain,
+        words: "and as begin class do done else end exception false for fun function if in inherit let match method module mutable new object of open private rec sig struct then true try type val when while with yield",
+    },
+    Lang {
+        names: "fsharp fs f# fsi fsx",
         line: &["//"],
         block: Some(("(*", "*)")),
         quotes: "\"",
