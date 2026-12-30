@@ -261,6 +261,10 @@ pub struct Core {
     /// The folder pictures are looked for in, and whether the web may be asked.
     pub folder: RefCell<std::path::PathBuf>,
     pub web: Cell<bool>,
+    /// The code block the pointer is on, by its first line.
+    hover_code: Cell<Option<usize>>,
+    /// The block whose copy button last said Copied.
+    copied: Cell<Option<usize>>,
 }
 
 /// Something drawn in the text, at its size on the page.
@@ -1418,6 +1422,26 @@ fn clamp_shift(shift: f64, wide: f64, view: f64) -> f64 {
     shift.clamp(0.0, (wide - view).max(0.0))
 }
 
+/// The copy button of a code block, in the top corner of its band.
+fn copy_button(band: NSRect, size: f64, rtl: bool) -> NSRect {
+    let w = (size * 3.2).round();
+    let h = (size * 1.15).round();
+    let pad = (size * 0.35).round();
+    let x = if rtl { band.origin.x + pad } else { band.origin.x + band.size.width - w - pad };
+    NSRect::new(NSPoint::new(x, band.origin.y + pad), NSSize::new(w, h))
+}
+
+/// A point on the copy button, or near enough to take it.
+fn on_copy(r: NSRect, at: NSPoint) -> bool {
+    (r.origin.x - 2.0..r.origin.x + r.size.width + 2.0).contains(&at.x) && (r.origin.y - 2.0..r.origin.y + r.size.height + 2.0).contains(&at.y)
+}
+
+/// Width a line of code may take: the column when it wraps, else as wide as its words.
+fn code_room(wrap: bool, column: f64, indent: f64, words: f64) -> f64 {
+    let fit = (column - indent).max(8.0);
+    if wrap { fit } else { words.max(fit) }
+}
+
 /// Where a heading row is drawn while the page scrolls: none while it still
 /// stands in its own place, or the table has left the view; else at the top
 /// of the view, and never past the last of the table.
@@ -2519,6 +2543,7 @@ define_class!(
             let _: () = unsafe { msg_send![super(self), drawRect: r] };
             self.draw_stuck();
             self.draw_corner();
+            self.draw_copy();
             self.draw_peek();
         }
 
@@ -2557,6 +2582,9 @@ define_class!(
             let at = self.convertPoint_fromView(e.locationInWindow(), None);
             if self.out_of_frame(at) {
                 // A cell scrolled out of sight takes no click.
+                return;
+            }
+            if self.copy_at(at) {
                 return;
             }
             if self.sort_heading(at) {
@@ -2752,8 +2780,20 @@ define_class!(
                 NSCursor::pointingHandCursor().set();
                 return;
             }
+            self.hover_code(at);
+            if self.copy_button_at(at).is_some() {
+                NSCursor::pointingHandCursor().set();
+                return;
+            }
             // SAFETY: the same call, passed on.
             unsafe { msg_send![super(self), mouseMoved: e] }
+        }
+
+        #[unsafe(method(mouseExited:))]
+        fn mouse_exited(&self, e: &NSEvent) {
+            self.hover_code_off();
+            // SAFETY: the same call, passed on.
+            unsafe { msg_send![super(self), mouseExited: e] }
         }
 
         #[unsafe(method(keyDown:))]
@@ -3334,6 +3374,7 @@ impl TextView {
         v.setUsesFindBar(false);
         v.setIncrementalSearchingEnabled(false);
         v.wear();
+        v.track_pointer();
         // SAFETY: the keys are given values of the classes AppKit documents.
         unsafe {
             let link = NSDictionary::<NSAttributedStringKey, AnyObject>::from_slices(&[NSCursorAttributeName], &[&**NSCursor::pointingHandCursor()]);
@@ -5074,6 +5115,151 @@ impl TextView {
         })
     }
 
+    /// Follows the pointer so a code block can show its copy button.
+    fn track_pointer(&self) {
+        let opts = NSTrackingAreaOptions::MouseMoved | NSTrackingAreaOptions::MouseEnteredAndExited | NSTrackingAreaOptions::ActiveAlways | NSTrackingAreaOptions::InVisibleRect;
+        // SAFETY: the view owns the area and outlives it.
+        let area = unsafe { NSTrackingArea::initWithRect_options_owner_userInfo(NSTrackingArea::alloc(), NSRect::ZERO, opts, Some(self), None) };
+        self.addTrackingArea(&area);
+    }
+
+    /// The first line of the code block that holds `i`, fences included.
+    fn code_block_at(&self, i: usize) -> Option<usize> {
+        let p = self.ivars().parsed();
+        let code = |j: usize| p.lines.get(j).is_some_and(|l| matches!(l.kind, Kind::Code { .. } | Kind::Fence { .. }));
+        if !code(i) {
+            return None;
+        }
+        Some((0..=i).rev().take_while(|j| code(*j)).last().unwrap_or(i))
+    }
+
+    /// The band of the code block that starts at `start`, in the view.
+    fn code_band(&self, start: usize) -> Option<NSRect> {
+        let core = self.ivars();
+        if core.source.get() || core.paper.get() {
+            return None;
+        }
+        let p = core.parsed();
+        let code = |j: usize| p.lines.get(j).is_some_and(|l| matches!(l.kind, Kind::Code { .. } | Kind::Fence { .. }));
+        if !code(start) {
+            return None;
+        }
+        let end = (start..p.lines.len()).take_while(|j| code(*j)).last()?;
+        let lm = self.layout();
+        let o = self.textContainerOrigin();
+        let width = self.enclosingScrollView().map_or(self.frame().size.width, |s| s.contentSize().width);
+        let (left, measure) = core.column(width);
+        let s = core.size.get();
+        let l = &p.lines[start];
+        let top = lm.frag(p.starts[start]);
+        let last = &p.lines[end];
+        let bottom = lm.frag((p.starts[end] + last.full).saturating_sub(1).max(p.starts[end]));
+        let y0 = top.origin.y + o.y;
+        let y1 = bottom.origin.y + bottom.size.height + o.y;
+        let inset = s * 0.9;
+        let gutter = core.numbers(l);
+        let x = left + core.indent(l) - gutter - inset;
+        Some(NSRect::new(NSPoint::new(x + o.x, y0), NSSize::new(measure - (x - left), (y1 - y0).max(8.0))))
+    }
+
+    /// The copy button of the block under the pointer, when it is shown.
+    fn copy_shown(&self) -> Option<(usize, NSRect)> {
+        let start = self.ivars().hover_code.get()?;
+        let band = self.code_band(start)?;
+        let rtl = self.ivars().parsed().lines.get(start).is_some_and(|l| l.rtl);
+        Some((start, copy_button(band, self.ivars().size.get(), rtl)))
+    }
+
+    fn copy_button_at(&self, at: NSPoint) -> Option<usize> {
+        self.copy_shown().filter(|(_, r)| on_copy(*r, at)).map(|(s, _)| s)
+    }
+
+    /// The middle of the copy button of the block under the pointer, for scripts.
+    #[cfg(feature = "dev")]
+    pub fn copy_at_point(&self) -> Option<NSPoint> {
+        self.copy_shown().map(|(_, r)| NSPoint::new(r.origin.x + r.size.width / 2.0, r.origin.y + r.size.height / 2.0))
+    }
+
+    /// What a script needs to see of the copy button.
+    #[cfg(feature = "dev")]
+    pub fn copy_said(&self) -> String {
+        match (self.ivars().hover_code.get(), self.copy_shown(), self.ivars().copied.get()) {
+            (Some(h), Some((_, r)), copied) => format!("hover={h} copy={:.0},{:.0} {:.0}x{:.0} copied={copied:?}", r.origin.x, r.origin.y, r.size.width, r.size.height),
+            (h, _, copied) => format!("hover={h:?} copy=none copied={copied:?}"),
+        }
+    }
+
+    /// A click on the copy button copies that block and leaves the cursor where it was.
+    fn copy_at(&self, at: NSPoint) -> bool {
+        let Some(start) = self.copy_button_at(at).or_else(|| {
+            self.hover_code(at);
+            self.copy_button_at(at)
+        }) else {
+            return false;
+        };
+        let Some(text) = self.code_of(start) else { return false };
+        let b = crate::commands::board();
+        b.clearContents();
+        // SAFETY: the type name is a constant exported by AppKit.
+        b.setString_forType(&NSString::from_str(&text), unsafe { NSPasteboardTypeString });
+        self.ivars().copied.set(Some(start));
+        self.setNeedsDisplay(true);
+        true
+    }
+
+    /// The pointer is at `at`: show the copy button of the block it is on.
+    fn hover_code(&self, at: NSPoint) {
+        let core = self.ivars();
+        if core.source.get() || core.paper.get() {
+            self.hover_code_off();
+            return;
+        }
+        let i = core.parsed().line_at(self.characterIndexForInsertionAtPoint(at));
+        let start =
+            self.code_block_at(i).filter(|&s| self.code_band(s).is_some_and(|b| at.y >= b.origin.y && at.y < b.origin.y + b.size.height && at.x >= b.origin.x && at.x < b.origin.x + b.size.width));
+        if core.hover_code.replace(start) != start {
+            if start.is_none() {
+                core.copied.set(None);
+            }
+            self.setNeedsDisplay(true);
+        }
+    }
+
+    fn hover_code_off(&self) {
+        let core = self.ivars();
+        if core.hover_code.replace(None).is_some() {
+            core.copied.set(None);
+            self.setNeedsDisplay(true);
+        }
+    }
+
+    /// The pointer has left the view, as a script asks.
+    #[cfg(feature = "dev")]
+    pub fn leave_code(&self) {
+        self.hover_code_off();
+    }
+
+    /// The copy button of the block under the pointer.
+    fn draw_copy(&self) {
+        let core = self.ivars();
+        if core.paper.get() || !NSGraphicsContext::currentContextDrawingToScreen() {
+            return;
+        }
+        let Some((start, r)) = self.copy_shown() else { return };
+        let c = colors();
+        c.paper.setFill();
+        NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(r, 4.0, 4.0).fill();
+        c.line.setStroke();
+        let path = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(r, 4.0, 4.0);
+        path.setLineWidth(1.0);
+        path.stroke();
+        let words = if core.copied.get() == Some(start) { "Copied" } else { "Copy" };
+        let f = font(core.size.get() * 0.7, TEXT);
+        let w = theme::text_width(&NSString::from_str(words), &f);
+        let y = r.origin.y + ((r.size.height - (f.ascender() - f.descender())) / 2.0).round() - f.descender();
+        text(words, NSPoint::new(r.origin.x + ((r.size.width - w) / 2.0).round(), y), &f, &c.soft);
+    }
+
     /// Redraws where the corner was and where it is now.
     fn corner_moved(&self) {
         let now = self.corner().map(|h| corner_rect(&h));
@@ -5645,7 +5831,7 @@ fn right_click(sel: std::ops::Range<usize>, at: usize, selected: &str) -> std::o
 
 #[cfg(test)]
 mod tests {
-    use super::{READABLE, bare_end, blank_height, body_lifts, carry, cell_at, clamp_shift, fit, reading_step, reveal, right_click, snap, spread, stick_head};
+    use super::{READABLE, bare_end, blank_height, body_lifts, carry, cell_at, clamp_shift, code_room, copy_button, fit, on_copy, reading_step, reveal, right_click, snap, spread, stick_head};
 
     #[test]
     fn a_right_click_beside_a_line_puts_the_cursor_at_its_end() {
@@ -5824,5 +6010,32 @@ mod tests {
         assert_eq!(reading_step(38, "J", false), Some((true, false)));
         assert_eq!(reading_step(0, "a", false), None);
         assert_eq!(reading_step(38, "j", true), None);
+    }
+
+    #[test]
+    fn a_copy_button_sits_in_the_top_right_of_the_block() {
+        use objc2_foundation::{NSPoint, NSRect, NSSize};
+        let band = NSRect::new(NSPoint::new(40.0, 80.0), NSSize::new(400.0, 120.0));
+        let r = copy_button(band, 17.0, false);
+        // Inside the band, at the top right, with a little room from the edges.
+        assert!(r.origin.x + r.size.width <= band.origin.x + band.size.width - 4.0);
+        assert!(r.origin.x >= band.origin.x + band.size.width / 2.0);
+        assert!(r.origin.y >= band.origin.y);
+        assert!(r.origin.y + r.size.height <= band.origin.y + 28.0);
+        assert!(on_copy(r, NSPoint::new(r.origin.x + 2.0, r.origin.y + 2.0)));
+        assert!(!on_copy(r, NSPoint::new(band.origin.x + 8.0, band.origin.y + 40.0)));
+        // Right-to-left: the button sits at the top left.
+        let rtl = copy_button(band, 17.0, true);
+        assert!(rtl.origin.x <= band.origin.x + 12.0);
+        assert!(rtl.origin.x + rtl.size.width < band.origin.x + band.size.width / 2.0);
+    }
+
+    #[test]
+    fn wrapping_code_keeps_to_the_column_and_scrolling_code_is_as_wide_as_its_words() {
+        // Wrap: the line has the column, less the indent.
+        assert_eq!(code_room(true, 400.0, 20.0, 900.0), 380.0);
+        // Scroll: the line is as wide as its words, never narrower than the column.
+        assert_eq!(code_room(false, 400.0, 20.0, 900.0), 900.0);
+        assert_eq!(code_room(false, 400.0, 20.0, 100.0), 380.0);
     }
 }
