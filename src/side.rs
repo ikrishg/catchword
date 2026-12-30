@@ -635,7 +635,7 @@ impl Side {
         if let Some(line) = v.at {
             let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
             if let Some(p) = app::pages().into_iter().find(|p| p.path() == real) {
-                p.go_line(line, &i.field.stringValue().to_string());
+                p.go_line(line, &i.field.stringValue().to_string(), catchword::pattern::How::default());
             }
         }
     }
@@ -688,7 +688,7 @@ impl Side {
                     send(std::mem::take(&mut found), false);
                     since = std::time::Instant::now();
                 }
-                let hits = find::search_in(std::io::BufReader::new(f), words.trim(), &old);
+                let hits = find::search_in(std::io::BufReader::new(f), words.trim(), catchword::pattern::How::default(), &old).unwrap_or_default();
                 if !hits.is_empty() {
                     found.push((p, hits));
                 }

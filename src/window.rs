@@ -2323,8 +2323,8 @@ impl Page {
         });
     }
 
-    pub fn go_line(&self, line: usize, words: &str) {
-        self.view.go_line(line, words);
+    pub fn go_line(&self, line: usize, words: &str, how: catchword::pattern::How) {
+        self.view.go_line(line, words, how);
         self.window.makeFirstResponder(Some(&self.view));
     }
 

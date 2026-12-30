@@ -1,4 +1,5 @@
 //! Find: a small overlay in the top right, with Replace and Replace All.
+//! Case, whole words and a regular expression are switches.
 
 use crate::editor::{Host, TextView};
 use crate::theme::{TEXT, colors, font};
@@ -9,13 +10,14 @@ use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::*;
 use objc2_foundation::*;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Weak;
 
 const WIDE: f64 = 368.0;
 const ROW: f64 = 28.0;
+const SWITCH: f64 = 22.0;
+const NOTE: f64 = 32.0;
 const PAD: f64 = 8.0;
-const PLAIN: How = How { case: false, words: false, regex: false };
 
 pub struct FindBar {
     pub view: Retained<FindView>,
@@ -26,7 +28,13 @@ pub struct FindBar {
     close: Retained<NSButton>,
     one: Retained<NSButton>,
     all: Retained<NSButton>,
+    case: Retained<NSButton>,
+    words: Retained<NSButton>,
+    regex: Retained<NSButton>,
+    note: Retained<NSTextField>,
     replace_on: Cell<bool>,
+    how: Cell<How>,
+    said: RefCell<String>,
     _delegate: Retained<FindDelegate>,
 }
 
@@ -136,6 +144,27 @@ define_class!(
                 p.find.put_all(&p.view);
             }
         }
+
+        #[unsafe(method(findCase:))]
+        fn case(&self, _s: Option<&AnyObject>) {
+            if let Some(p) = self.page() {
+                p.find.take_how(&p.view);
+            }
+        }
+
+        #[unsafe(method(findWords:))]
+        fn words(&self, _s: Option<&AnyObject>) {
+            if let Some(p) = self.page() {
+                p.find.take_how(&p.view);
+            }
+        }
+
+        #[unsafe(method(findRegex:))]
+        fn regex(&self, _s: Option<&AnyObject>) {
+            if let Some(p) = self.page() {
+                p.find.take_how(&p.view);
+            }
+        }
     }
 );
 
@@ -159,15 +188,43 @@ impl FindBar {
         let close = button(mtm, "×", sel!(findClose:), &d);
         let one = button(mtm, "Replace", sel!(findReplace:), &d);
         let all = button(mtm, "Replace All", sel!(findReplaceAll:), &d);
+        let case = check(mtm, "Case", sel!(findCase:), &d);
+        let words = check(mtm, "Whole Words", sel!(findWords:), &d);
+        let regex = check(mtm, "Regex", sel!(findRegex:), &d);
+        case.setAccessibilityLabel(Some(ns_string!("Match Case")));
+        words.setAccessibilityLabel(Some(ns_string!("Whole Words")));
+        regex.setAccessibilityLabel(Some(ns_string!("Regular Expression")));
+        let note = NSTextField::labelWithString(ns_string!(""), mtm);
+        note.setFont(Some(&font(11.0, TEXT)));
+        note.setLineBreakMode(NSLineBreakMode::ByWordWrapping);
+        note.setMaximumNumberOfLines(2);
+        note.setHidden(true);
         // SAFETY: the overlay implements what the fields ask of it and holds them.
         unsafe {
             field.setDelegate(Some(ProtocolObject::from_ref(&*d)));
             replace.setDelegate(Some(ProtocolObject::from_ref(&*d)));
         }
-        for v in [&*field as &NSView, &*replace, &*prev, &*next, &*close, &*one, &*all] {
+        for v in [&*field as &NSView, &*replace, &*prev, &*next, &*close, &*one, &*all, &*case, &*words, &*regex, &*note] {
             view.addSubview(v);
         }
-        let bar = FindBar { view, field, replace, prev, next, close, one, all, replace_on: Cell::new(false), _delegate: d };
+        let bar = FindBar {
+            view,
+            field,
+            replace,
+            prev,
+            next,
+            close,
+            one,
+            all,
+            case,
+            words,
+            regex,
+            note,
+            replace_on: Cell::new(false),
+            how: Cell::new(How::default()),
+            said: RefCell::new(String::new()),
+            _delegate: d,
+        };
         bar.wear();
         bar.layout();
         bar
@@ -199,6 +256,13 @@ impl FindBar {
             b.setFont(Some(&f));
             b.setContentTintColor(Some(&c.ink));
         }
+        let small = font(11.0, TEXT);
+        for b in [&self.case, &self.words, &self.regex] {
+            b.setFont(Some(&small));
+            b.setContentTintColor(Some(&c.ink));
+        }
+        self.note.setFont(Some(&small));
+        self.note.setTextColor(Some(&c.red));
         self.view.setNeedsDisplay(true);
     }
 
@@ -253,16 +317,69 @@ impl FindBar {
         self.field.stringValue().to_string()
     }
 
+    #[cfg(feature = "dev")]
+    pub fn how(&self) -> How {
+        self.how.get()
+    }
+
+    /// What the overlay last said of a pattern, or nothing.
+    #[cfg(feature = "dev")]
+    pub fn said(&self) -> String {
+        self.said.borrow().clone()
+    }
+
+    #[cfg(feature = "dev")]
+    pub fn set_how(&self, how: How, view: &TextView) {
+        self.how.set(how);
+        self.mark_how();
+        if !self.query().is_empty() {
+            self.look(view, false, true);
+        } else {
+            self.tell("");
+        }
+    }
+
+    fn take_how(&self, view: &TextView) {
+        self.how.set(How { case: self.case.state() == NSControlStateValueOn, words: self.words.state() == NSControlStateValueOn, regex: self.regex.state() == NSControlStateValueOn });
+        if !self.query().is_empty() {
+            self.look(view, false, true);
+        }
+    }
+
+    #[cfg(feature = "dev")]
+    fn mark_how(&self) {
+        let how = self.how.get();
+        self.case.setState(if how.case { NSControlStateValueOn } else { NSControlStateValueOff });
+        self.words.setState(if how.words { NSControlStateValueOn } else { NSControlStateValueOff });
+        self.regex.setState(if how.regex { NSControlStateValueOn } else { NSControlStateValueOff });
+    }
+
+    fn tell(&self, s: &str) {
+        let line = s.lines().next().unwrap_or(s);
+        *self.said.borrow_mut() = s.to_owned();
+        self.note.setStringValue(&NSString::from_str(line));
+        self.note.setHidden(line.is_empty());
+        self.layout();
+        // SAFETY: the overlay is only read from its parent, which holds it.
+        if let Some(parent) = unsafe { self.view.superview() } {
+            self.place(parent.bounds());
+        }
+    }
+
     pub fn look(&self, view: &TextView, back: bool, from_here: bool) {
         let q = self.query();
         if q.is_empty() {
+            self.tell("");
             return;
         }
         if from_here {
             let c = view.chosen();
             view.choose(c.start, c.start);
         }
-        let _ = crate::seek::find(view, &q, PLAIN, back);
+        match crate::seek::find(view, &q, self.how.get(), back) {
+            Ok(_) => self.tell(""),
+            Err(e) => self.tell(&e),
+        }
     }
 
     pub fn put(&self, view: &TextView) {
@@ -270,7 +387,10 @@ impl FindBar {
         if q.is_empty() {
             return;
         }
-        let _ = crate::seek::replace(view, &q, &with, PLAIN);
+        match crate::seek::replace(view, &q, &with, self.how.get()) {
+            Ok(_) => self.tell(""),
+            Err(e) => self.tell(&e),
+        }
     }
 
     pub fn put_all(&self, view: &TextView) {
@@ -278,7 +398,10 @@ impl FindBar {
         if q.is_empty() {
             return;
         }
-        let _ = crate::seek::replace_all(view, &q, &with, PLAIN);
+        match crate::seek::replace_all(view, &q, &with, self.how.get()) {
+            Ok(_) => self.tell(""),
+            Err(e) => self.tell(&e),
+        }
     }
 
     pub fn take_selection(&self, view: &TextView) {
@@ -299,20 +422,33 @@ impl FindBar {
 
     fn layout(&self) {
         let replace = self.replace_on.get();
-        let h = PAD * 2.0 + ROW + if replace { ROW + 6.0 } else { 0.0 };
+        let note = !self.said.borrow().is_empty();
+        let mut h = PAD * 2.0 + ROW + 4.0 + SWITCH;
+        if replace {
+            h += ROW + 6.0;
+        }
+        if note {
+            h += NOTE;
+        }
         self.view.setFrameSize(NSSize::new(WIDE, h));
         let y = PAD;
         self.field.setFrame(NSRect::new(NSPoint::new(PAD, y), NSSize::new(WIDE - PAD * 2.0 - 78.0, ROW)));
         self.prev.setFrame(NSRect::new(NSPoint::new(WIDE - PAD - 78.0, y), NSSize::new(24.0, ROW)));
         self.next.setFrame(NSRect::new(NSPoint::new(WIDE - PAD - 52.0, y), NSSize::new(24.0, ROW)));
         self.close.setFrame(NSRect::new(NSPoint::new(WIDE - PAD - 26.0, y), NSSize::new(24.0, ROW)));
-        let y2 = y + ROW + 6.0;
+        let ys = y + ROW + 4.0;
+        self.case.setFrame(NSRect::new(NSPoint::new(PAD, ys), NSSize::new(64.0, SWITCH)));
+        self.words.setFrame(NSRect::new(NSPoint::new(PAD + 68.0, ys), NSSize::new(110.0, SWITCH)));
+        self.regex.setFrame(NSRect::new(NSPoint::new(PAD + 182.0, ys), NSSize::new(80.0, SWITCH)));
+        let y2 = ys + SWITCH + 4.0;
         self.replace.setFrame(NSRect::new(NSPoint::new(PAD, y2), NSSize::new(WIDE - PAD * 2.0 - 168.0, ROW)));
         self.one.setFrame(NSRect::new(NSPoint::new(WIDE - PAD - 168.0, y2), NSSize::new(68.0, ROW)));
         self.all.setFrame(NSRect::new(NSPoint::new(WIDE - PAD - 96.0, y2), NSSize::new(96.0, ROW)));
         for v in [&*self.replace as &NSView, &*self.one, &*self.all] {
             v.setHidden(!replace);
         }
+        let yn = if replace { y2 + ROW + 4.0 } else { y2 };
+        self.note.setFrame(NSRect::new(NSPoint::new(PAD, yn), NSSize::new(WIDE - PAD * 2.0, NOTE - 4.0)));
         self.view.setNeedsDisplay(true);
     }
 }
@@ -333,6 +469,13 @@ fn button(mtm: MainThreadMarker, title: &str, action: Sel, d: &FindDelegate) -> 
     let b = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str(title), Some(d), Some(action), mtm) };
     b.setBordered(false);
     b.setFont(Some(&font(13.0, TEXT)));
+    b
+}
+
+fn check(mtm: MainThreadMarker, title: &str, action: Sel, d: &FindDelegate) -> Retained<NSButton> {
+    // SAFETY: the target and action are set before the button can be pressed.
+    let b = unsafe { NSButton::checkboxWithTitle_target_action(&NSString::from_str(title), Some(d), Some(action), mtm) };
+    b.setFont(Some(&font(11.0, TEXT)));
     b
 }
 

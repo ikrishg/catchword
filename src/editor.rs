@@ -5517,7 +5517,7 @@ impl TextView {
     }
 
     /// Shows a line and selects words in it.
-    pub fn go_line(&self, line: usize, words: &str) {
+    pub fn go_line(&self, line: usize, words: &str, how: catchword::pattern::How) {
         let (p, mut line) = (self.parsed(), line);
         let there = self.ivars().book.borrow().as_ref().map(|b| b.text.line_start(line).map(|at| b.text.unit_of(at)));
         let p = match there {
@@ -5534,10 +5534,10 @@ impl TextView {
         let t: String = String::from_utf16_lossy(&self.text().encode_utf16().skip(at).take(p.lines[line].len).collect::<Vec<_>>());
         let n = |s: &str| s.encode_utf16().count();
         let words = words.trim();
-        let low: Vec<char> = words.chars().flat_map(char::to_lowercase).collect();
-        let same = |s: &str| s.chars().flat_map(char::to_lowercase).take(low.len()).eq(low.iter().copied());
-        let hit = t.find(words).or_else(|| t.char_indices().map(|(i, _)| i).find(|i| same(&t[*i..])));
-        let r = hit.map_or(NSRange::new(at + p.lines[line].prefix, 0), |i| NSRange::new(at + n(&t[..i]), n(words)));
+        let r = match catchword::pattern::compile(words, how).ok().and_then(|re| re.find(&t).map(|m| m.range())) {
+            Some(m) => NSRange::new(at + n(&t[..m.start]), n(&t[m.start..m.end])),
+            None => NSRange::new(at + p.lines[line].prefix, 0),
+        };
         self.setSelectedRange(r);
         self.show_at(at, self.visibleRect().size.height * 0.3);
     }
