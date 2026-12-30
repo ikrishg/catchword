@@ -39,7 +39,7 @@ pub fn pages() -> Vec<Rc<Page>> {
 
 pub fn front() -> Option<Rc<Page>> {
     let key = NSApplication::sharedApplication(mtm()).mainWindow();
-    pages().into_iter().find(|p| Some(&p.window) == key.as_ref()).or_else(|| pages().pop())
+    crate::present::page().or_else(|| pages().into_iter().find(|p| Some(&p.window) == key.as_ref()).or_else(|| pages().pop()))
 }
 
 pub fn next_id() -> usize {
@@ -842,6 +842,15 @@ define_class!(
             }
         }
 
+        #[unsafe(method(presentSlides:))]
+        fn present_slides(&self, _s: Option<&AnyObject>) {
+            if crate::present::showing() {
+                crate::present::stop();
+            } else if let Some(p) = front() {
+                crate::present::start(&p);
+            }
+        }
+
         #[unsafe(method(showMarks:))]
         fn show_marks(&self, _s: Option<&AnyObject>) {
             if let Some(p) = front() {
@@ -881,9 +890,13 @@ define_class!(
                     on(p.as_ref().is_some_and(|p| p.reading()));
                     p.is_some()
                 }
+                Some(a) if a == sel!(presentSlides:) => {
+                    on(crate::present::showing());
+                    front().is_some()
+                }
                 Some(a) if a == sel!(exportFile:) => {
                     let what = i.representedObject().and_then(|o| o.downcast::<NSString>().ok()).map(|s| s.to_string()).unwrap_or_default();
-                    front().is_some() && (matches!(&*what, "pdf" | "html" | "html-plain" | "png") || catchword::pandoc::find().is_some())
+                    front().is_some() && (matches!(&*what, "pdf" | "pdf-slides" | "html" | "html-plain" | "png") || catchword::pandoc::find().is_some())
                 }
                 Some(a) if a == sel!(importFile:) => catchword::pandoc::find().is_some(),
                 Some(a) if a == sel!(focusMode:) => {
@@ -1015,7 +1028,7 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
     add(&m, "Kept Versions", sel!(showKept:), "");
     line(&m);
     let (ei, em) = menu("Export");
-    for (n, t) in [("PDF…", "pdf"), ("HTML…", "html"), ("HTML without Styles…", "html-plain"), ("Picture…", "png")] {
+    for (n, t) in [("PDF…", "pdf"), ("Slides as PDF…", "pdf-slides"), ("HTML…", "html"), ("HTML without Styles…", "html-plain"), ("Picture…", "png")] {
         let i = add(&em, n, sel!(exportFile:), "");
         // SAFETY: a string, as `exportFile:` expects.
         unsafe { i.setRepresentedObject(Some(&NSString::from_str(t))) };
@@ -1128,6 +1141,7 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
     add(&m, "Show Markdown", sel!(showMarks:), "/");
     add(&m, "Read Only", sel!(readOnly:), "");
     add(&m, "Reading Mode", sel!(readingMode:), "");
+    add(&m, "Present", sel!(presentSlides:), "");
     add(&m, "Pictures from the Web", sel!(webPictures:), "");
     line(&m);
     add(&m, "Larger Text", sel!(bigger:), "+");

@@ -8,6 +8,7 @@ mod export;
 mod findbar;
 mod long;
 mod pictures;
+mod present;
 mod quick;
 mod search;
 mod seek;
