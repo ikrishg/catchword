@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- While reading, Edit > Cut and Edit > Paste are unavailable. Edit > Copy still copies the selection. After leaving Reading Mode, Cut and Paste are available again on a writable file (#205)
 - In an OCaml, ML or SML code block, `(* … *)` is a comment and `//` is not. F# still colours both `//` and `(* … *)`. Colours cover 70 languages under 517 names (#212)
 - The feature list and the change log now say that code colours cover 69 languages under 517 names, including the names GitHub accepts after the backticks (#176)
 - View > Reading Mode is Command-R. Space, Shift-Space, the arrows, J and K still move the page while reading (#173)
