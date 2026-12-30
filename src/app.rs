@@ -569,6 +569,11 @@ define_class!(
             crate::quick::show(self.mtm());
         }
 
+        #[unsafe(method(openAddress:))]
+        fn open_address(&self, _s: Option<&AnyObject>) {
+            crate::fromweb::begin();
+        }
+
         #[unsafe(method(openFolder:))]
         fn open_folder(&self, _s: Option<&AnyObject>) {
             let p = NSOpenPanel::openPanel(self.mtm());
@@ -988,6 +993,7 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
     add(&m, "Open…", sel!(openFile:), "o");
     add(&m, "Open Folder…", sel!(openFolder:), "o").setKeyEquivalentModifierMask(M::Command | M::Control);
     add(&m, "Open Quickly…", sel!(openQuickly:), "O");
+    add(&m, "Open from Address…", sel!(openAddress:), "");
     let (ri, rm) = menu("Open Recent");
     rm.setDelegate(Some(ProtocolObject::from_ref(d)));
     m.addItem(&ri);

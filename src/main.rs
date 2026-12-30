@@ -6,6 +6,7 @@ mod draw;
 mod editor;
 mod export;
 mod findbar;
+mod fromweb;
 mod long;
 mod pictures;
 mod quick;
