@@ -37,7 +37,7 @@ const GROUPS: &[(&str, &[Switch])] = &[
             switch("Maths", "Maths between dollar signs", true),
         ],
     ),
-    ("Code", &[switch(NUMBERS, "Line numbers in code blocks", false)]),
+    ("Code", &[switch(NUMBERS, "Line numbers in code blocks", false), switch(SCROLL, "Long lines in code blocks scroll", false)]),
     ("Maths", &[switch(FORMULA_NUMBERS, "Number every formula block", false)]),
     (
         "Reading",
@@ -52,10 +52,14 @@ const FORMULA_NUMBERS: &str = "FormulaNumbers";
 /// Numbers beside lines of code: drawn only, never part of the text.
 const NUMBERS: &str = "LineNumbers";
 
+/// Long lines of code scroll sideways in the block, instead of wrapping.
+const SCROLL: &str = "CodeScroll";
+
 thread_local! {
     /// Asked for at each line laid out, so kept here until changed.
     static LINE_NUMBERS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     static ALL_FORMULAS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    static CODE_SCROLL: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 pub fn formula_numbers() -> bool {
@@ -74,10 +78,19 @@ pub fn line_numbers() -> bool {
     })
 }
 
+pub fn code_scrolls() -> bool {
+    CODE_SCROLL.get().unwrap_or_else(|| {
+        let v = on(SCROLL);
+        CODE_SCROLL.set(Some(v));
+        v
+    })
+}
+
 /// Forgets what was kept, after a setting changes.
 pub fn reread() {
     LINE_NUMBERS.set(None);
     ALL_FORMULAS.set(None);
+    CODE_SCROLL.set(None);
 }
 
 fn all() -> impl Iterator<Item = &'static Switch> {

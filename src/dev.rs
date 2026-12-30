@@ -471,6 +471,11 @@ fn step(cmd: &str, rest: &str) -> f64 {
             println!("{}", v.copy_said());
         }
         "code" => println!("{}", v.copy_said()),
+        "codes" => println!("{}", v.code_said()),
+        "slidecode" => {
+            v.slide_code_here(n()[0]);
+            println!("{}", v.code_said());
+        }
         "dragcorner" => {
             // Presses the corner of the table with the cursor and lets go `dx` and `dy` from it.
             let Some((at, _)) = v.corner_at() else { return 0.0 };
@@ -1157,6 +1162,22 @@ fn step(cmd: &str, rest: &str) -> f64 {
         "shot" => {
             w.displayIfNeeded();
             let c = w.contentView().unwrap();
+            // SAFETY: the frame view is only read.
+            let f = unsafe { c.superview() }.unwrap();
+            let r = f.bounds();
+            let rep = f.bitmapImageRepForCachingDisplayInRect(r).unwrap();
+            f.cacheDisplayInRect_toBitmapImageRep(r, &rep);
+            // SAFETY: no properties are passed.
+            let d = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) }.unwrap();
+            d.writeToFile_atomically(&NSString::from_str(rest), true);
+        }
+        "shotsettings" => {
+            let Some(sw) = app.windows().iter().find(|w| w.title().to_string() == "Settings") else {
+                println!("no settings window");
+                return 0.02;
+            };
+            sw.displayIfNeeded();
+            let c = sw.contentView().unwrap();
             // SAFETY: the frame view is only read.
             let f = unsafe { c.superview() }.unwrap();
             let r = f.bounds();
