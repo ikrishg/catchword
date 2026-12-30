@@ -2519,15 +2519,17 @@ impl Page {
         let doc = NSView::initWithFrame(NSView::alloc(mtm), NSRect::new(NSPoint::ZERO, NSSize::new(wide, doc_h.max(tall))));
         let d = self.delegate.borrow();
         let c = colors();
+        let text = self.view.whole().whole();
         for (i, m) in marks.iter().enumerate() {
+            let words = catchword::marks::shown(&text, m);
             let mut t: String = if m.lost {
-                format!("Lost its place: {}", m.quote.chars().take(40).collect::<String>())
+                format!("Lost its place: {}", words.chars().take(40).collect::<String>())
             } else if !m.note.is_empty() {
-                format!("{} — {}", m.quote.chars().take(28).collect::<String>(), m.note.chars().take(24).collect::<String>())
+                format!("{} — {}", words.chars().take(28).collect::<String>(), m.note.chars().take(24).collect::<String>())
             } else if m.kind == catchword::marks::Kind::Bookmark {
-                format!("Bookmark: {}", m.quote.chars().take(40).collect::<String>())
+                format!("Bookmark: {}", words.chars().take(40).collect::<String>())
             } else {
-                m.quote.chars().take(48).collect()
+                words.chars().take(48).collect()
             };
             if t.trim().is_empty() {
                 t = "Untitled".into();

@@ -41,11 +41,77 @@ impl Mark {
     pub fn bookmark(text: &str, at: usize) -> Mark {
         let units = text.encode_utf16().count();
         let at = at.min(units);
-        let len = line_len(text, at);
-        let mut m = Mark::span(Kind::Bookmark, text, at, len, "");
+        let (start, len) = heading_words(text, at).unwrap_or((at, line_len(text, at)));
+        let mut m = Mark::span(Kind::Bookmark, text, start, len, "");
         m.kind = Kind::Bookmark;
         m
     }
+}
+
+/// The heading words in the source, from the first letter that is read to the last.
+/// `None` when `at` is not on a heading.
+fn heading_words(text: &str, at: usize) -> Option<(usize, usize)> {
+    let p = crate::markdown::parse(text);
+    if p.lines.is_empty() {
+        return None;
+    }
+    let mut i = p.line_at(at);
+    if matches!(p.lines.get(i).map(|l| l.kind), Some(crate::markdown::Kind::Underline)) {
+        i = i.saturating_sub(1);
+    }
+    let l = p.lines.get(i)?;
+    if !matches!(l.kind, crate::markdown::Kind::Heading(_)) {
+        return None;
+    }
+    let start_line = *p.starts.get(i)?;
+    let mut vis = Vec::new();
+    for rel in l.prefix..l.len {
+        let hidden = l.runs.iter().any(|r| r.flags & crate::markdown::MARK != 0 && r.range.contains(&rel));
+        if !hidden {
+            vis.push(start_line + rel);
+        }
+    }
+    let first = *vis.first()?;
+    let last = *vis.last()?;
+    let len = (last + 1 - first).min(40).max(1);
+    Some((first, len))
+}
+
+/// The words of a mark as they are read. A heading bookmark leaves hidden marks out.
+pub fn shown(text: &str, m: &Mark) -> String {
+    if m.kind != Kind::Bookmark || m.lost || heading_words(text, m.start).is_none() {
+        return m.quote.clone();
+    }
+    let seen = as_read(text, m.start, m.len);
+    if seen.trim().is_empty() { m.quote.clone() } else { seen }
+}
+
+fn as_read(text: &str, start: usize, len: usize) -> String {
+    let p = crate::markdown::parse(text);
+    let u: Vec<u16> = text.encode_utf16().collect();
+    let end = (start + len).min(u.len());
+    let start = start.min(end);
+    let mut kept = Vec::new();
+    for i in start..end {
+        if p.lines.is_empty() {
+            kept.push(u[i]);
+            continue;
+        }
+        let li = p.line_at(i);
+        let Some(l) = p.lines.get(li) else {
+            kept.push(u[i]);
+            continue;
+        };
+        let rel = i.saturating_sub(p.starts[li]);
+        if rel < l.prefix {
+            continue;
+        }
+        if l.runs.iter().any(|r| r.flags & crate::markdown::MARK != 0 && r.range.contains(&rel)) {
+            continue;
+        }
+        kept.push(u[i]);
+    }
+    String::from_utf16_lossy(&kept)
 }
 
 fn units(text: &str) -> Vec<u16> {
@@ -469,6 +535,40 @@ mod tests {
         let mut m = Mark::span(Kind::Highlight, text, start, 3, "");
         relocate(std::slice::from_mut(&mut m), "alpha XXX omega. beta one gamma.");
         assert!(m.lost);
+    }
+
+    #[test]
+    fn a_bookmark_on_a_heading_keeps_the_heading_words() {
+        let m = Mark::bookmark("# Harbour", 0);
+        assert_eq!(m.quote, "Harbour");
+        assert!(!m.quote.contains('#'));
+        let md = export_md("trip.md", std::slice::from_ref(&m));
+        assert_eq!(md, "# Marks in trip.md\n\nBookmark: Harbour\n");
+    }
+
+    #[test]
+    fn a_bookmark_on_a_heading_shows_the_words_as_they_are_read() {
+        let text = "# See **Harbour** now";
+        let m = Mark::bookmark(text, 0);
+        assert_eq!(shown(text, &m), "See Harbour now");
+        assert!(!shown(text, &m).contains('*'));
+        assert!(!shown(text, &m).contains('#'));
+    }
+
+    #[test]
+    fn an_older_heading_bookmark_still_shows_the_heading_words() {
+        let text = "# Harbour";
+        let mut m = Mark::span(Kind::Bookmark, text, 0, 9, "");
+        m.kind = Kind::Bookmark;
+        assert_eq!(m.quote, "# Harbour");
+        assert_eq!(shown(text, &m), "Harbour");
+    }
+
+    #[test]
+    fn a_bookmark_that_is_not_on_a_heading_keeps_the_line() {
+        let m = Mark::bookmark("Hello world", 0);
+        assert_eq!(m.quote, "Hello world");
+        assert_eq!(shown("Hello world", &m), "Hello world");
     }
 
     #[test]
