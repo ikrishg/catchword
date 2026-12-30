@@ -47,8 +47,8 @@ fn stand_in(i: usize) -> String {
 }
 
 /// Puts the pictures into a page. One that is shown more than once is carried
-/// once: each of its places gets an empty picture of the same size, and the
-/// style sheet puts the real one behind it.
+/// once: the style sheet holds the picture, and a script puts it back on each
+/// image so Save Image gets the picture rather than an empty stand-in.
 fn carry(mut page: String, carried: &[(PathBuf, String, NSSize)]) -> String {
     let mut rules = String::new();
     for (i, (_, data, size)) in carried.iter().enumerate() {
@@ -57,16 +57,21 @@ fn carry(mut page: String, carried: &[(PathBuf, String, NSSize)]) -> String {
             page = page.replace(&used, &format!("src=\"{data}\""));
             continue;
         }
-        let empty = format!("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='{}'%20height='{}'/%3E", size.width, size.height);
-        page = page.replace(&used, &format!("src=\"{empty}\" data-picture=\"{i}\""));
-        rules.push_str(&format!("img[data-picture=\"{i}\"] {{ background: url(\"{data}\") center / 100% 100% no-repeat; }}\n"));
+        page = page.replace(&used, &format!("data-picture=\"{i}\""));
+        rules.push_str(&format!("img[data-picture=\"{i}\"] {{ content: url(\"{data}\"); }}\n"));
     }
     if rules.is_empty() {
         return page;
     }
-    // A browser leaves backgrounds off paper unless it is told not to.
-    page.replacen("</style>", &format!("{rules}img[data-picture] {{ -webkit-print-color-adjust: exact; print-color-adjust: exact; }}\n</style>"), 1)
+    page = page.replacen("</style>", &format!("{rules}</style>"), 1);
+    page = page.replacen("script-src 'none'", &format!("script-src 'sha256-{PICTURE_SCRIPT_HASH}'"), 1);
+    page.replacen("</body>", &format!("<script>{PICTURE_SCRIPT}</script>\n</body>"), 1)
 }
+
+/// Copies a shared picture from the style sheet onto each image, so it can be saved.
+const PICTURE_SCRIPT: &str = r#"for(const img of document.querySelectorAll("img[data-picture]")){const m=getComputedStyle(img).content.match(/url\(["']?(.*?)["']?\)/);if(m)img.src=m[1]}"#;
+/// SHA-256 of `PICTURE_SCRIPT`, so the page can allow only that script.
+const PICTURE_SCRIPT_HASH: &str = "RXOY+YvfCVcukB1KgpqFbuWHMVOyYWY8S7h13dMLWsE=";
 
 /// How sharp an exported picture is, in pixels to a point.
 const SHARP: f64 = 2.0;
@@ -499,7 +504,7 @@ mod tests {
         let red = "data:image/png;base64,UkVE";
         let blue = "data:image/png;base64,QkxVRQ==";
         let page = format!(
-            "<html><head><style></style></head><body>\
+            "<html><head><meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'none'; object-src 'none'; frame-src 'none'\"><style></style></head><body>\
              <img src=\"{0}\" alt=\"red\" /><img src=\"{1}\" alt=\"blue\" />\
              <img src=\"{0}\" alt=\"red\" /><img src=\"{1}\" alt=\"blue\" />\
              </body></html>",
@@ -514,15 +519,24 @@ mod tests {
         assert_eq!(out.matches("data-picture=\"0\" alt=").count(), 2, "{out}");
         assert_eq!(out.matches("data-picture=\"1\" alt=").count(), 2, "{out}");
         assert!(!out.contains("x-catchword-picture"), "{out}");
+        // Save Image uses the image source, so a repeated picture must not be an empty SVG.
+        assert!(!out.contains("image/svg+xml"), "{out}");
+        assert!(out.contains(&format!("script-src 'sha256-{PICTURE_SCRIPT_HASH}'")), "{out}");
+        assert!(out.contains(PICTURE_SCRIPT), "{out}");
     }
 
     #[test]
     fn a_picture_used_once_keeps_its_bytes_in_the_tag() {
         let red = "data:image/png;base64,UkVE";
-        let page = format!("<html><head><style></style></head><body><img src=\"{}\" alt=\"red\" /></body></html>", stand_in(0));
+        let page = format!(
+            "<html><head><meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'none'; object-src 'none'; frame-src 'none'\"><style></style></head><body><img src=\"{}\" alt=\"red\" /></body></html>",
+            stand_in(0)
+        );
         let out = carry(page, &[(PathBuf::from("red.png"), red.into(), NSSize::new(8.0, 6.0))]);
         assert!(out.contains(&format!("src=\"{red}\"")), "{out}");
         assert!(!out.contains("data-picture"), "{out}");
         assert_eq!(out.matches(red).count(), 1, "{out}");
+        assert!(out.contains("script-src 'none'"), "{out}");
+        assert!(!out.contains(PICTURE_SCRIPT), "{out}");
     }
 }
