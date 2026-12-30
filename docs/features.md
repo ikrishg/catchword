@@ -87,7 +87,7 @@
 |  | Read only | yes | View > Read Only keeps a writable file from being changed; the foot says Read only |
 |  | Reading mode | yes | View > Reading Mode: no cursor, marks never show, and Space, Shift-Space, the arrows, J and K move through the page. Settings > Reading can open files this way, allow ticking a box, and show how far you are and the minutes left |
 |  | Highlights, notes and bookmarks | yes | Select a passage and choose Edit > Highlight, Add Note or Bookmark. The Markdown file is not changed. They stay on this Mac, follow the words after an edit, and follow a rename or a move; if the words are gone, the mark says it lost its place. View > Marks lists them in a popover, the same kind of place as the outline. File > Export > Marks as Markdown writes them out |
-|  | Slides | yes | View > Present shows the file full screen, one section to a page, split at headings or at a rule (`---`). The current look is used: Rose Pine Dawn in light, Ayu Dark in dark. A comment `<!-- … -->` is a note. Notes show on a second screen only; with one screen they stay hidden on the presenting screen. Space, the arrows, J and K move; Escape leaves |
+|  | Slides | yes | View > Present shows the file full screen, one section to a page, split at headings or at a rule (`---`). The words use the screen, so they can be read from across a room. The current look is used: Rose Pine Dawn in light, Ayu Dark in dark. A comment `<!-- … -->` is a note. Notes show on a second screen only; with one screen they stay hidden on the presenting screen. Space, the arrows, J and K move; Escape leaves |
 |  | Full screen | yes |  |
 |  | Zoom | yes | As text size |
 |  | Always on top | yes | View, Keep on Top |
