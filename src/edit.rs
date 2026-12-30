@@ -1578,20 +1578,57 @@ pub fn csv_field(s: &str) -> String {
 /// the headings, each cell as `shown` gives its words. Rows short of cells
 /// are filled out with empty fields.
 pub fn table_csv(p: &Parsed, at: usize, shown: impl Fn(Range<usize>) -> String) -> Option<String> {
+    table_csv_as(p, at, shown, None)
+}
+
+/// As [`table_csv`], with the body rows in `order` when the view is sorted.
+/// `order[k]` is the file index of the body row shown at place `k`.
+pub fn table_csv_as(p: &Parsed, at: usize, shown: impl Fn(Range<usize>) -> String, order: Option<&[usize]>) -> Option<String> {
     let i = p.line_at(at);
     let tb = p.tables.iter().find(|b| b.lines.contains(&i))?;
     let mut out = String::new();
-    for (n, i) in tb.lines.clone().enumerate() {
-        if n == 1 {
-            continue;
-        }
+    let row = |i: usize, out: &mut String| {
         let (l, s) = (&p.lines[i], p.starts[i]);
         let mut fields: Vec<String> = l.cells.iter().take(tb.aligns.len()).map(|c| csv_field(&shown(s + c.inner.start..s + c.inner.end).replace("\\|", "|"))).collect();
         fields.resize(tb.aligns.len(), String::new());
         out.push_str(&fields.join(","));
         out.push_str("\r\n");
+    };
+    row(tb.lines.start, &mut out);
+    let body: Vec<usize> = tb.lines.clone().skip(2).collect();
+    match order {
+        Some(order) if order.len() == body.len() => {
+            for &k in order {
+                if let Some(&i) = body.get(k) {
+                    row(i, &mut out);
+                }
+            }
+        }
+        _ => {
+            for i in body {
+                row(i, &mut out);
+            }
+        }
     }
     Some(out)
+}
+
+/// The body rows of a table in the order a sort of `col` would show them:
+/// file indices of those rows, from 0. Empty cells go last; equal cells keep
+/// the order they had.
+pub fn view_order(cells: &[Vec<String>], col: usize, down: bool) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..cells.len()).collect();
+    order.sort_by(|&a, &b| by_cell(cells[a].get(col).map(String::as_str).unwrap_or(""), cells[b].get(col).map(String::as_str).unwrap_or(""), down));
+    order
+}
+
+/// A click on a heading: another column, or the first click, sorts from first
+/// to last; the same column again turns the order around.
+pub fn next_sort(was: Option<(usize, bool)>, col: usize) -> (usize, bool) {
+    match was {
+        Some((c, down)) if c == col => (col, !down),
+        _ => (col, false),
+    }
 }
 
 #[cfg(test)]
@@ -2038,6 +2075,20 @@ mod tests {
         assert_eq!(table_csv(&p, len("x\n\n| a"), raw).as_deref(), Some("a,\"b, c\"\r\n\"\"\"q\"\"\",`4|`\r\none,\r\n"));
         assert_eq!(table_csv(&p, 0, raw), None);
         assert_eq!(csv_field("a\nb"), "\"a\nb\"");
+        // The view's order, not the file's: heading first, then the rows as shown.
+        assert_eq!(table_csv_as(&p, len("x\n\n| a"), raw, Some(&[1, 0])).as_deref(), Some("a,\"b, c\"\r\none,\r\n\"\"\"q\"\"\",`4|`\r\n"));
+    }
+
+    #[test]
+    fn a_view_sort_orders_the_body_rows_and_leaves_the_file() {
+        let cells = vec![vec!["10".into(), "pear".into()], vec!["".into(), "Apple".into()], vec!["9".into(), "zoo".into()], vec!["1,200".into(), "fig".into()]];
+        assert_eq!(view_order(&cells, 0, false), [2, 0, 3, 1]);
+        assert_eq!(view_order(&cells, 0, true), [3, 0, 2, 1]);
+        assert_eq!(view_order(&cells, 1, false), [1, 3, 0, 2]);
+        assert_eq!(next_sort(None, 1), (1, false));
+        assert_eq!(next_sort(Some((1, false)), 1), (1, true));
+        assert_eq!(next_sort(Some((1, true)), 1), (1, false));
+        assert_eq!(next_sort(Some((1, true)), 0), (0, false));
     }
 
     #[test]
