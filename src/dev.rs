@@ -3,7 +3,8 @@
 
 use crate::app::{self, pages};
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
+use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::{DefinedClass, MainThreadOnly, Message, define_class, msg_send};
 use objc2_app_kit::*;
 use objc2_foundation::*;
 use std::cell::RefCell;
@@ -12,6 +13,129 @@ use std::path::Path;
 use std::ptr::NonNull;
 use std::rc::Rc;
 use std::time::Instant;
+
+/// A drop the script posts, since a real drag cannot be started from here.
+struct Dropped {
+    window: Retained<NSWindow>,
+    board: Retained<NSPasteboard>,
+    at: NSPoint,
+}
+
+define_class!(
+    // SAFETY: NSObject may be subclassed; no Drop is implemented.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "CWDropped"]
+    #[ivars = Dropped]
+    struct FakeDrag;
+
+    unsafe impl NSObjectProtocol for FakeDrag {}
+
+    unsafe impl NSDraggingInfo for FakeDrag {
+        #[unsafe(method_id(draggingDestinationWindow))]
+        fn window(&self) -> Option<Retained<NSWindow>> {
+            Some(self.ivars().window.clone())
+        }
+
+        #[unsafe(method(draggingSourceOperationMask))]
+        fn mask(&self) -> NSDragOperation {
+            NSDragOperation::Copy
+        }
+
+        #[unsafe(method(draggingLocation))]
+        fn location(&self) -> NSPoint {
+            self.ivars().at
+        }
+
+        #[unsafe(method(draggedImageLocation))]
+        fn image_location(&self) -> NSPoint {
+            self.ivars().at
+        }
+
+        #[unsafe(method_id(draggedImage))]
+        fn image(&self) -> Option<Retained<NSImage>> {
+            None
+        }
+
+        #[unsafe(method_id(draggingPasteboard))]
+        fn board(&self) -> Retained<NSPasteboard> {
+            self.ivars().board.clone()
+        }
+
+        #[unsafe(method_id(draggingSource))]
+        fn source(&self) -> Option<Retained<AnyObject>> {
+            None
+        }
+
+        #[unsafe(method(draggingSequenceNumber))]
+        fn sequence(&self) -> NSInteger {
+            1
+        }
+
+        #[unsafe(method(slideDraggedImageTo:))]
+        fn slide(&self, _p: NSPoint) {}
+
+        #[unsafe(method_id(namesOfPromisedFilesDroppedAtDestination:))]
+        fn promised(&self, _u: &NSURL) -> Option<Retained<NSArray<NSString>>> {
+            Some(NSArray::new())
+        }
+
+        #[unsafe(method(draggingFormation))]
+        fn formation(&self) -> NSDraggingFormation {
+            NSDraggingFormation::Default
+        }
+
+        #[unsafe(method(setDraggingFormation:))]
+        fn set_formation(&self, _f: NSDraggingFormation) {}
+
+        #[unsafe(method(animatesToDestination))]
+        fn animates(&self) -> bool {
+            false
+        }
+
+        #[unsafe(method(setAnimatesToDestination:))]
+        fn set_animates(&self, _a: bool) {}
+
+        #[unsafe(method(numberOfValidItemsForDrop))]
+        fn valid(&self) -> NSInteger {
+            1
+        }
+
+        #[unsafe(method(setNumberOfValidItemsForDrop:))]
+        fn set_valid(&self, _n: NSInteger) {}
+
+        #[unsafe(method(springLoadingHighlight))]
+        fn spring(&self) -> NSSpringLoadingHighlight {
+            NSSpringLoadingHighlight::None
+        }
+
+        #[unsafe(method(resetSpringLoading))]
+        fn reset_spring(&self) {}
+
+        #[unsafe(method(enumerateDraggingItemsWithOptions:forView:classes:searchOptions:usingBlock:))]
+        fn enumerate(
+            &self,
+            _opts: NSDraggingItemEnumerationOptions,
+            _view: Option<&NSView>,
+            _classes: &NSArray<objc2::runtime::AnyClass>,
+            _search: &NSDictionary<NSPasteboardReadingOptionKey, AnyObject>,
+            _block: &block2::DynBlock<dyn Fn(NonNull<NSDraggingItem>, NSInteger, NonNull<objc2::runtime::Bool>)>,
+        ) {
+        }
+    }
+);
+
+fn fake_drag(mtm: objc2::MainThreadMarker, w: &NSWindow, at: NSPoint, fill: impl FnOnce(&NSPasteboard)) -> Retained<FakeDrag> {
+    let board = NSPasteboard::pasteboardWithUniqueName();
+    fill(&board);
+    let d = FakeDrag::alloc(mtm).set_ivars(Dropped { window: w.retain(), board, at });
+    // SAFETY: a plain initialiser of the superclass.
+    unsafe { msg_send![super(d), init] }
+}
+
+fn view_char(v: &crate::editor::TextView, whole: usize) -> usize {
+    whole.saturating_sub(v.core().here.borrow().unit)
+}
 
 thread_local! {
     static HOW: std::cell::Cell<(bool, i64)> = const { std::cell::Cell::new((true, 0)) };
@@ -164,6 +288,76 @@ fn step(cmd: &str, rest: &str) -> f64 {
             click(at);
         }
         "click" => click(v.point_of(n()[0] as usize)),
+        "spell" => {
+            // SAFETY: the view answers this, as the menu does.
+            unsafe { v.toggleContinuousSpellChecking(None) };
+            println!("spell continuous={}", v.isContinuousSpellCheckingEnabled());
+        }
+        "rclick" => {
+            // Right-click a whole-file place that is in the view, as a spelling menu would.
+            let local = view_char(v, n()[0] as usize);
+            let at = v.point_of(local);
+            v.scrollRectToVisible(NSRect::new(NSPoint::new(at.x - 5.0, at.y - 40.0), NSSize::new(10.0, 80.0)));
+            let q = v.convertPoint_toView(at, None);
+            let e = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                NSEventType::RightMouseDown,
+                q,
+                NSEventModifierFlags::empty(),
+                NSProcessInfo::processInfo().systemUptime(),
+                w.windowNumber(),
+                None,
+                0,
+                1,
+                1.0,
+            )
+            .unwrap();
+            if let Some(m) = v.menuForEvent(&e) {
+                fn walk(m: &NSMenu, path: &str) {
+                    m.update();
+                    for i in m.itemArray() {
+                        println!("menu {path}{}", i.title());
+                        if let Some(sub) = i.submenu() {
+                            walk(&sub, &format!("{path}{}/", i.title()));
+                        }
+                    }
+                }
+                walk(&m, "");
+            }
+            println!("rclick chosen {:?} of {}", v.chosen(), v.units());
+        }
+        "droptext" => {
+            // Drop text at a whole-file place in the view: `droptext 12 DROPPED`.
+            let (at, text) = rest.split_once(' ').unwrap();
+            let local = view_char(v, at.parse().unwrap());
+            let p = v.convertPoint_toView(v.point_of(local), None);
+            let info = fake_drag(mtm, w, p, |b| {
+                b.clearContents();
+                // SAFETY: the type name is a constant exported by AppKit.
+                b.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString });
+            });
+            let info: &ProtocolObject<dyn NSDraggingInfo> = ProtocolObject::from_ref(&*info);
+            let _: NSDragOperation = unsafe { msg_send![&**v, draggingEntered: info] };
+            let _: bool = unsafe { msg_send![&**v, prepareForDragOperation: info] };
+            let ok: bool = unsafe { msg_send![&**v, performDragOperation: info] };
+            println!("droptext {ok} chosen {:?} of {}", v.chosen(), v.units());
+        }
+        "dropfile" => {
+            // Drop a file at a whole-file place in the view: `dropfile 12 /tmp/dot.png`.
+            let (at, path) = rest.split_once(' ').unwrap();
+            let local = view_char(v, at.parse().unwrap());
+            let p = v.convertPoint_toView(v.point_of(local), None);
+            let info = fake_drag(mtm, w, p, |b| {
+                b.clearContents();
+                let url = NSURL::fileURLWithPath(&NSString::from_str(path));
+                // SAFETY: the type name is a constant exported by AppKit.
+                b.setString_forType(&url.absoluteString().unwrap(), unsafe { NSPasteboardTypeFileURL });
+            });
+            let info: &ProtocolObject<dyn NSDraggingInfo> = ProtocolObject::from_ref(&*info);
+            let _: NSDragOperation = unsafe { msg_send![&**v, draggingEntered: info] };
+            let _: bool = unsafe { msg_send![&**v, prepareForDragOperation: info] };
+            let ok: bool = unsafe { msg_send![&**v, performDragOperation: info] };
+            println!("dropfile {ok} chosen {:?} of {}", v.chosen(), v.units());
+        }
         "held" => {
             let h = v.in_view();
             println!("held view {:?} of {} units, long={}", h, v.units(), v.is_long());

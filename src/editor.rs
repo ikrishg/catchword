@@ -2423,11 +2423,14 @@ define_class!(
         }
 
         /// While the cursor is not in the view, the view's own idea of it is
-        /// wrong, and nothing may be changed there.
+        /// wrong, and nothing may be changed there. A drop or a spelling
+        /// correction names its own place in the view, so that change is let
+        /// through after the selection is moved there.
         #[unsafe(method(shouldChangeTextInRange:replacementString:))]
         fn may_change(&self, r: NSRange, s: Option<&NSString>) -> bool {
             let core = self.ivars();
             let lost = core.wide.get().is_some() && !core.placed.get();
+            let lost = lost && !self.take_named(r);
             if lost {
                 NSBeep();
             }
@@ -2563,12 +2566,13 @@ define_class!(
 
         #[unsafe(method(insertText:replacementRange:))]
         fn insert_text(&self, s: &AnyObject, r: NSRange) {
-            let r = self.own_place(r);
+            let named = self.take_named(r);
+            let r = if named { r } else { self.own_place(r) };
             let plain_text = s.downcast_ref::<NSString>().map(plain).or_else(|| s.downcast_ref::<NSAttributedString>().map(|a| plain(&a.string())));
             // A bracket or a quote can go around the selection, which must
             // then stay; anything else takes its place.
             let mark = plain_text.as_deref().is_some_and(|t| t.len() == 1 && t.chars().all(|c| c.is_ascii_punctuation()));
-            if !(mark && r.location == NSNotFound as usize && !self.composing() && self.gather_whole()) {
+            if !named && !(mark && r.location == NSNotFound as usize && !self.composing() && self.gather_whole()) {
                 self.gather(true);
             }
             if let Some(t) = plain_text.filter(|t| !t.is_empty())
@@ -2874,12 +2878,16 @@ define_class!(
         #[unsafe(method(performDragOperation:))]
         fn perform_drag(&self, s: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
             let f = files(&s.draggingPasteboard());
+            let at = self.characterIndexForInsertionAtPoint(self.convertPoint_fromView(s.draggingLocation(), None));
+            if self.ivars().wide.get().is_some() {
+                let u = self.ivars().here.borrow().unit + at;
+                self.choose(u, u);
+            }
             if f.is_empty() {
                 // SAFETY: the same call, passed on.
                 return unsafe { msg_send![super(self), performDragOperation: s] };
             }
             if let Some(h) = self.ivars().host() {
-                let at = self.characterIndexForInsertionAtPoint(self.convertPoint_fromView(s.draggingLocation(), None));
                 h.drop_files(f, at);
             }
             true
@@ -3111,6 +3119,21 @@ impl TextView {
     fn own_place(&self, r: NSRange) -> NSRange {
         let far = self.is_long() && !self.composing() && self.ivars().wide.get().is_some();
         if far && r.location != NSNotFound as usize { NSRange::new(NSNotFound as usize, 0) } else { r }
+    }
+
+    /// A drop or a spelling correction names a place in the view. True if the
+    /// selection was moved there, so the change can be made.
+    fn take_named(&self, r: NSRange) -> bool {
+        if !self.is_long() || self.composing() || self.ivars().wide.get().is_none() {
+            return false;
+        }
+        let n = self.storage().length();
+        if r.location == NSNotFound as usize || r.location.saturating_add(r.length) > n || r == self.sel() {
+            return false;
+        }
+        let u = self.ivars().here.borrow().unit;
+        self.choose(u + r.location, u + r.location + r.length);
+        true
     }
 
     /// Puts pasted text in place of the selection.
