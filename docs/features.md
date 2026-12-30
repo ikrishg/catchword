@@ -16,7 +16,7 @@
 |  | Task lists, ticked by a click | yes | Also in a table cell that holds nothing else. In reading mode, ticking is a setting |
 |  | Code blocks | yes |  |
 |  | Code blocks: colours by language | yes | 70 languages under 517 names, including the names GitHub accepts after the backticks; comments, strings and the language's own words |
-|  | Code blocks: line numbers | yes | Settings > Code; drawn beside the lines only, never part of the text or what is copied |
+|  | Code blocks: line numbers | yes | Settings > Code; drawn beside the lines only, never part of the text or what is copied. A wrapped line keeps its number on the first row, and each continuation is marked so it does not look like a missing number |
 |  | Code blocks: copy the contents | yes | Edit > Copy As > Code Block |
 |  | Code blocks: a copy button on the block under the pointer | yes | Copies the block, without the fences or the line numbers. When a long line wraps or scrolls, the button stays clear of the letters |
 |  | Code blocks: long lines scroll instead of wrapping | yes | Settings > Code; wrap by default, or scroll sideways in the block. The page itself never scrolls sideways |
