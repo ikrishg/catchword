@@ -13,7 +13,7 @@
 |  | Paragraphs and line breaks | yes |  |
 |  | Quotes, nested | yes |  |
 |  | Bullet and numbered lists, nested | yes | Adding, removing or moving an item puts the numbers below it in order, in the same undo step, in nested lists and quotes too. A list keeps its start, and one written 1. 1. 1. stays so |
-|  | Task lists, ticked by a click | yes | Also in a table cell that holds nothing else |
+|  | Task lists, ticked by a click | yes | Also in a table cell that holds nothing else. In reading mode, ticking is a setting |
 |  | Code blocks | yes |  |
 |  | Code blocks: colours by language | yes | Over 150 languages under about 500 names, including the names GitHub accepts after the backticks; comments, strings and the language's own words |
 |  | Code blocks: line numbers | yes | Settings > Code; drawn beside the lines only, never part of the text or what is copied |
@@ -84,6 +84,7 @@
 |  | Outline | yes | A heading popover from the outline button, View > Outline, Go to Heading, or a click on Contents |
 |  | Focus mode | yes | F8; on most keyboards with fn |
 |  | Read only | yes | View > Read Only keeps a writable file from being changed; the foot says Read only |
+|  | Reading mode | yes | View > Reading Mode: no cursor, marks never show, and Space, Shift-Space, the arrows, J and K move through the page. Settings > Reading can open files this way, allow ticking a box, and show how far you are and the minutes left |
 |  | Full screen | yes |  |
 |  | Zoom | yes | As text size |
 |  | Always on top | yes | View, Keep on Top |

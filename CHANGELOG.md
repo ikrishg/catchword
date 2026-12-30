@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- View > Reading Mode reads without a cursor: nothing changes by accident, marks never show, and Space, Shift-Space, the arrows, J and K move through the page. Settings > Reading can open files this way, let a box be ticked, and show how far you are and the minutes left (#22)
 - Find and replace take regular expressions in the open file and in Search in Folder. Case, Whole Words and Regex are switches on the Find overlay and on the Search in Folder panel. `$1`, `${name}` and `$0` put groups in the replacement. A pattern that is not valid is told in words, and none can freeze the app (#10)
 - Tables: a click on a heading sorts the rows in the view, and a second click turns the order around; the file is not changed until Table > Sort Rows by Column writes the order. A long table keeps its heading row in view while the page scrolls, and a wide table's heading follows the sideways scroll. Copy as CSV copies the rows in the order shown (#8)
 - A file opens however large it is. Memory and disk are the only bounds; if one runs out, the file on disk is left as it was and Catchword says so. Autosave of a large file does not hold up typing (#2)
