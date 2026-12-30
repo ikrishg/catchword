@@ -1248,14 +1248,17 @@ impl Core {
         }
         let mut x = left + if l.rtl { 0.0 } else { self.indent(l) };
         let mut w = measure - self.indent(l);
+        let code = matches!(l.kind, Kind::Code { .. } | Kind::Fence { .. }) && !l.rtl;
         if self.code_slides()
-            && matches!(l.kind, Kind::Code { .. } | Kind::Fence { .. })
-            && !l.rtl
+            && code
             && let Some((t, g)) = self.code_geo(i)
         {
             x -= t[g].shift;
             // Wide enough that the line does not wrap; the band clips what does not fit.
             w = 1e5;
+        } else if code && !self.paper.get() {
+            // Wrap: each row stops short of the copy button, as a scrolling line does.
+            w = code_view(measure, self.indent(l), self.size.get());
         }
         if let Kind::Heading(_) = l.kind
             && rel <= l.prefix
@@ -1576,14 +1579,14 @@ fn copy_button(band: NSRect, size: f64, rtl: bool) -> NSRect {
     NSRect::new(NSPoint::new(x, band.origin.y + pad), NSSize::new(w, h))
 }
 
-/// Room at the right of a scrolling code line so the copy button does not sit on the letters.
+/// Room at the right of a code line so the copy button does not sit on the letters.
 fn copy_reserve(size: f64) -> f64 {
     let w = (size * 3.2).round();
     let pad = (size * 0.35).round();
     w + pad * 2.0
 }
 
-/// Width a scrolling code line may show: the column, less the indent and the copy button.
+/// Width a code line may show: the column, less the indent and the copy button.
 fn code_view(column: f64, indent: f64, size: f64) -> f64 {
     (column - indent - copy_reserve(size)).max(8.0)
 }
@@ -6494,6 +6497,18 @@ mod tests {
         assert!(copy_reserve(size) >= band.origin.x + band.size.width - button.origin.x);
         // A line that fills the old column still has somewhere to scroll.
         assert!(code_room(false, band.size.width - copy_reserve(size), 0.0, band.size.width) > view);
+    }
+
+    #[test]
+    fn wrapping_code_stops_before_the_copy_button() {
+        use objc2_foundation::{NSPoint, NSRect, NSSize};
+        let size = 17.0;
+        let band = NSRect::new(NSPoint::new(40.0, 80.0), NSSize::new(400.0, 120.0));
+        let button = copy_button(band, size, false);
+        // Wrap uses the same reserved width as a scrolling line, so a full first row stops before Copy.
+        let view = code_view(band.size.width, 0.0, size);
+        assert!(band.origin.x + view <= button.origin.x);
+        assert!(view < band.size.width);
     }
 
     #[test]
