@@ -65,6 +65,10 @@ pub struct Page {
     focus: Cell<bool>,
     /// View > Read Only: a writable file is kept from being changed.
     readonly: Cell<bool>,
+    /// View > Reading Mode: no caret, marks never show, keys turn pages.
+    read_mode: Cell<bool>,
+    /// Show Markdown was on when reading began.
+    was_source: Cell<bool>,
     timer: RefCell<Option<Retained<NSTimer>>>,
     /// When the oldest unsaved change was made.
     since: Cell<Option<Instant>>,
@@ -1060,6 +1064,8 @@ impl Page {
                 crowded: Cell::new(false),
                 focus: Cell::new(false),
                 readonly: Cell::new(false),
+                read_mode: Cell::new(false),
+                was_source: Cell::new(false),
                 timer: RefCell::new(None),
                 since: Cell::new(None),
                 saving: Cell::new(false),
@@ -1673,7 +1679,7 @@ impl Page {
 
     fn show_lock(&self) {
         let lock = self.doc.borrow_mut().check_lock();
-        let edit = lock.is_none() && !self.readonly.get();
+        let edit = lock.is_none() && !self.readonly.get() && !self.read_mode.get();
         if self.view.isEditable() != edit {
             self.view.setEditable(edit);
             self.view.setSelectable(true);
@@ -1682,9 +1688,14 @@ impl Page {
             match lock {
                 Some(Locked::Permission) => self.show("Read only"),
                 Some(Locked::NotText) => self.show("Read only: not text in an encoding Catchword knows. File > Reopen with Encoding can try one."),
+                None if self.read_mode.get() => self.show("Reading"),
                 None if self.readonly.get() => self.show("Read only"),
-                None if self.foot.note.stringValue().to_string().starts_with("Read only") => self.show_count(),
-                None => {}
+                None => {
+                    let n = self.foot.note.stringValue().to_string();
+                    if n.starts_with("Read only") || n == "Reading" {
+                        self.show_count();
+                    }
+                }
             }
         }
     }
@@ -1700,6 +1711,29 @@ impl Page {
 
     pub fn read_only(&self) -> bool {
         self.readonly.get()
+    }
+
+    /// View > Reading Mode: read without a cursor. Nothing changes, marks never
+    /// show, and the keys turn pages.
+    pub fn set_reading(&self, on: bool) {
+        if on == self.read_mode.get() {
+            return;
+        }
+        self.read_mode.set(on);
+        if on {
+            self.was_source.set(self.view.core().source.get());
+            self.view.core().source.set(false);
+        } else if self.was_source.replace(false) {
+            self.view.core().source.set(true);
+        }
+        self.show_lock();
+        self.view.set_reading(on);
+        self.show_count();
+        self.arrange();
+    }
+
+    pub fn reading(&self) -> bool {
+        self.read_mode.get()
     }
 
     fn hold(&self, s: Stuck, why: &str) {
@@ -1926,6 +1960,12 @@ impl Page {
         if self.stuck.get().is_some() || self.note_timer.borrow().is_some() {
             return;
         }
+        if self.read_mode.get() {
+            if self.foot.note.stringValue().to_string() != "Reading" {
+                self.show("Reading");
+            }
+            return;
+        }
         if self.readonly.get() {
             if self.foot.note.stringValue().to_string() != "Read only" {
                 self.show("Read only");
@@ -1989,6 +2029,7 @@ impl Page {
                     && p.stuck.get().is_none()
                     && p.note_timer.borrow().is_none()
                     && !p.readonly.get()
+                    && !p.read_mode.get()
                 {
                     p.show(&some(n, "word"));
                 }
@@ -2314,7 +2355,15 @@ impl Page {
 
     #[cfg(feature = "dev")]
     pub fn state(&self) -> String {
-        format!("y={} note={:?} stuck={} next={:?}", self.scroll.contentView().bounds().origin.y, self.foot.note.stringValue().to_string(), self.stuck.get().is_some(), self.next.get())
+        format!(
+            "y={} note={:?} stuck={} next={:?} reading={} editable={}",
+            self.scroll.contentView().bounds().origin.y,
+            self.foot.note.stringValue().to_string(),
+            self.stuck.get().is_some(),
+            self.next.get(),
+            self.read_mode.get(),
+            self.view.isEditable()
+        )
     }
 
     #[cfg(feature = "dev")]
@@ -2464,6 +2513,7 @@ mod tests {
         assert!(!standing_count(""));
         assert!(!standing_count("Counting…"));
         assert!(!standing_count("Read only"));
+        assert!(!standing_count("Reading"));
         assert!(!standing_count("12 words, 40 characters, 3 lines"));
     }
 }

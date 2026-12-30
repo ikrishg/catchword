@@ -43,6 +43,8 @@ pub trait Host {
     fn paste_picture(&self, png: Vec<u8>);
     fn allow_web(&self);
     fn picture_menu(&self, file: Option<std::path::PathBuf>, line: usize, object: usize) -> Retained<NSMenu>;
+    /// The page moved without the text changing.
+    fn changed_view(&self) {}
 }
 
 /// Follows the name of a picture whose file is not there.
@@ -199,6 +201,8 @@ pub struct Core {
     row: RefCell<Row>,
     pub size: Cell<f64>,
     pub source: Cell<bool>,
+    /// Reading mode: no caret, marks never show, and the keys turn pages.
+    pub reading: Cell<bool>,
     /// Laid out for print, without the window's margins.
     pub paper: Cell<bool>,
     /// The paper is dark: a picture of a dark window. Print is always light.
@@ -534,6 +538,9 @@ impl Core {
 
     /// The cursor is in the line, or in the drawing it is a part of.
     fn is_active(&self, i: usize) -> bool {
+        if self.reading.get() {
+            return false;
+        }
         let p = self.parsed.borrow();
         p.lines.get(i).is_some_and(|l| l.odd) || self.active.get().is_some_and(|a| a == i || p.together(i).contains(&a))
     }
@@ -696,13 +703,13 @@ impl Core {
         let c = colors();
         let k = self.look(l, active);
         let done = matches!(l.marker, Some(Marker::Task { done: true, .. })) || l.cells.iter().any(|c| c.task == Some(true));
-        let source = self.source.get();
+        let source = self.source.get() && !self.reading.get();
         let ink = if !source && (done || matches!(l.kind, Kind::Html | Kind::Row(RowKind::Header)) || l.quote > 0 && l.alert == 0) { &c.soft } else { &c.ink };
         let f = font(k.size, k.face);
         let para = self.paragraph(
             &k,
             match l.kind {
-                _ if self.source.get() => NSWritingDirection::Natural,
+                _ if self.source.get() && !self.reading.get() => NSWritingDirection::Natural,
                 // Every cell goes its own way.
                 Kind::Row(_) if l.mixed => NSWritingDirection::Natural,
                 Kind::Row(_) => NSWritingDirection::LeftToRight,
@@ -2518,6 +2525,9 @@ define_class!(
 
         #[unsafe(method(drawInsertionPointInRect:color:turnedOn:))]
         fn draw_caret(&self, r: NSRect, color: &NSColor, on: bool) {
+            if self.ivars().reading.get() {
+                return;
+            }
             NSGraphicsContext::saveGraphicsState_class();
             if let Some(f) = self.frame_at(self.sel().location) {
                 NSBezierPath::clipRect(f);
@@ -2547,6 +2557,9 @@ define_class!(
                 return;
             }
             if let Some((ch, r)) = self.box_at(at) {
+                if self.ivars().reading.get() {
+                    return;
+                }
                 self.press(ch, r);
                 return;
             }
@@ -2609,6 +2622,9 @@ define_class!(
         #[unsafe(method(shouldChangeTextInRange:replacementString:))]
         fn may_change(&self, r: NSRange, s: Option<&NSString>) -> bool {
             let core = self.ivars();
+            if core.reading.get() {
+                return false.into();
+            }
             let lost = core.wide.get().is_some() && !core.placed.get();
             let lost = lost && !self.take_named(r);
             if lost {
@@ -2641,6 +2657,9 @@ define_class!(
         fn do_command(&self, s: objc2::runtime::Sel) {
             // SAFETY: the same call, passed on.
             let pass = |s: objc2::runtime::Sel| unsafe { msg_send![super(self), doCommandBySelector: s] };
+            if self.ivars().reading.get() && self.reading_command(s) {
+                return;
+            }
             if !self.do_long(s, pass) {
                 let name = s.name().to_bytes();
                 let step = name.starts_with(b"move") || name.starts_with(b"page");
@@ -2737,6 +2756,17 @@ define_class!(
                 h.hide_find();
                 return;
             }
+            if self.ivars().reading.get() {
+                if self.reading_key(e) {
+                    return;
+                }
+                let flags = e.modifierFlags();
+                if flags.intersects(NSEventModifierFlags::Command | NSEventModifierFlags::Control | NSEventModifierFlags::Option) {
+                    // SAFETY: the same call, passed on.
+                    unsafe { msg_send![super(self), keyDown: e] }
+                }
+                return;
+            }
             if !self.ivars().engaged.replace(true) {
                 self.start_here();
             }
@@ -2746,6 +2776,9 @@ define_class!(
 
         #[unsafe(method(insertText:replacementRange:))]
         fn insert_text(&self, s: &AnyObject, r: NSRange) {
+            if self.ivars().reading.get() {
+                return;
+            }
             let named = self.take_named(r);
             let r = if named { r } else { self.own_place(r) };
             let plain_text = s.downcast_ref::<NSString>().map(plain).or_else(|| s.downcast_ref::<NSAttributedString>().map(|a| plain(&a.string())));
@@ -3817,6 +3850,67 @@ impl TextView {
         self.ivars().engaged.set(true);
     }
 
+    /// Reading mode: no caret, marks never show, keys turn pages.
+    pub fn set_reading(&self, on: bool) {
+        self.ivars().reading.set(on);
+        if on {
+            self.ivars().active.set(None);
+            self.ivars().cell.set(None);
+            self.ivars().caret.set(None);
+        }
+        self.restyle();
+        self.setNeedsDisplay(true);
+    }
+
+    pub fn reading(&self) -> bool {
+        self.ivars().reading.get()
+    }
+
+    /// Space, Shift-Space, the arrows, and J and K move through the page.
+    fn reading_key(&self, e: &NSEvent) -> bool {
+        let flags = e.modifierFlags();
+        if flags.intersects(NSEventModifierFlags::Command | NSEventModifierFlags::Control | NSEventModifierFlags::Option) {
+            return false;
+        }
+        let shift = flags.contains(NSEventModifierFlags::Shift);
+        let chars = e.charactersIgnoringModifiers().map(|s| s.to_string()).unwrap_or_default();
+        match reading_step(e.keyCode(), &chars, shift) {
+            Some((down, whole)) => {
+                self.turn_page(down, whole);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn reading_command(&self, s: objc2::runtime::Sel) -> bool {
+        let name = s.name().to_bytes();
+        let down = matches!(name, b"moveDown:" | b"moveRight:" | b"pageDown:" | b"scrollPageDown:" | b"moveToEndOfDocument:" | b"scrollToEndOfDocument:");
+        let up = matches!(name, b"moveUp:" | b"moveLeft:" | b"pageUp:" | b"scrollPageUp:" | b"moveToBeginningOfDocument:" | b"scrollToBeginningOfDocument:");
+        if down || up {
+            let whole = name.starts_with(b"page") || name.starts_with(b"scroll") || name.starts_with(b"moveTo");
+            self.turn_page(down, whole);
+            return true;
+        }
+        name.starts_with(b"insert") || name.starts_with(b"delete")
+    }
+
+    /// Moves the page. A whole step is most of the view; a small one is a few lines.
+    pub fn turn_page(&self, down: bool, whole: bool) {
+        let Some(scroll) = self.enclosingScrollView() else { return };
+        let clip = scroll.contentView();
+        let vis = self.visibleRect();
+        let doc_h = self.frame().size.height;
+        let step = if whole { (vis.size.height - 28.0).max(vis.size.height * 0.85) } else { (self.ivars().size.get() * 3.2).max(48.0) };
+        let max = (doc_h - vis.size.height).max(0.0);
+        let y = (vis.origin.y + if down { step } else { -step }).clamp(0.0, max);
+        clip.scrollToPoint(NSPoint::new(0.0, y));
+        scroll.reflectScrolledClipView(&clip);
+        if let Some(h) = self.ivars().host() {
+            h.changed_view();
+        }
+    }
+
     /// Nothing but white space.
     pub fn is_blank(&self) -> bool {
         !self.is_long() && self.text().trim().is_empty()
@@ -4487,7 +4581,7 @@ impl TextView {
 
     fn wanted_active(&self, sel: NSRange) -> Option<usize> {
         let core = self.ivars();
-        if !core.engaged.get() || core.source.get() || !self.isEditable() {
+        if core.reading.get() || !core.engaged.get() || core.source.get() || !self.isEditable() {
             return None;
         }
         let p = core.parsed();
@@ -5086,7 +5180,7 @@ impl TextView {
             0x78 | 0x58 => false,
             _ => return,
         };
-        if !self.isEditable() {
+        if self.ivars().reading.get() || !self.isEditable() {
             NSBeep();
             return;
         }
@@ -5470,6 +5564,20 @@ pub fn tick_selector() -> objc2::runtime::Sel {
     sel!(tickLine:)
 }
 
+/// In reading mode: whether this key moves down the page, and whether it turns a whole page.
+/// Space and Shift-Space turn pages; the arrows and J and K take a smaller step.
+pub fn reading_step(code: u16, chars: &str, shift: bool) -> Option<(bool, bool)> {
+    match code {
+        49 if !shift => Some((true, true)),
+        49 if shift => Some((false, true)),
+        125 | 124 => Some((true, false)),
+        126 | 123 => Some((false, false)),
+        _ if !shift && (chars.eq_ignore_ascii_case("j")) => Some((true, false)),
+        _ if !shift && (chars.eq_ignore_ascii_case("k")) => Some((false, false)),
+        _ => None,
+    }
+}
+
 #[cfg(feature = "dev")]
 impl TextView {
     pub fn box_points(&self) -> Vec<(usize, NSPoint)> {
@@ -5516,7 +5624,7 @@ fn right_click(sel: std::ops::Range<usize>, at: usize, selected: &str) -> std::o
 
 #[cfg(test)]
 mod tests {
-    use super::{READABLE, bare_end, blank_height, body_lifts, carry, cell_at, clamp_shift, fit, reveal, right_click, snap, spread, stick_head};
+    use super::{READABLE, bare_end, blank_height, body_lifts, carry, cell_at, clamp_shift, fit, reading_step, reveal, right_click, snap, spread, stick_head};
 
     #[test]
     fn a_right_click_beside_a_line_puts_the_cursor_at_its_end() {
@@ -5680,5 +5788,20 @@ mod tests {
         // Before the first pipe, in each cell, on each pipe, and after the last.
         let at: Vec<usize> = [0, 1, 4, 5, 8, 12, 13, 14, 16].iter().map(|r| cell_at(l, *r)).collect();
         assert_eq!(at, [0, 0, 0, 1, 1, 1, 2, 2, 2]);
+    }
+
+    #[test]
+    fn reading_keys_move_through_the_page() {
+        assert_eq!(reading_step(49, " ", false), Some((true, true)));
+        assert_eq!(reading_step(49, " ", true), Some((false, true)));
+        assert_eq!(reading_step(125, "", false), Some((true, false)));
+        assert_eq!(reading_step(126, "", false), Some((false, false)));
+        assert_eq!(reading_step(124, "", false), Some((true, false)));
+        assert_eq!(reading_step(123, "", false), Some((false, false)));
+        assert_eq!(reading_step(38, "j", false), Some((true, false)));
+        assert_eq!(reading_step(40, "k", false), Some((false, false)));
+        assert_eq!(reading_step(38, "J", false), Some((true, false)));
+        assert_eq!(reading_step(0, "a", false), None);
+        assert_eq!(reading_step(38, "j", true), None);
     }
 }
