@@ -15,7 +15,7 @@
 |  | Bullet and numbered lists, nested | yes | Adding, removing or moving an item puts the numbers below it in order, in the same undo step, in nested lists and quotes too. A list keeps its start, and one written 1. 1. 1. stays so |
 |  | Task lists, ticked by a click | yes | Also in a table cell that holds nothing else. In reading mode, ticking is a setting |
 |  | Code blocks | yes |  |
-|  | Code blocks: colours by language | yes | 69 languages under 517 names, including the names GitHub accepts after the backticks; comments, strings and the language's own words |
+|  | Code blocks: colours by language | yes | 70 languages under 517 names, including the names GitHub accepts after the backticks; comments, strings and the language's own words |
 |  | Code blocks: line numbers | yes | Settings > Code; drawn beside the lines only, never part of the text or what is copied |
 |  | Code blocks: copy the contents | yes | Edit > Copy As > Code Block |
 |  | Code blocks: a copy button on the block under the pointer | yes | Copies the block, without the fences or the line numbers |

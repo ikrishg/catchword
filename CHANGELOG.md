@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- In an OCaml, ML or SML code block, `(* … *)` is a comment and `//` is not. F# still colours both `//` and `(* … *)`. Colours cover 70 languages under 517 names (#212)
 - The feature list and the change log now say that code colours cover 69 languages under 517 names, including the names GitHub accepts after the backticks (#176)
 - View > Reading Mode is Command-R. Space, Shift-Space, the arrows, J and K still move the page while reading (#173)
 - A right-click in Read Only offers Copy, and not Cut, Paste or other edits (#204)
