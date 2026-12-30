@@ -4,6 +4,7 @@
 
 - A picture shown more than once in a styled HTML export can be saved from the page, and the saved file is the picture. The export still carries the picture once (#159)
 - A PNG whose size Catchword cannot read is still carried once when a styled HTML export shows it more than once (#160)
+- File > Close All closes every Catchword window. Close and Close Window still close the current window, and an unsaved file still asks before it goes (#161)
 - VoiceOver can read the whole of a long file, including the start and the end, not only the part in the view (#42)
 - In a long file, text or a picture dropped in the view, and a spelling correction chosen there, land where the pointer is, even when the selection is scrolled out of view. Backspace still does not delete at the wrong place (#44)
 - Dragging a selection in a long file keeps loading more text and growing the selection for as long as the drag goes on, past the part that was first in the view (#41)
