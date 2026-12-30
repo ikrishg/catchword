@@ -2769,6 +2769,10 @@ define_class!(
 
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, e: &NSEvent) {
+            if self.ivars().slide.get() {
+                crate::present::clicked();
+                return;
+            }
             let core = self.ivars();
             let at = self.convertPoint_fromView(e.locationInWindow(), None);
             if self.out_of_frame(at) {
