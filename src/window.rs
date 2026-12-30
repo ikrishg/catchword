@@ -121,6 +121,7 @@ define_class!(
         #[unsafe(method(windowWillClose:))]
         fn will_close(&self, _n: &NSNotification) {
             if let Some(p) = self.page() {
+                crate::present::stop_if(&p);
                 p.last_save();
                 p.stop();
                 crate::app::closed(&p);

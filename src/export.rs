@@ -168,6 +168,58 @@ impl Page {
         doc::write_new(to, &bytes?, true)
     }
 
+    /// One slide to a page, in the look of the paper.
+    pub fn pdf_slides(&self, to: &Path) -> io::Result<()> {
+        self.view.finish_composing();
+        let slides = catchword::slides::deck(&self.view.whole().whole());
+        let info = Self::print_info();
+        let paper = info.paperSize();
+        if paper.height > paper.width {
+            info.setPaperSize(NSSize::new(paper.height, paper.width));
+        }
+        let size = info.paperSize();
+        let width = (size.width - info.leftMargin() - info.rightMargin()).max(100.0);
+        let height = (size.height - info.topMargin() - info.bottomMargin()).max(100.0);
+        let n = slides.len().max(1);
+        let mtm = self.view.mtm();
+        let holder = NSView::initWithFrame(NSView::alloc(mtm), NSRect::new(NSPoint::ZERO, NSSize::new(width, height * n as f64)));
+        holder.setAppearance(NSAppearance::appearanceNamed(unsafe { NSAppearanceNameAqua }).as_deref());
+        let mut kept = Vec::new();
+        for (i, slide) in slides.iter().enumerate() {
+            let (v, d) = crate::present::paper_slide(self, &slide.body, width, false);
+            let mut text = 18.0;
+            while v.frame().size.height > height && text > 11.0 {
+                text -= 1.0;
+                v.core().size.set(text);
+                v.restyle();
+                v.setFrameSize(NSSize::new(width, 100.0));
+                v.fit();
+            }
+            let y = (n - 1 - i) as f64 * height;
+            v.setFrameOrigin(NSPoint::new(0.0, y + (height - v.frame().size.height).max(0.0) / 2.0));
+            holder.addSubview(&v);
+            kept.push((v, d));
+        }
+        let raw = aside("pdf");
+        let url = NSURL::fileURLWithPath(&NSString::from_str(&raw.to_string_lossy()));
+        // SAFETY: the keys and values are what NSPrintInfo documents.
+        unsafe {
+            info.setJobDisposition(NSPrintSaveJob);
+            info.dictionary().setObject_forKey(&url, ProtocolObject::from_ref(NSPrintJobSavingURL));
+        }
+        let op = NSPrintOperation::printOperationWithView_printInfo(&holder, &info);
+        op.setShowsPrintPanel(false);
+        op.setShowsProgressPanel(false);
+        let made = op.runOperation();
+        let bytes = std::fs::read(&raw);
+        let _ = std::fs::remove_file(&raw);
+        drop(kept);
+        if !made {
+            return Err(io::Error::other("the slides could not be written"));
+        }
+        doc::write_new(to, &bytes?, true)
+    }
+
     /// Writes a PDF that was just made once more, with bookmarks and links.
     fn mark(&self, v: &crate::editor::TextView, raw: &NSURL, sheets: &[(NSRect, NSPoint)], info: &NSPrintInfo) -> Option<Vec<u8>> {
         // SAFETY: Foundation's and Core Foundation's types are the same objects.
@@ -355,7 +407,13 @@ impl Page {
 
     /// Asks where, then exports. `what` is an ending, or `html-plain`.
     pub fn export(&self, what: &str) {
-        let end = if what == "html-plain" { "html" } else { what };
+        let end = if what == "html-plain" {
+            "html"
+        } else if what == "pdf-slides" {
+            "pdf"
+        } else {
+            what
+        };
         let panel = NSSavePanel::savePanel(self.view.mtm());
         let own = self.path();
         let stem = if self.is_draft() { self.first_words() } else { own.file_name().unwrap_or_default().to_string_lossy().into_owned() };
@@ -385,6 +443,7 @@ impl Page {
         let mut said = format!("Exported “{name}”.");
         let done = match what {
             "pdf" => self.pdf(to),
+            "pdf-slides" => self.pdf_slides(to),
             "html" => self.html(to, true),
             "html-plain" => self.html(to, false),
             "png" => self.picture(to).map(|n| {

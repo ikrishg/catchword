@@ -1016,6 +1016,25 @@ fn step(cmd: &str, rest: &str) -> f64 {
             p.export_to(what, Path::new(to));
             println!("export {what} {:.0?}", t.elapsed());
         }
+        "present" => {
+            crate::present::start(&p);
+            println!("{}", crate::present::said());
+        }
+        "presenting" => println!("{}", crate::present::said()),
+        "nextslide" => {
+            crate::present::jump(crate::present::Step::Next);
+            println!("{}", crate::present::said());
+        }
+        "prevslide" => {
+            crate::present::jump(crate::present::Step::Prev);
+            println!("{}", crate::present::said());
+        }
+        "endpresent" => {
+            crate::present::stop();
+            println!("{}", crate::present::said());
+        }
+        "slideshot" => crate::present::shot_slide(rest),
+        "noteshot" => crate::present::shot_notes(rest),
         "import" => {
             let (a, b) = rest.split_once('|').unwrap();
             crate::export::import(Path::new(a), Path::new(b));
