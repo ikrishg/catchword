@@ -172,6 +172,79 @@ pub fn shot_slide(to: &str) {
     });
 }
 
+/// A real click on the presenting slide, for the test script.
+#[cfg(feature = "dev")]
+pub fn click_slide() {
+    let Some((window, view)) = SHOW.with_borrow(|s| s.as_ref().map(|s| (s.window.clone(), s.view.clone()))) else { return };
+    let b = view.visibleRect();
+    let at = NSPoint::new(b.origin.x + b.size.width / 2.0, b.origin.y + b.size.height / 2.0);
+    let q = view.convertPoint_toView(at, None);
+    let app = NSApplication::sharedApplication(mtm());
+    app.postEvent_atStart(&mouse(&window, NSEventType::LeftMouseUp, q), false);
+    view.mouseDown(&mouse(&window, NSEventType::LeftMouseDown, q));
+}
+
+/// A real key on the presenting stage, for the test script.
+#[cfg(feature = "dev")]
+pub fn key_slide(rest: &str) {
+    let Some((window, keys)) = SHOW.with_borrow(|s| s.as_ref().map(|s| (s.window.clone(), s.keys.clone()))) else { return };
+    let mut flags = NSEventModifierFlags::empty();
+    let mut name = "";
+    for w in rest.split_whitespace() {
+        match w {
+            "cmd" => flags |= NSEventModifierFlags::Command,
+            "opt" => flags |= NSEventModifierFlags::Option,
+            "shift" => flags |= NSEventModifierFlags::Shift,
+            "ctrl" => flags |= NSEventModifierFlags::Control,
+            k => name = k,
+        }
+    }
+    let (ch, code, fkey) = match name {
+        "left" => ('\u{F702}', 123, true),
+        "right" => ('\u{F703}', 124, true),
+        "up" => ('\u{F700}', 126, true),
+        "down" => ('\u{F701}', 125, true),
+        "escape" => ('\u{1b}', 53, false),
+        "space" => (' ', 49, false),
+        "j" => ('j', 38, false),
+        "k" => ('k', 40, false),
+        _ => panic!("no key {name}"),
+    };
+    if fkey {
+        flags |= NSEventModifierFlags::Function | if code < 127 && code > 122 { NSEventModifierFlags::NumericPad } else { NSEventModifierFlags::empty() };
+    }
+    let c = NSString::from_str(&ch.to_string());
+    let e = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+        NSEventType::KeyDown,
+        NSPoint::ZERO,
+        flags,
+        NSProcessInfo::processInfo().systemUptime(),
+        window.windowNumber(),
+        None,
+        &c,
+        &c,
+        false,
+        code,
+    );
+    keys.keyDown(&e.unwrap());
+}
+
+#[cfg(feature = "dev")]
+fn mouse(w: &NSWindow, t: NSEventType, p: NSPoint) -> Retained<NSEvent> {
+    NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+        t,
+        p,
+        NSEventModifierFlags::empty(),
+        NSProcessInfo::processInfo().systemUptime(),
+        w.windowNumber(),
+        None,
+        0,
+        1,
+        1.0,
+    )
+    .unwrap()
+}
+
 #[cfg(feature = "dev")]
 pub fn shot_notes(to: &str) {
     SHOW.with_borrow(|s| {

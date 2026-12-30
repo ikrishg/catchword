@@ -1085,6 +1085,14 @@ fn step(cmd: &str, rest: &str) -> f64 {
             println!("{}", crate::present::said());
         }
         "slideshot" => crate::present::shot_slide(rest),
+        "clickslide" => {
+            crate::present::click_slide();
+            println!("{}", crate::present::said());
+        }
+        "slidekey" => {
+            crate::present::key_slide(rest);
+            println!("{}", crate::present::said());
+        }
         "noteshot" => crate::present::shot_notes(rest),
         "import" => {
             let (a, b) = rest.split_once('|').unwrap();
