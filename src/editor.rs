@@ -2778,7 +2778,9 @@ define_class!(
             if self.copy_at(at) {
                 return;
             }
-            if self.sort_heading(at) {
+            // A heading click sorts and moves the caret; a corner drag resizes.
+            // Reading must leave the hidden insertion point and the view as they were.
+            if !self.reading() && self.sort_heading(at) {
                 return;
             }
             if let Some((ch, r)) = self.box_at(at) {
@@ -2788,7 +2790,9 @@ define_class!(
                 self.press(ch, r);
                 return;
             }
-            if let Some(h) = self.corner().filter(|h| on_corner(h, at)) {
+            if !self.reading()
+                && let Some(h) = self.corner().filter(|h| on_corner(h, at))
+            {
                 self.drag_corner(h, at);
                 return;
             }
