@@ -100,7 +100,7 @@
 |  | Word, EPUB, LaTeX and others through Pandoc | yes | If Pandoc is installed. Also OpenDocument, RTF, reStructuredText, MediaWiki, Textile and OPML |
 |  | Import through Pandoc | yes |  |
 | **The rest** |  |  |  |
-|  | VoiceOver | yes | It reads the finished text, says headings and ticks, and leaves the marks out |
+|  | VoiceOver | yes | It reads the finished text, says headings and ticks, and leaves the marks out, in a long file as well as a short one |
 |  | Input methods | yes |  |
 |  | Right-to-left text | yes | Each line goes the way of its first letter, and a table as a whole |
 |  | Very large files | partly | Opening and typing cost the same at any size, because only the part near the screen is laid out. Over 32 MB a file does not open yet. Printing, PDF and PNG lay out everything first, about 3 seconds for 1 MB and 25 for 10 MB. Selecting with the mouse reaches as far as the part that is laid out, some twenty screens; Shift-click and Select All reach everything |

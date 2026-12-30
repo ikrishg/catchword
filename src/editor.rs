@@ -1374,6 +1374,100 @@ fn hidden(st: &NSTextStorage, at: usize, run: &mut NSRange) -> isize {
     unsafe { st.attribute_atIndex_effectiveRange(hide_key(), at, run) }.and_then(|v| v.downcast::<NSNumber>().ok()).map_or(0, |n| n.as_isize())
 }
 
+/// How a character of a part that is not in the view is laid out, as if the
+/// cursor were elsewhere: marks stay hidden.
+fn hide_away(l: &Line, rel: usize, source: bool) -> isize {
+    if source || rel >= l.len {
+        return 0;
+    }
+    if rel < l.prefix || matches!(l.part, Part::Middle | Part::Last) {
+        return NOTHING;
+    }
+    if let Some(o) = l.objects.iter().find(|o| o.range.contains(&rel)) {
+        return if rel == o.range.start { if o.what == What::Break { BREAK } else { OBJECT } } else { NOTHING };
+    }
+    if l.runs.iter().any(|r| r.flags & MARK != 0 && r.range.contains(&rel)) {
+        return NOTHING;
+    }
+    match l.kind {
+        Kind::Rule | Kind::Toc | Kind::Alert(_) | Kind::Underline | Kind::Fence { .. } | Kind::Row(RowKind::Delimiter) => NOTHING,
+        Kind::Row(_) => {
+            let mut at = l.prefix;
+            for cell in &l.cells {
+                if (at..cell.inner.start).contains(&rel) || cell.task.is_some() && cell.inner.contains(&rel) || (cell.inner.end..cell.outer.end).contains(&rel) {
+                    return NOTHING;
+                }
+                if cell.outer.end < l.len && rel == cell.outer.end {
+                    return PIPE;
+                }
+                at = (cell.outer.end + 1).min(l.len);
+            }
+            if rel >= at { NOTHING } else { 0 }
+        }
+        _ => 0,
+    }
+}
+
+/// Spoken words of a parsed stretch, with the cursor treated as elsewhere.
+fn speak_parsed(p: &Parsed, text: &str, r: Range<usize>, source: bool) -> String {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let end = r.end.min(units.len());
+    let mut out: Vec<u16> = Vec::new();
+    let mut at = r.start;
+    while at < end {
+        let i = p.line_at(at);
+        let Some(l) = p.lines.get(i) else { break };
+        let start = p.starts[i];
+        if matches!(l.part, Part::Middle | Part::Last) && !source && l.full > 0 && at < start + l.full {
+            at = (start + l.full).min(end);
+            continue;
+        }
+        let rel = at.saturating_sub(start);
+        let how = hide_away(l, rel, source);
+        let mut stop = at + 1;
+        while stop < end && stop < start + l.full && hide_away(l, stop - start, source) == how {
+            stop += 1;
+        }
+        if how == 0 {
+            out.extend(units[at..stop].iter().copied());
+        } else if how == OBJECT {
+            if let Some(o) = l.objects.iter().find(|o| o.range.start == rel) {
+                match &o.what {
+                    What::Picture(q) => out.extend(format!("picture: {}", if q.alt.is_empty() { q.src.rsplit('/').next().unwrap_or_default() } else { &q.alt }).encode_utf16()),
+                    What::Emoji(e) => out.extend(e.encode_utf16()),
+                    What::Math(t, _) => out.extend(format!("maths: {t}").encode_utf16()),
+                    What::Diagram(_, t) => out.extend(format!("diagram: {t}").encode_utf16()),
+                    What::Break => {}
+                }
+            }
+        } else if how == BREAK {
+            out.push(10);
+        } else if how == PIPE {
+            out.extend(", ".encode_utf16());
+        } else if how == NOTHING && !source {
+            if l.kind == Kind::Toc && at < start + l.len {
+                out.extend("Contents".encode_utf16());
+                at = stop;
+                continue;
+            }
+            if let Kind::Heading(n) = l.kind
+                && at == start + l.prefix
+            {
+                out.extend(format!("heading {n}, ").encode_utf16());
+            }
+            let cells = l.cells.iter().filter_map(|c| c.task.map(|t| (c.inner.start + 1, t)));
+            let own = if let Some(Marker::Task { at, done }) = l.marker { Some((at, done)) } else { None };
+            for (a, done) in own.into_iter().chain(cells) {
+                if (at..stop).contains(&(start + a)) {
+                    out.extend(if done { "ticked, " } else { "not ticked, " }.encode_utf16());
+                }
+            }
+        }
+        at = stop;
+    }
+    String::from_utf16_lossy(&out)
+}
+
 define_class!(
     // SAFETY: NSTextContainer may be subclassed; no Drop is implemented.
     #[unsafe(super(NSTextContainer))]
@@ -2841,6 +2935,159 @@ define_class!(
             }
         }
 
+        #[unsafe(method(accessibilityNumberOfCharacters))]
+        fn ax_characters(&self) -> isize {
+            if self.is_long() {
+                self.units() as isize
+            } else {
+                // SAFETY: the same call, passed on.
+                unsafe { msg_send![super(self), accessibilityNumberOfCharacters] }
+            }
+        }
+
+        #[unsafe(method_id(accessibilityValue))]
+        fn ax_value(&self) -> Option<Retained<AnyObject>> {
+            if self.is_long() {
+                Some(Retained::into_super(Retained::into_super(NSString::from_str(&self.whole().whole()))))
+            } else {
+                // SAFETY: the same call, passed on.
+                unsafe { msg_send![super(self), accessibilityValue] }
+            }
+        }
+
+        #[unsafe(method_id(accessibilitySelectedText))]
+        fn ax_selected_text(&self) -> Option<Retained<NSString>> {
+            if self.is_long() {
+                let r = self.chosen();
+                let t = self.whole();
+                Some(NSString::from_str(&t.string(t.byte_of(r.start)..t.byte_of(r.end))))
+            } else {
+                // SAFETY: the same call, passed on.
+                unsafe { msg_send![super(self), accessibilitySelectedText] }
+            }
+        }
+
+        #[unsafe(method(accessibilitySelectedTextRange))]
+        fn ax_selected_range(&self) -> NSRange {
+            if self.is_long() {
+                let r = self.chosen();
+                NSRange::new(r.start, r.len())
+            } else {
+                // SAFETY: the same call, passed on.
+                unsafe { msg_send![super(self), accessibilitySelectedTextRange] }
+            }
+        }
+
+        #[unsafe(method(setAccessibilitySelectedTextRange:))]
+        fn set_ax_selected_range(&self, r: NSRange) {
+            if self.is_long() {
+                self.place_ax(r);
+            } else {
+                // SAFETY: the same call, passed on.
+                unsafe { msg_send![super(self), setAccessibilitySelectedTextRange: r] }
+            }
+        }
+
+        #[unsafe(method_id(accessibilitySelectedTextRanges))]
+        fn ax_selected_ranges(&self) -> Option<Retained<NSArray<NSValue>>> {
+            if self.is_long() {
+                let r = self.chosen();
+                // SAFETY: a range is a plain value.
+                Some(NSArray::from_retained_slice(&[unsafe { NSValue::valueWithRange(NSRange::new(r.start, r.len())) }]))
+            } else {
+                // SAFETY: the same call, passed on.
+                unsafe { msg_send![super(self), accessibilitySelectedTextRanges] }
+            }
+        }
+
+        #[unsafe(method(setAccessibilitySelectedTextRanges:))]
+        fn set_ax_selected_ranges(&self, ranges: &NSArray<NSValue>) {
+            if self.is_long() {
+                if let Some(v) = ranges.firstObject() {
+                    // SAFETY: the values are ranges.
+                    self.place_ax(unsafe { v.rangeValue() });
+                }
+            } else {
+                // SAFETY: the same call, passed on.
+                unsafe { msg_send![super(self), setAccessibilitySelectedTextRanges: ranges] }
+            }
+        }
+
+        #[unsafe(method(accessibilityVisibleCharacterRange))]
+        fn ax_visible(&self) -> NSRange {
+            if self.is_long() {
+                let r = self.in_view();
+                NSRange::new(r.start, r.len())
+            } else {
+                // SAFETY: the same call, passed on.
+                unsafe { msg_send![super(self), accessibilityVisibleCharacterRange] }
+            }
+        }
+
+        #[unsafe(method(accessibilityLineForIndex:))]
+        fn ax_line_for_index(&self, index: isize) -> isize {
+            if self.is_long() {
+                let t = self.whole();
+                let i = (index.max(0) as usize).min(t.units());
+                t.line_of(t.byte_of(i)) as isize
+            } else {
+                // SAFETY: the same call, passed on.
+                unsafe { msg_send![super(self), accessibilityLineForIndex: index] }
+            }
+        }
+
+        #[unsafe(method(accessibilityRangeForLine:))]
+        fn ax_range_for_line(&self, line: isize) -> NSRange {
+            if self.is_long() {
+                self.line_range(line)
+            } else {
+                // SAFETY: the same call, passed on.
+                unsafe { msg_send![super(self), accessibilityRangeForLine: line] }
+            }
+        }
+
+        #[unsafe(method(accessibilityRangeForIndex:))]
+        fn ax_range_for_index(&self, index: isize) -> NSRange {
+            if self.is_long() {
+                let n = self.units();
+                let i = (index.max(0) as usize).min(n.saturating_sub(1));
+                NSRange::new(i, usize::from(n > 0))
+            } else {
+                // SAFETY: the same call, passed on.
+                unsafe { msg_send![super(self), accessibilityRangeForIndex: index] }
+            }
+        }
+
+        #[unsafe(method(accessibilityInsertionPointLineNumber))]
+        fn ax_caret_line(&self) -> isize {
+            if self.is_long() {
+                let t = self.whole();
+                t.line_of(t.byte_of(self.chosen().start.min(t.units()))) as isize
+            } else {
+                // SAFETY: the same call, passed on.
+                unsafe { msg_send![super(self), accessibilityInsertionPointLineNumber] }
+            }
+        }
+
+        #[unsafe(method(accessibilityFrameForRange:))]
+        fn ax_frame_for_range(&self, r: NSRange) -> NSRect {
+            if self.is_long() {
+                let unit = self.core().here.borrow().unit;
+                let held = unit..unit + self.storage().length();
+                let end = r.location.saturating_add(r.length);
+                if r.location >= held.start && end <= held.end {
+                    let local = NSRange::new(r.location - unit, r.length);
+                    // SAFETY: the same call, passed on, with a range in the view.
+                    unsafe { msg_send![super(self), accessibilityFrameForRange: local] }
+                } else {
+                    NSRect::ZERO
+                }
+            } else {
+                // SAFETY: the same call, passed on.
+                unsafe { msg_send![super(self), accessibilityFrameForRange: r] }
+            }
+        }
+
         #[unsafe(method_id(accessibilityStringForRange:))]
         fn spoken_string(&self, r: NSRange) -> Option<Retained<NSString>> {
             Some(NSString::from_str(&self.spoken(r)))
@@ -3490,9 +3737,87 @@ impl TextView {
         self.scrollPoint(NSPoint::new(0.0, y.max(0.0)));
     }
 
+    /// The UTF-16 range of a source line in a long file.
+    fn line_range(&self, line: isize) -> NSRange {
+        let t = self.whole();
+        let line = line.max(0) as usize;
+        let Some(start) = t.line_start(line) else {
+            return NSRange::new(t.units(), 0);
+        };
+        let end = t.line_start(line + 1).unwrap_or(t.len());
+        let a = t.unit_of(start);
+        NSRange::new(a, t.unit_of(end).saturating_sub(a))
+    }
+
+    /// Moves the caret as VoiceOver asks, in the whole of a long file.
+    fn place_ax(&self, r: NSRange) {
+        let n = self.units();
+        let a = r.location.min(n);
+        let z = r.location.saturating_add(r.length).min(n);
+        self.reach(a..z);
+        self.choose(a, z);
+    }
+
     /// What VoiceOver says for a stretch of text: the words that show, and
-    /// whether a box is ticked. Hidden marks are left out.
+    /// whether a box is ticked. Hidden marks are left out. In a long file the
+    /// range is of the whole text, including what is not in the view.
     pub fn spoken(&self, r: NSRange) -> String {
+        if !self.is_long() {
+            return self.spoken_view(r);
+        }
+        let n = self.units();
+        let start = r.location.min(n);
+        let end = r.location.saturating_add(r.length).min(n);
+        if start >= end {
+            return String::new();
+        }
+        let unit = self.core().here.borrow().unit;
+        let held = unit..unit + self.storage().length();
+        let mut out = String::new();
+        if start < held.start {
+            out.push_str(&self.spoken_away(start..end.min(held.start)));
+        }
+        let a = start.max(held.start);
+        let z = end.min(held.end);
+        if a < z {
+            out.push_str(&self.spoken_view(NSRange::new(a - unit, z - a)));
+        }
+        if end > held.end {
+            out.push_str(&self.spoken_away(start.max(held.end)..end));
+        }
+        out
+    }
+
+    /// Spoken text of a stretch that is not in the view. The view is left as it is.
+    fn spoken_away(&self, mut r: Range<usize>) -> String {
+        let source = self.core().source.get();
+        let mut out = String::new();
+        while r.start < r.end {
+            let Some((text, lead, unit, until)) = self.away_window(r.start) else { break };
+            if r.start < unit || until <= r.start {
+                break;
+            }
+            let local = r.start - unit..((r.end.min(until)) - unit);
+            let parsed = parse_part(&text, &lead, crate::settings::extras());
+            out.push_str(&speak_parsed(&parsed, &text, local, source));
+            r.start = r.end.min(until);
+        }
+        out
+    }
+
+    /// A window of the whole text around a unit, with what parse needs.
+    fn away_window(&self, at: usize) -> Option<(String, String, usize, usize)> {
+        let b = self.core().book.borrow();
+        let b = b.as_ref()?;
+        let byte = b.text.byte_of(at.min(b.text.units()));
+        let window = b.around(byte, 64 << 10);
+        let text = b.text.string(window.clone());
+        let lead = b.lead(window.clone(), &text);
+        Some((text, lead, b.text.unit_of(window.start), b.text.unit_of(window.end)))
+    }
+
+    /// What VoiceOver says for a stretch of the text in the view.
+    fn spoken_view(&self, r: NSRange) -> String {
         let core = self.ivars();
         let (p, st) = (core.parsed(), self.storage());
         let end = (r.location + r.length).min(st.length());
