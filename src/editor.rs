@@ -4463,6 +4463,25 @@ impl TextView {
         self.layout().frag(self.parsed().starts[line]).origin.y + self.textContainerOrigin().y
     }
 
+    /// The foot of each parsed line, counted down from the top of the view.
+    pub fn line_feet(&self) -> Vec<f64> {
+        let (lm, p, o) = (self.layout(), self.parsed(), self.textContainerOrigin().y);
+        let n = lm.length();
+        if n == 0 {
+            return vec![0.0; p.lines.len()];
+        }
+        let lasts = p.starts.iter().skip(1).map(|s| s.saturating_sub(1)).chain([n - 1]);
+        p.starts
+            .iter()
+            .zip(lasts)
+            .map(|(&a, z)| {
+                let a = a.min(n - 1);
+                let foot = lm.frag(z.clamp(a, n - 1));
+                foot.origin.y + foot.size.height + o
+            })
+            .collect()
+    }
+
     /// Undo, or redo: the text as it was one step before or after.
     pub fn step(&self, redo: bool) -> bool {
         self.finish_composing();
