@@ -18,6 +18,7 @@ pub mod paste;
 pub mod pattern;
 pub mod pdf;
 pub mod peek;
+pub mod slides;
 pub mod snippets;
 pub mod text;
 pub mod undo;
