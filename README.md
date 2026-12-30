@@ -44,6 +44,7 @@ It makes no network calls, with two exceptions: a Markdown file you ask it to op
 | Move a line or a table row | <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>↑</kbd> <kbd>↓</kbd> |
 | Plain Markdown | <kbd>⌘</kbd> <kbd>/</kbd> |
 | Open quickly | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>O</kbd> |
+| Open from Address | <kbd>⌥</kbd> <kbd>⌘</kbd> <kbd>L</kbd> |
 | Search in Folder | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>F</kbd> |
 | Go to a heading | <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>J</kbd> |
 | Outline | <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>1</kbd> |
