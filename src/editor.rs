@@ -2957,8 +2957,8 @@ define_class!(
                 if let Some(m) = m.as_ref().filter(|_| self.in_table() && self.isEditable()) {
                     table_menu(m);
                 }
-                // Reading is not editable: Cut, Paste and other edits stay off the menu. Copy stays.
-                if let Some(m) = m.as_ref().filter(|_| self.reading()) {
+                // Read Only and Reading Mode are not editable: Cut, Paste and other edits stay off the menu. Copy stays.
+                if let Some(m) = m.as_ref().filter(|_| !self.isEditable() || self.reading()) {
                     reading_menu(m);
                 }
                 m
