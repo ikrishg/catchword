@@ -45,6 +45,10 @@ pub trait Host {
     fn picture_menu(&self, file: Option<std::path::PathBuf>, line: usize, object: usize) -> Retained<NSMenu>;
     /// The page moved without the text changing.
     fn changed_view(&self) {}
+    /// A tick may change the file: it is writable and not kept read only.
+    fn may_tick(&self) -> bool {
+        true
+    }
 }
 
 /// Follows the name of a picture whose file is not there.
@@ -203,6 +207,8 @@ pub struct Core {
     pub source: Cell<bool>,
     /// Reading mode: no caret, marks never show, and the keys turn pages.
     pub reading: Cell<bool>,
+    /// A tick in reading mode is allowed to change the one character.
+    tick_ok: Cell<bool>,
     /// Laid out for print, without the window's margins.
     pub paper: Cell<bool>,
     /// The paper is dark: a picture of a dark window. Print is always light.
@@ -2557,7 +2563,7 @@ define_class!(
                 return;
             }
             if let Some((ch, r)) = self.box_at(at) {
-                if self.ivars().reading.get() {
+                if self.reading() && !(crate::settings::on("ReadTick") && core.host().is_some_and(|h| h.may_tick())) {
                     return;
                 }
                 self.press(ch, r);
@@ -2622,8 +2628,11 @@ define_class!(
         #[unsafe(method(shouldChangeTextInRange:replacementString:))]
         fn may_change(&self, r: NSRange, s: Option<&NSString>) -> bool {
             let core = self.ivars();
-            if core.reading.get() {
+            if core.reading.get() && !core.tick_ok.get() {
                 return false.into();
+            }
+            if core.tick_ok.get() {
+                return true.into();
             }
             let lost = core.wide.get().is_some() && !core.placed.get();
             let lost = lost && !self.take_named(r);
@@ -2936,7 +2945,8 @@ define_class!(
                 Some(a) if a == sel!(copyCode:) => self.code_here().is_some(),
                 Some(a) if a == sel!(copyCSV:) => self.in_table(),
                 Some(a) if [sel!(makeLink:), sel!(newTable:), sel!(frontMatter:), sel!(pastePlain:), sel!(expandSnippet:)].contains(&a) => self.isEditable(),
-                Some(a) if [sel!(selectStyled:), sel!(tickLine:), sel!(findPattern:), sel!(findPatternNext:)].contains(&a) => true,
+                Some(a) if a == sel!(tickLine:) => self.isEditable() || (self.reading() && crate::settings::on("ReadTick")),
+                Some(a) if [sel!(selectStyled:), sel!(findPattern:), sel!(findPatternNext:)].contains(&a) => true,
                 // SAFETY: the same call, passed on.
                 _ => unsafe { msg_send![super(self), validateMenuItem: i] },
             }
@@ -4725,7 +4735,7 @@ impl TextView {
         let core = self.ivars();
         core.placed.set(true);
         // SAFETY: the range lies in the text.
-        let may = self.isEditable() && self.shouldChangeTextInRange_replacementString(r, Some(&s));
+        let may = (self.isEditable() || core.tick_ok.get()) && self.shouldChangeTextInRange_replacementString(r, Some(&s));
         core.placed.set(false);
         if !may {
             return false;
@@ -5180,7 +5190,8 @@ impl TextView {
             0x78 | 0x58 => false,
             _ => return,
         };
-        if self.ivars().reading.get() || !self.isEditable() {
+        let reading_tick = self.reading() && crate::settings::on("ReadTick") && self.ivars().host().is_some_and(|h| h.may_tick());
+        if (self.reading() && !reading_tick) || (!self.isEditable() && !reading_tick) {
             NSBeep();
             return;
         }
@@ -5190,7 +5201,17 @@ impl TextView {
             core.tick.set(Some((ch, Instant::now())));
             self.draw_tick();
         }
-        if !self.edit(NSRange::new(ch, 1), if done { "x" } else { " " }, Some(if done { "Tick" } else { "Untick" })) {
+        core.tick_ok.set(reading_tick);
+        let held = reading_tick && !self.isEditable();
+        if held {
+            self.setEditable(true);
+        }
+        let ok = self.edit(NSRange::new(ch, 1), if done { "x" } else { " " }, Some(if done { "Tick" } else { "Untick" }));
+        if held {
+            self.setEditable(false);
+        }
+        core.tick_ok.set(false);
+        if !ok {
             return;
         }
         self.close_step();

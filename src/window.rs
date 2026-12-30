@@ -740,6 +740,10 @@ impl Host for Page {
         }
         m
     }
+
+    fn may_tick(&self) -> bool {
+        !self.readonly.get() && self.doc.borrow_mut().check_lock().is_none()
+    }
 }
 
 pub fn later(seconds: f64, f: impl Fn() + 'static) -> Retained<NSTimer> {
