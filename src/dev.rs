@@ -579,6 +579,7 @@ fn step(cmd: &str, rest: &str) -> f64 {
                 "k" => ('k', 40, false),
                 "r" => ('r', 15, false),
                 "p" => ('p', 35, false),
+                "l" => ('l', 37, false),
                 _ => panic!("no key {name}"),
             };
             if fkey {
@@ -598,8 +599,8 @@ fn step(cmd: &str, rest: &str) -> f64 {
                 code,
             )
             .unwrap();
-            // Command-R and Option-Command-P are menu shortcuts, so they go through the app.
-            if (name == "r" || name == "p") && flags.contains(NSEventModifierFlags::Command) {
+            // Command-R, Option-Command-P and Option-Command-L are menu shortcuts, so they go through the app.
+            if (name == "r" || name == "p" || name == "l") && flags.contains(NSEventModifierFlags::Command) {
                 app.sendEvent(&e);
             } else {
                 v.keyDown(&e);
