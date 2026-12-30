@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- After Cut of the first word of a paragraph, the caret stays at the start of what is left, so Paste puts the words back (#216)
 - View > Present is Option-Command-P. The same shortcut starts a presentation and leaves it. Space, the arrows, J and K, and a click still move; Escape still leaves (#182)
 - While reading, Edit > Cut and Edit > Paste are unavailable. Edit > Copy still copies the selection. After leaving Reading Mode, Cut and Paste are available again on a writable file (#205)
 - In an OCaml, ML or SML code block, `(* … *)` is a comment and `//` is not. F# still colours both `//` and `(* … *)`. Colours cover 70 languages under 517 names (#212)
