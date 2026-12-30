@@ -58,6 +58,37 @@ pub enum Kind {
 
 pub const ALERTS: [&str; 5] = ["Note", "Tip", "Important", "Warning", "Caution"];
 
+/// Lines of the code block at `i`, fences left out. A fence finds the block beside it.
+pub fn code_span(p: &Parsed, i: usize) -> Option<Range<usize>> {
+    let code = |i: usize| p.lines.get(i).is_some_and(|l| matches!(l.kind, Kind::Code { .. }));
+    let i = match p.lines.get(i)?.kind {
+        Kind::Code { .. } => i,
+        Kind::Fence { open: true } => i + 1,
+        Kind::Fence { open: false } => i.checked_sub(1)?,
+        _ => return None,
+    };
+    if !code(i) {
+        return None;
+    }
+    let a = (0..=i).rev().take_while(|j| code(*j)).last()?;
+    let z = (i..p.lines.len()).take_while(|j| code(*j)).last()?;
+    Some(a..z + 1)
+}
+
+/// The contents of those lines, without the indent that belongs to the block
+/// and without the fences. Line numbers are drawn only, so they are not here.
+pub fn code_text(src: &str, p: &Parsed, span: Range<usize>) -> String {
+    let units: Vec<u16> = src.encode_utf16().collect();
+    span.map(|i| {
+        let l = &p.lines[i];
+        let a = (p.starts[i] + l.prefix).min(units.len());
+        let z = (p.starts[i] + l.len.max(l.prefix)).min(units.len());
+        String::from_utf16_lossy(&units[a..z])
+    })
+    .collect::<Vec<_>>()
+    .join("\n")
+}
+
 /// The number of a line of code in its block, from 1; none for other lines.
 /// Only drawn: the text of the file has no numbers in it.
 pub fn code_number(kinds: impl Fn(usize) -> Option<Kind>, i: usize) -> Option<usize> {
@@ -2106,6 +2137,38 @@ mod tests {
         assert_eq!(all[..6], [None, Some(1), Some(2), Some(3), Some(4), None]);
         assert_eq!(all[7..10], [None, Some(1), None]);
         assert_eq!(all[11..13], [Some(1), Some(2)]);
+    }
+
+    #[test]
+    fn a_code_block_is_copied_without_its_fences() {
+        let src = "```rust\nlet a = 1;\nlet b = 2;\n```\n";
+        let p = parse(src);
+        let span = code_span(&p, 1).expect("the first line of code");
+        assert_eq!(span, 1..3);
+        assert_eq!(code_text(src, &p, span), "let a = 1;\nlet b = 2;");
+        // A fence finds the block beside it.
+        assert_eq!(code_span(&p, 0), Some(1..3));
+        assert_eq!(code_span(&p, 3), Some(1..3));
+        // Words outside a block are not a block.
+        let p = parse("hello\n");
+        assert_eq!(code_span(&p, 0), None);
+    }
+
+    #[test]
+    fn a_code_block_in_a_list_is_copied_without_its_indent() {
+        let src = "- item\n\n  ```\n    x\n    y\n  ```\n";
+        let p = parse(src);
+        let i = p.lines.iter().position(|l| matches!(l.kind, Kind::Code { first: true, .. })).unwrap();
+        let span = code_span(&p, i).unwrap();
+        assert_eq!(code_text(src, &p, span), "  x\n  y");
+    }
+
+    #[test]
+    fn an_indented_code_block_is_copied_without_the_indent_that_makes_it_code() {
+        let src = "    y\n    z\n";
+        let p = parse(src);
+        let span = code_span(&p, 0).unwrap();
+        assert_eq!(code_text(src, &p, span), "y\nz");
     }
 
     #[test]

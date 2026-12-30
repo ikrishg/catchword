@@ -515,22 +515,14 @@ impl TextView {
     }
 
     pub fn code_here(&self) -> Option<String> {
+        self.code_of(self.core().parsed.borrow().line_at(self.selected().location))
+    }
+
+    /// The code block at a line, without its fence. Line numbers are drawn only.
+    pub fn code_of(&self, line: usize) -> Option<String> {
         let p = self.core().parsed.borrow().clone();
-        let i = p.line_at(self.selected().location);
-        let code = |i: usize| p.lines.get(i).is_some_and(|l| matches!(l.kind, Kind::Code { .. }));
-        // On a fence the block is the one next to it.
-        let i = match p.lines.get(i)?.kind {
-            Kind::Code { .. } => i,
-            Kind::Fence { open: true } => i + 1,
-            Kind::Fence { open: false } => i.checked_sub(1)?,
-            _ => return None,
-        };
-        if !code(i) {
-            return None;
-        }
-        let a = (0..=i).rev().take_while(|i| code(*i)).last()?;
-        let z = (i..p.lines.len()).take_while(|i| code(*i)).last()?;
-        Some((a..=z).map(|i| self.slice(p.starts[i] + p.lines[i].prefix..p.starts[i] + p.lines[i].len.max(p.lines[i].prefix))).collect::<Vec<_>>().join("\n"))
+        let span = catchword::markdown::code_span(&p, line)?;
+        Some(span.map(|i| self.slice(p.starts[i] + p.lines[i].prefix..p.starts[i] + p.lines[i].len.max(p.lines[i].prefix))).collect::<Vec<_>>().join("\n"))
     }
 
     /// Rich text on the pasteboard as Markdown, unless it is copied from here.

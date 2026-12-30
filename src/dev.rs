@@ -439,6 +439,38 @@ fn step(cmd: &str, rest: &str) -> f64 {
             }
         }
         "corner" => println!("corner {:?}", v.corner_at().map(|(p, size)| ((p.x.round(), p.y.round()), size))),
+        "hoveron" => {
+            let t = v.text();
+            let i = t.find(rest).unwrap();
+            let at = v.point_of(t[..i].encode_utf16().count());
+            v.scrollRectToVisible(NSRect::new(NSPoint::new(at.x - 5.0, at.y - 40.0), NSSize::new(10.0, 80.0)));
+            let q = v.convertPoint_toView(at, None);
+            v.mouseMoved(&mouse(w, NSEventType::MouseMoved, q));
+            w.displayIfNeeded();
+            println!("{}", v.copy_said());
+        }
+        "hover" => {
+            let at = NSPoint::new(n()[0], n()[1]);
+            let q = v.convertPoint_toView(at, None);
+            v.mouseMoved(&mouse(w, NSEventType::MouseMoved, q));
+            w.displayIfNeeded();
+            println!("{}", v.copy_said());
+        }
+        "leave" => {
+            v.leave_code();
+            w.displayIfNeeded();
+            println!("{}", v.copy_said());
+        }
+        "copybtn" => {
+            let Some(at) = v.copy_at_point() else {
+                println!("no copy button");
+                return 0.02;
+            };
+            click(at);
+            w.displayIfNeeded();
+            println!("{}", v.copy_said());
+        }
+        "code" => println!("{}", v.copy_said()),
         "dragcorner" => {
             // Presses the corner of the table with the cursor and lets go `dx` and `dy` from it.
             let Some((at, _)) = v.corner_at() else { return 0.0 };
@@ -1031,6 +1063,7 @@ fn step(cmd: &str, rest: &str) -> f64 {
                 "html" => crate::commands::Copy::Html,
                 "words" => crate::commands::Copy::Words,
                 "csv" => crate::commands::Copy::Csv,
+                "code" => crate::commands::Copy::Code,
                 _ => crate::commands::Copy::Usual,
             });
         }
