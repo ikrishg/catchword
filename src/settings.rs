@@ -39,6 +39,7 @@ const GROUPS: &[(&str, &[Switch])] = &[
     ),
     ("Code", &[switch(NUMBERS, "Line numbers in code blocks", false)]),
     ("Maths", &[switch(FORMULA_NUMBERS, "Number every formula block", false)]),
+    ("Reading", &[switch("ReadTick", "Tick boxes while reading", false)]),
 ];
 
 /// Numbers beside every formula that stands on its own, not only those with a
