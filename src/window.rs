@@ -68,6 +68,8 @@ pub struct Page {
     timer: RefCell<Option<Retained<NSTimer>>>,
     /// When the oldest unsaved change was made.
     since: Cell<Option<Instant>>,
+    /// A save is writing away from the window.
+    saving: Cell<bool>,
     /// Headings and links of a long file are being collected.
     reading: Cell<bool>,
     note_timer: RefCell<Option<Retained<NSTimer>>>,
@@ -1050,6 +1052,7 @@ impl Page {
                 readonly: Cell::new(false),
                 timer: RefCell::new(None),
                 since: Cell::new(None),
+                saving: Cell::new(false),
                 reading: Cell::new(false),
                 note_timer: RefCell::new(None),
                 look_timer: RefCell::new(None),
@@ -1117,7 +1120,7 @@ impl Page {
         }
         page.name();
         page.settle_folder();
-        page.view.load(&text.into());
+        page.view.load(&text);
         page.show_bar();
         page.show_lock();
         page.start_watch();
@@ -1406,13 +1409,71 @@ impl Page {
         let me = self.me.clone();
         *self.timer.borrow_mut() = Some(later(wait, move || {
             if let Some(p) = me.upgrade() {
-                p.save();
+                p.autosave();
             }
         }));
     }
 
     /// Writes the change to the file. True when nothing is left unsaved.
     pub fn save(&self) -> bool {
+        self.wait_save();
+        self.write_now()
+    }
+
+    /// Autosave: the disk work runs away from the window, so typing is not held up.
+    fn autosave(&self) {
+        if self.saving.get() {
+            self.save_in(0.2);
+            return;
+        }
+        let text = self.view.whole();
+        if self.view.composing() {
+            self.save_in(0.5);
+            return;
+        }
+        if self.stuck.get() == Some(Stuck::Failed) {
+            self.stuck.set(None);
+        }
+        if self.stuck.get().is_some() {
+            return;
+        }
+        if !self.doc.borrow().changed(&text) {
+            self.since.set(None);
+            return;
+        }
+        match self.doc.borrow_mut().prepare_save(text) {
+            Ok(Err(s)) => {
+                let _ = self.take_saved(Ok(s), false);
+            }
+            Ok(Ok(work)) => {
+                self.saving.set(true);
+                let tag = crate::app::Tag::of(self);
+                dispatch2::DispatchQueue::global_queue(dispatch2::GlobalQueueIdentifier::QualityOfService(dispatch2::DispatchQoS::Utility)).exec_async(move || {
+                    let r = work.run();
+                    let text = work.text().clone();
+                    dispatch2::DispatchQueue::main().exec_async(move || {
+                        if let Some(p) = tag.page() {
+                            p.saving.set(false);
+                            let saved = r.map(|done| p.doc.borrow_mut().finish_save(text, done));
+                            let _ = p.take_saved(saved, true);
+                        }
+                    });
+                });
+            }
+            Err(e) => {
+                let _ = self.take_saved(Err(e), false);
+            }
+        }
+    }
+
+    fn wait_save(&self) {
+        // The finish of a save is queued on the main thread, so the loop must run.
+        while self.saving.get() {
+            NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.01));
+        }
+    }
+
+    fn write_now(&self) -> bool {
         let text = self.view.whole();
         if self.view.composing() {
             self.save_in(0.5);
@@ -1430,15 +1491,23 @@ impl Page {
             return true;
         }
         let r = self.doc.borrow_mut().save(&text);
+        self.take_saved(r, failed)
+    }
+
+    fn take_saved(&self, r: std::io::Result<Saved>, failed: bool) -> bool {
         match r {
             Ok(Saved::Written | Saved::Unchanged) => {
+                let left = self.doc.borrow().changed(&self.view.whole());
+                if left {
+                    self.set_edited(true);
+                    self.save_soon(0.5);
+                    return false;
+                }
                 self.since.set(None);
                 if failed {
-                    // Why it failed before is no longer so.
                     self.show("");
                 }
-                // The full comparison is made now, and not after the next key.
-                self.doc.borrow().changed(&text);
+                self.doc.borrow().changed(&self.view.whole());
                 self.set_edited(false);
                 self.foot.mine.setHidden(true);
                 true
@@ -1471,7 +1540,7 @@ impl Page {
     pub fn look(&self) {
         // Text must not move under a pressed mouse button or an input method,
         // and a file that is still being written is not read.
-        if self.view.busy() || self.doc.borrow().settling() {
+        if self.saving.get() || self.view.busy() || self.doc.borrow().settling() {
             let me = self.me.clone();
             if let Some(t) = self.look_timer.borrow_mut().replace(later(0.2, move || {
                 if let Some(p) = me.upgrade() {

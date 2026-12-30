@@ -129,7 +129,12 @@ impl Text {
     /// Bytes that are not UTF-8 are kept, but only comparing makes sense then.
     pub fn from_bytes(b: Vec<u8>) -> Text {
         let n = b.len();
-        Text::of(cut(&Arc::new(b), 0..n))
+        Text::from_shared(Arc::new(b), 0..n)
+    }
+
+    /// A stretch of bytes that something else also holds. A copy of either is cheap.
+    pub fn from_shared(src: Arc<Vec<u8>>, r: Range<usize>) -> Text {
+        Text::of(cut(&src, r.start..r.end.min(src.len())))
     }
 
     pub fn len(&self) -> usize {

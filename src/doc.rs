@@ -3,7 +3,7 @@
 //! The rule everywhere: never replace bytes on disk that have not been seen
 //! and compared first, and never drop either side of a conflict.
 
-use crate::encoding::{Encoding, Form, detect};
+use crate::encoding::{Encoding, Form, detect, sniff};
 use crate::text::Text;
 use std::cell::RefCell;
 use std::ffi::CString;
@@ -13,6 +13,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -23,7 +24,7 @@ const RECENT: Duration = Duration::from_secs(120);
 pub struct Doc {
     path: PathBuf,
     /// The exact bytes on disk that the text in the window is based on.
-    base: Vec<u8>,
+    base: Arc<Vec<u8>>,
     /// A text that is known to be the same as `base`, which makes `dirty` quick.
     seen: RefCell<Option<Text>>,
     /// The encoding `base` is in, and whether it starts with a byte order mark.
@@ -33,7 +34,7 @@ pub struct Doc {
     /// Where versions that lost a conflict are kept.
     kept: PathBuf,
     /// What the file held before our recent saves, and when the last one was.
-    before: Option<(Vec<u8>, Instant)>,
+    before: Option<(Arc<Vec<u8>>, Instant)>,
     /// How the file looked on disk when it was last read and found to be
     /// `base`. While it still looks so, it is not read again.
     stamp: Option<Stamp>,
@@ -101,6 +102,40 @@ pub enum Saved {
     Unencodable(char),
 }
 
+/// A save that can run away from the window. The text is a cheap copy.
+pub struct SaveWork {
+    path: PathBuf,
+    kept: PathBuf,
+    base: Arc<Vec<u8>>,
+    form: Form,
+    text: Text,
+}
+
+impl SaveWork {
+    pub fn text(&self) -> &Text {
+        &self.text
+    }
+
+    /// Reads, compares, encodes and writes. The window can go on changing meanwhile.
+    pub fn run(&self) -> io::Result<Result<Vec<u8>, Saved>> {
+        match read(&self.path) {
+            Ok(d) if d == *self.base => {}
+            Ok(_) => return Ok(Err(Saved::DiskChanged)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Err(Saved::Missing)),
+            Err(e) => return Err(e),
+        }
+        let new = match encode_as(self.form, &self.text) {
+            Ok(b) => b,
+            Err(c) if c == '\u{FFFD}' && self.form.is_utf8() => return Err(io::Error::new(io::ErrorKind::OutOfMemory, "not enough memory")),
+            Err(c) => return Ok(Err(Saved::Unencodable(c))),
+        };
+        match write_to(&self.path, &self.kept, &new, &self.base)? {
+            Wrote::Done => Ok(Ok(new)),
+            Wrote::DiskChanged | Wrote::Displaced(_) | Wrote::NoCopy => Ok(Err(Saved::DiskChanged)),
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Change {
     None,
@@ -128,15 +163,18 @@ enum Wrote {
 }
 
 impl Doc {
-    pub fn open(path: &Path, kept: &Path) -> io::Result<(Doc, String)> {
+    pub fn open(path: &Path, kept: &Path) -> io::Result<(Doc, Text)> {
         // Saving replaces the real file, not a link that points to it.
         let path = fs::canonicalize(path)?;
-        let (base, stamp) = read_stamped(&path)?;
-        let (form, text, locked) = match detect(&base) {
-            Some((f, t)) => (f, t, None),
-            None => (Form::UTF8, String::from_utf8_lossy(&base).into_owned(), Some(Locked::NotText)),
+        let (bytes, stamp) = read_stamped(&path)?;
+        let base = Arc::new(bytes);
+        let (form, text, locked) = match sniff(&base) {
+            Some(f) if f.is_utf8() => (f, Text::from_shared(base.clone(), f.head()..base.len()), None),
+            Some(f) => (f, Text::from(f.decode(&base).unwrap_or_default()), None),
+            None => (Form::UTF8, Text::from_bytes(String::from_utf8_lossy(&base).into_owned().into_bytes()), Some(Locked::NotText)),
         };
-        let mut doc = Doc { path, form, seen: RefCell::new(None), crlf: crlf(&text), base, locked, kept: kept.to_owned(), before: None, stamp };
+        let crlf = crlf_text(&text);
+        let mut doc = Doc { path, form, seen: RefCell::new(None), crlf, base, locked, kept: kept.to_owned(), before: None, stamp };
         doc.check_lock();
         Ok((doc, text))
     }
@@ -189,15 +227,7 @@ impl Doc {
     /// The bytes for the disk, or the first letter the encoding can't hold.
     /// UTF-8 is copied once from the text's pieces.
     fn encode(&self, text: &Text) -> Result<Vec<u8>, char> {
-        if !self.form.is_utf8() {
-            return self.form.encode(&text.whole());
-        }
-        let mut v = Vec::with_capacity(text.len() + 3);
-        v.extend_from_slice(&self.form.encode("")?);
-        for p in text.pieces() {
-            v.extend_from_slice(p);
-        }
-        Ok(v)
+        encode_as(self.form, text)
     }
 
     /// For a copy that is only kept: in UTF-8 when the encoding can't hold
@@ -217,10 +247,10 @@ impl Doc {
         self.stamp.is_some() && fs::metadata(&self.path).ok().map(|m| Stamp::of(&m)) == self.stamp
     }
 
-    fn set_base(&mut self, b: Vec<u8>) -> Vec<u8> {
+    fn set_base(&mut self, b: Vec<u8>) -> Arc<Vec<u8>> {
         self.seen.take();
         self.stamp = None;
-        std::mem::replace(&mut self.base, b)
+        std::mem::replace(&mut self.base, Arc::new(b))
     }
 
     /// `dirty`, for a text of any length after every key: what it shares with
@@ -236,7 +266,7 @@ impl Doc {
         if let Some(t) = &*self.seen.borrow() {
             return t != text;
         }
-        let same = if self.form.is_utf8() { self.base.get(head..).is_some_and(|b| *text == *b) } else { self.encode(text).is_ok_and(|b| b == self.base) };
+        let same = if self.form.is_utf8() { self.base.get(head..).is_some_and(|b| *text == *b) } else { self.encode(text).is_ok_and(|b| b == *self.base) };
         if same {
             *self.seen.borrow_mut() = Some(text.clone());
         }
@@ -248,7 +278,7 @@ impl Doc {
             return false;
         }
         if !self.form.is_utf8() {
-            return self.form.encode(text).ok().as_ref() != Some(&self.base);
+            return self.form.encode(text).ok().as_deref() != Some(self.base.as_slice());
         }
         self.base.get(self.form.head()..) != Some(text.as_bytes())
     }
@@ -264,7 +294,7 @@ impl Doc {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Change::Missing),
             Err(e) => return Err(e),
         };
-        if disk == self.base {
+        if disk == *self.base {
             self.stamp = stamp;
             return Ok(Change::None);
         }
@@ -309,7 +339,7 @@ impl Doc {
     pub fn settling(&self) -> bool {
         let Ok(m) = fs::metadata(&self.path) else { return false };
         let age = m.modified().ok().and_then(|t| t.elapsed().ok()).unwrap_or(Duration::MAX);
-        settling_by(m.len(), self.base.len(), age).unwrap_or_else(|| read(&self.path).is_ok_and(|d| d != self.base))
+        settling_by(m.len(), self.base.len(), age).unwrap_or_else(|| read(&self.path).is_ok_and(|d| d != *self.base))
     }
 
     /// New bytes from the disk, and the encoding they are now in.
@@ -350,72 +380,47 @@ impl Doc {
 
     pub fn save(&mut self, text: impl Into<Text>) -> io::Result<Saved> {
         let text = text.into();
-        if self.locked == Some(Locked::NotText) {
-            return Ok(Saved::Locked);
-        }
-        // An early answer only: the swap compares again what it replaces.
-        if !self.unmoved() {
-            match read(&self.path) {
-                Ok(d) if d == self.base => {}
-                Ok(_) => return Ok(Saved::DiskChanged),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Saved::Missing),
-                Err(e) => return Err(e),
-            }
-        }
-        if !self.changed(&text) {
-            return Ok(Saved::Unchanged);
-        }
-        if self.check_lock().is_some() {
-            return Ok(Saved::Locked);
-        }
-        let new = match self.encode(&text) {
-            Ok(b) => b,
-            Err(c) => return Ok(Saved::Unencodable(c)),
-        };
-        match self.write(&new)? {
-            Wrote::Done => {
-                let old = self.set_base(new);
-                *self.seen.borrow_mut() = Some(text);
-                let first = self.before.take().filter(|(_, at)| at.elapsed() < RECENT).map_or(old, |(b, _)| b);
-                self.before = Some((first, Instant::now()));
-                Ok(Saved::Written)
-            }
-            Wrote::DiskChanged | Wrote::Displaced(_) | Wrote::NoCopy => {
-                // The stamp said the file was as it was, and it was not.
-                self.stamp = None;
-                Ok(Saved::DiskChanged)
+        match self.prepare_save(text.clone())? {
+            Err(s) => Ok(s),
+            Ok(work) => {
+                let r = work.run()?;
+                Ok(self.finish_save(text, r))
             }
         }
     }
 
-    fn write(&self, new: &[u8]) -> io::Result<Wrote> {
-        let meta = fs::metadata(&self.path)?;
-        // A new file in its place would cut hard links and change the owner.
-        // SAFETY: geteuid takes nothing and cannot fail.
-        let own = meta.uid() == unsafe { libc::geteuid() };
-        if meta.nlink() == 1 && own {
-            match swap_in(&self.path, new, &self.base) {
-                Ok(Wrote::Displaced(old)) => {
-                    // Deleted only once the copy is safe.
-                    self.keep(&read(&old)?)?;
-                    let _ = fs::remove_file(old);
-                    return Ok(Wrote::DiskChanged);
-                }
-                Ok(Wrote::NoCopy) => {}
-                // The folder does not allow new files, but the file may still be writable.
-                Err(e) if matches!(e.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem) => {}
-                r => return r,
-            }
+    /// What can be known without writing: locked, unchanged, or work for `SaveWork::run`.
+    pub fn prepare_save(&mut self, text: impl Into<Text>) -> io::Result<Result<SaveWork, Saved>> {
+        let text = text.into();
+        if self.locked == Some(Locked::NotText) {
+            return Ok(Err(Saved::Locked));
         }
-        // Writing in place can be cut short, so both versions go somewhere safe first.
-        let copies = [self.keep(&self.base)?, self.keep(new)?];
-        let r = in_place(&self.path, new, &self.base);
-        if r.is_ok() {
-            for c in copies {
-                let _ = fs::remove_file(c);
-            }
+        if !self.changed(&text) {
+            return Ok(Err(Saved::Unchanged));
         }
-        r
+        if self.check_lock().is_some() {
+            return Ok(Err(Saved::Locked));
+        }
+        Ok(Ok(SaveWork { path: self.path.clone(), kept: self.kept.clone(), base: self.base.clone(), form: self.form, text }))
+    }
+
+    /// Takes in the result of `SaveWork::run`.
+    pub fn finish_save(&mut self, text: Text, result: Result<Vec<u8>, Saved>) -> Saved {
+        match result {
+            Ok(new) => {
+                let old = self.set_base(new);
+                *self.seen.borrow_mut() = Some(text);
+                let first = self.before.take().filter(|(_, at)| at.elapsed() < RECENT).map_or(old, |(b, _)| b);
+                self.before = Some((first, Instant::now()));
+                Saved::Written
+            }
+            Err(Saved::DiskChanged) => {
+                // The stamp said the file was as it was, and it was not.
+                self.stamp = None;
+                Saved::DiskChanged
+            }
+            Err(s) => s,
+        }
     }
 
     /// The window's text wins. What was on disk is kept. A deleted file is written again.
@@ -426,7 +431,7 @@ impl Doc {
         }
         match read(&self.path) {
             Ok(disk) => {
-                if disk != self.base {
+                if disk != *self.base {
                     self.keep(&disk)?;
                 }
                 // The person chose the window's text, so its BOM stays as it was.
@@ -512,22 +517,7 @@ impl Doc {
 
     /// Puts a copy in the kept folder and returns where.
     pub fn keep(&self, bytes: &[u8]) -> io::Result<PathBuf> {
-        fs::create_dir_all(&self.kept)?;
-        let stem = self.path.file_stem().unwrap_or_default().to_string_lossy();
-        let ext = self.path.extension().map_or("md".into(), |e| e.to_string_lossy());
-        for n in 0..1000 {
-            let p = self.kept.join(format!("{stem} {}-{n}.{ext}", stamp()));
-            match OpenOptions::new().write(true).create_new(true).mode(0o600).open(&p) {
-                Ok(mut f) => {
-                    f.write_all(bytes)?;
-                    f.sync_all()?;
-                    return Ok(p);
-                }
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(e),
-            }
-        }
-        Err(io::Error::other("no free name in the kept folder"))
+        keep_in(&self.kept, &self.path, bytes)
     }
 
     pub fn keep_text(&self, text: impl Into<Text>) -> io::Result<PathBuf> {
@@ -629,8 +619,90 @@ fn stamp() -> u128 {
 
 /// Whether most of the text's lines end in CR LF.
 fn crlf(text: &str) -> bool {
-    let lines = text.matches('\n').count();
-    lines > 0 && text.matches("\r\n").count() * 2 > lines
+    crlf_bytes(text.as_bytes())
+}
+
+fn crlf_text(text: &Text) -> bool {
+    let (mut lines, mut crlf, mut prev) = (0usize, 0usize, 0u8);
+    for p in text.pieces() {
+        for &b in p {
+            if b == b'\n' {
+                lines += 1;
+                if prev == b'\r' {
+                    crlf += 1;
+                }
+            }
+            prev = b;
+        }
+    }
+    lines > 0 && crlf * 2 > lines
+}
+
+fn crlf_bytes(text: &[u8]) -> bool {
+    let lines = text.iter().filter(|&&b| b == b'\n').count();
+    let n = text.windows(2).filter(|w| *w == b"\r\n").count();
+    lines > 0 && n * 2 > lines
+}
+
+fn encode_as(form: Form, text: &Text) -> Result<Vec<u8>, char> {
+    if !form.is_utf8() {
+        return form.encode(&text.whole());
+    }
+    let mut v = Vec::new();
+    if v.try_reserve(text.len() + 3).is_err() {
+        return Err('\u{FFFD}');
+    }
+    v.extend_from_slice(&form.encode("")?);
+    for p in text.pieces() {
+        v.extend_from_slice(p);
+    }
+    Ok(v)
+}
+
+fn keep_in(kept: &Path, path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
+    fs::create_dir_all(kept)?;
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let ext = path.extension().map_or("md".into(), |e| e.to_string_lossy());
+    for n in 0..1000 {
+        let p = kept.join(format!("{stem} {}-{n}.{ext}", stamp()));
+        match OpenOptions::new().write(true).create_new(true).mode(0o600).open(&p) {
+            Ok(mut f) => {
+                f.write_all(bytes)?;
+                f.sync_all()?;
+                return Ok(p);
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::other("no free name in the kept folder"))
+}
+
+fn write_to(path: &Path, kept: &Path, new: &[u8], base: &[u8]) -> io::Result<Wrote> {
+    let meta = fs::metadata(path)?;
+    // A new file in its place would cut hard links and change the owner.
+    // SAFETY: geteuid takes nothing and cannot fail.
+    let own = meta.uid() == unsafe { libc::geteuid() };
+    if meta.nlink() == 1 && own {
+        match swap_in(path, new, base) {
+            Ok(Wrote::Displaced(old)) => {
+                keep_in(kept, path, &read(&old)?)?;
+                let _ = fs::remove_file(old);
+                return Ok(Wrote::DiskChanged);
+            }
+            Ok(Wrote::NoCopy) => {}
+            Err(e) if matches!(e.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem) => {}
+            r => return r,
+        }
+    }
+    let copies = [keep_in(kept, path, base)?, keep_in(kept, path, new)?];
+    let r = in_place(path, new, base);
+    if r.is_ok() {
+        for c in copies {
+            let _ = fs::remove_file(c);
+        }
+    }
+    r
 }
 
 fn read(path: &Path) -> io::Result<Vec<u8>> {
@@ -793,7 +865,8 @@ mod tests {
             p
         }
         fn open(&self, p: &Path) -> (Doc, String) {
-            Doc::open(p, &self.0.join("kept")).unwrap()
+            let (doc, text) = Doc::open(p, &self.0.join("kept")).unwrap();
+            (doc, text.whole())
         }
         fn kept(&self) -> Vec<Vec<u8>> {
             fs::read_dir(self.0.join("kept")).map_or(vec![], |d| d.map(|e| fs::read(e.unwrap().path()).unwrap()).collect())

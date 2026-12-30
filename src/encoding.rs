@@ -85,6 +85,15 @@ impl Form {
         self.enc == Encoding::Utf8
     }
 
+    /// True when these bytes are text in this encoding that would be written back the same.
+    pub fn holds(self, bytes: &[u8]) -> bool {
+        let Some(body) = bytes.strip_prefix(&self.enc.bom()[..self.head()]) else { return false };
+        match self.enc {
+            Encoding::Utf8 => std::str::from_utf8(body).is_ok(),
+            _ => self.decode(bytes).is_some(),
+        }
+    }
+
     /// The text in these bytes, only if writing it back gives the same bytes.
     pub fn decode(self, bytes: &[u8]) -> Option<String> {
         let body = bytes.strip_prefix(&self.enc.bom()[..self.head()])?;
@@ -128,13 +137,13 @@ impl Form {
     }
 }
 
-/// The encoding these bytes are most likely in, and their text; `None` when
-/// none of them reads them as text that would be written back the same.
-pub fn detect(bytes: &[u8]) -> Option<(Form, String)> {
+/// The encoding these bytes are most likely in; `None` when none of them
+/// reads them as text that would be written back the same.
+pub fn sniff(bytes: &[u8]) -> Option<Form> {
     for e in [Encoding::Utf8, Encoding::Utf16Le, Encoding::Utf16Be] {
         if bytes.starts_with(e.bom()) {
             let f = Form { enc: e, bom: true };
-            return f.decode(bytes).map(|t| (f, t));
+            return f.holds(bytes).then_some(f);
         }
     }
     // The guess is made from the start of the file, and the whole file is
@@ -143,12 +152,12 @@ pub fn detect(bytes: &[u8]) -> Option<(Form, String)> {
     let sample = &bytes[..bytes.len().min(SAMPLE)];
     if let Some(e) = utf16_without_mark(&sample[..sample.len() & !1]) {
         let f = Form { enc: e, bom: false };
-        if let Some(t) = f.decode(bytes) {
-            return Some((f, t));
+        if f.holds(bytes) {
+            return Some(f);
         }
     }
-    if let Ok(t) = std::str::from_utf8(bytes) {
-        return Some((Form::UTF8, t.to_owned()));
+    if std::str::from_utf8(bytes).is_ok() {
+        return Some(Form::UTF8);
     }
     // Other files with a zero byte are not text.
     if memchr::memchr(0, bytes).is_some() {
@@ -170,8 +179,8 @@ pub fn detect(bytes: &[u8]) -> Option<(Form, String)> {
     ranked.sort_by_key(|&(s, _)| std::cmp::Reverse(s));
     for (_, e) in ranked {
         let f = Form { enc: e, bom: false };
-        if let Some(t) = f.decode(bytes) {
-            return Some((f, t));
+        if f.holds(bytes) {
+            return Some(f);
         }
         // A letter cut off at the end is not another encoding: opening it as
         // Windows-1252 would mix encodings on the next save.
@@ -180,6 +189,13 @@ pub fn detect(bytes: &[u8]) -> Option<(Form, String)> {
         }
     }
     None
+}
+
+/// The encoding these bytes are most likely in, and their text; `None` when
+/// none of them reads them as text that would be written back the same.
+pub fn detect(bytes: &[u8]) -> Option<(Form, String)> {
+    let f = sniff(bytes)?;
+    f.decode(bytes).map(|t| (f, t))
 }
 
 /// The bytes if they decode, or the longest prefix that does after a letter
