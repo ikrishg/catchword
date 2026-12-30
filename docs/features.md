@@ -95,7 +95,7 @@
 |  | Print | yes |  |
 |  | Choose margins, header and footer for a PDF | not yet | It takes the paper from Page Setup |
 |  | PDF, with bookmarks | yes | Links work as well |
-|  | HTML, styled and plain | yes | A styled page carries its pictures, whatever their size; a picture shown more than once is carried once and can still be saved from the page; scripts in the text are not run |
+|  | HTML, styled and plain | yes | A styled page carries its pictures, whatever their size; a picture shown more than once is carried once, even when its size cannot be read, and can still be saved from the page; scripts in the text are not run |
 |  | Picture of the page | yes | PNG. A page too long for one picture becomes several, numbered in order and cut between blocks where it can be |
 |  | Word, EPUB, LaTeX and others through Pandoc | yes | If Pandoc is installed. Also OpenDocument, RTF, reStructuredText, MediaWiki, Textile and OPML |
 |  | Import through Pandoc | yes |  |
