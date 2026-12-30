@@ -85,6 +85,7 @@
 |  | Focus mode | yes | F8; on most keyboards with fn |
 |  | Read only | yes | View > Read Only keeps a writable file from being changed; the foot says Read only |
 |  | Reading mode | yes | View > Reading Mode: no cursor, marks never show, and Space, Shift-Space, the arrows, J and K move through the page. Settings > Reading can open files this way, allow ticking a box, and show how far you are and the minutes left |
+|  | Highlights, notes and bookmarks | yes | Select a passage and choose Edit > Highlight, Add Note or Bookmark. The Markdown file is not changed. They stay on this Mac, follow the words after an edit, and follow a rename or a move; if the words are gone, the mark says it lost its place. View > Marks lists them in a popover, the same kind of place as the outline. File > Export > Marks as Markdown writes them out |
 |  | Full screen | yes |  |
 |  | Zoom | yes | As text size |
 |  | Always on top | yes | View, Keep on Top |

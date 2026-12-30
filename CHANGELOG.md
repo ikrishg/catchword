@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Highlights, notes and bookmarks: select a passage and choose Edit > Highlight, Add Note or Bookmark. The Markdown file is not changed. They stay on this Mac, follow the words after an edit, and follow a rename or a move; if the words are gone, the mark says it lost its place. View > Marks lists them in a popover. File > Export > Marks as Markdown writes them out (#35)
 - Code blocks: a copy button appears on the block under the pointer and copies the block, without the fences or the line numbers. Settings > Code > Long lines in code blocks scroll lets a long line scroll sideways in the block instead of wrapping; the page itself never scrolls sideways (#9)
 - View > Reading Mode reads without a cursor: nothing changes by accident, marks never show, and Space, Shift-Space, the arrows, J and K move through the page. Settings > Reading can open files this way, let a box be ticked, and show how far you are and the minutes left (#22)
 - Find and replace take regular expressions in the open file and in Search in Folder. Case, Whole Words and Regex are switches on the Find overlay and on the Search in Folder panel. `$1`, `${name}` and `$0` put groups in the replacement. A pattern that is not valid is told in words, and none can freeze the app (#10)
