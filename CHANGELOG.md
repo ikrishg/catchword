@@ -3,6 +3,7 @@
 ## Unreleased
 
 - A click while reading does not move the insertion point, so leaving Reading Mode keeps marks hidden unless the caret or selection is already on that span (#172)
+- A table row whose first cell is empty is the same height as the other rows, before and after a view sort (#166)
 - Highlights, notes and bookmarks: select a passage and choose Edit > Highlight, Add Note or Bookmark. The Markdown file is not changed. They stay on this Mac, follow the words after an edit, and follow a rename or a move; if the words are gone, the mark says it lost its place. View > Marks lists them in a popover. File > Export > Marks as Markdown writes them out (#35)
 - A bookmark on a heading shows the heading as it is read, without the hidden marks. The Markdown file is not changed (#187)
 - A highlight, note or bookmark can be taken off from the list or from the passage. Edit > Remove Mark takes off the mark on the caret or selection. The Markdown file is not changed (#188)
