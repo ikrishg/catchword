@@ -325,6 +325,7 @@ pub fn settings_changed() {
     crate::settings::reread();
     for p in pages() {
         p.view.reread();
+        p.show_count();
         p.arrange();
     }
 }
