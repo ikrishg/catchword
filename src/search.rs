@@ -341,6 +341,7 @@ impl Search {
         self.look();
     }
 
+    #[cfg(feature = "dev")]
     fn mark_how(&self) {
         let i = self.ivars();
         let how = i.how.get();
