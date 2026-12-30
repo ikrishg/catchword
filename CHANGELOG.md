@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A right-click in Read Only offers Copy, and not Cut, Paste or other edits (#204)
 - A second click on a table heading draws the rows in reverse order, each in its place, and the paragraph after the table stays below it. The file is not changed (#199)
 - A right-click while reading offers Copy, and not Cut, Paste or other edits (#193)
 - While presenting, a click on the slide goes to the next slide, and a click on the last slide stays there. Space, the arrows, J and K still move, and Escape still leaves (#183)
