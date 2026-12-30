@@ -251,6 +251,22 @@ fn step(cmd: &str, rest: &str) -> f64 {
             println!("opened in {:.0?}", t.elapsed());
             return 0.1;
         }
+        "openurl" => {
+            crate::fromweb::open_pasted(rest);
+            return 0.1;
+        }
+        "agree" => {
+            crate::fromweb::answer(true);
+            return 0.2;
+        }
+        "refuse" => {
+            crate::fromweb::answer(false);
+            return 0.05;
+        }
+        "askshot" => {
+            crate::fromweb::shot(rest);
+            return 0.05;
+        }
         "each" => {
             each(Path::new(rest));
             return 0.02;
@@ -1160,7 +1176,7 @@ fn step(cmd: &str, rest: &str) -> f64 {
             let size = v.typingAttributes().objectForKey(unsafe { NSFontAttributeName }).and_then(|f| f.downcast::<NSFont>().ok()).map_or(0.0, |f| f.pointSize());
             println!("caret {} end={end} line y={} h={} typing font {size}", s.location, r.origin.y, r.size.height);
         }
-        "state" => println!("{} edited={} editable={}", p.state(), w.isDocumentEdited(), v.isEditable()),
+        "state" => println!("{} edited={} editable={} reading={}", p.state(), w.isDocumentEdited(), v.isEditable(), p.reading()),
         "same" => println!("same as {rest}: {}", std::fs::read(rest).unwrap() == v.whole().whole().as_bytes()),
         "id" => println!("window {}", w.windowNumber()),
         "table" => println!("{}", v.table_said()),
