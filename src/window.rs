@@ -2251,7 +2251,7 @@ fn reason(e: &std::io::Error) -> String {
     match e.kind() {
         PermissionDenied => "Catchword isn’t allowed to use this folder".into(),
         StorageFull => "The disk is full".into(),
-        FileTooLarge => "It is larger than 32 MB".into(),
+        OutOfMemory => "There is not enough memory".into(),
         NotFound => "It isn’t there any more".into(),
         InvalidInput => "It isn’t a text file".into(),
         _ => e.to_string(),
