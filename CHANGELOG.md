@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- After Cut of the first word of a list item or a quote, the caret stays at the start of what is left, so Paste puts the words back (#221)
 - View > Present continues a section that is taller than the screen on the next slide, cut between blocks where it can be. File > Export > Slides as PDF does the same for the page, at a normal size, instead of shrinking the type (#184)
 - File > Open from Address… is Option-Command-L. It still asks before it fetches (#189)
 - When a long line in a code block scrolls, the copy button stays clear of the letters. Copy still copies the block, without the fences or the line numbers (#175)
