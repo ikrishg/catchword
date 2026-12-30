@@ -3211,6 +3211,11 @@ define_class!(
                 Some(a) if [sel!(makeLink:), sel!(newTable:), sel!(frontMatter:), sel!(pastePlain:), sel!(expandSnippet:)].contains(&a) => self.isEditable(),
                 Some(a) if a == sel!(tickLine:) => self.isEditable() || (self.reading() && crate::settings::on("ReadTick")),
                 Some(a) if [sel!(selectStyled:), sel!(findPattern:), sel!(findPatternNext:)].contains(&a) => true,
+                // Reading Mode and Read Only are not editable: Cut and Paste stay unavailable. Copy still goes to super.
+                Some(a) if a == sel!(cut:) || a == sel!(paste:) => {
+                    // SAFETY: the same call, passed on.
+                    self.isEditable() && unsafe { msg_send![super(self), validateMenuItem: i] }
+                }
                 // SAFETY: the same call, passed on.
                 _ => unsafe { msg_send![super(self), validateMenuItem: i] },
             }
