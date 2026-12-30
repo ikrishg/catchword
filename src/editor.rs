@@ -2957,6 +2957,10 @@ define_class!(
                 if let Some(m) = m.as_ref().filter(|_| self.in_table() && self.isEditable()) {
                     table_menu(m);
                 }
+                // Reading is not editable: Cut, Paste and other edits stay off the menu. Copy stays.
+                if let Some(m) = m.as_ref().filter(|_| self.reading()) {
+                    reading_menu(m);
+                }
                 m
             })
         }
@@ -6135,6 +6139,74 @@ impl TextView {
 fn right_click(sel: std::ops::Range<usize>, at: usize, selected: &str) -> std::ops::Range<usize> {
     let breaks = selected.chars().all(|c| matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}'));
     if !sel.is_empty() && !breaks && (sel.start..=sel.end).contains(&at) { sel } else { at..at }
+}
+
+/// Commands on the text view's menu that would change the file or how it is written.
+fn reading_edit(item: &NSMenuItem) -> bool {
+    let Some(a) = item.action() else { return false };
+    [
+        sel!(cut:),
+        sel!(paste:),
+        sel!(pasteAsPlainText:),
+        sel!(pasteAsRichText:),
+        sel!(delete:),
+        sel!(showWritingTools:),
+        sel!(showGuessPanel:),
+        sel!(checkSpelling:),
+        sel!(toggleContinuousSpellChecking:),
+        sel!(toggleGrammarChecking:),
+        sel!(toggleAutomaticSpellingCorrection:),
+        sel!(replaceQuotesInSelection:),
+        sel!(replaceDashesInSelection:),
+        sel!(replaceTextInSelection:),
+        sel!(orderFrontSubstitutionsPanel:),
+        sel!(toggleSmartInsertDelete:),
+        sel!(toggleAutomaticQuoteSubstitution:),
+        sel!(toggleAutomaticDashSubstitution:),
+        sel!(toggleAutomaticLinkDetection:),
+        sel!(toggleAutomaticDataDetection:),
+        sel!(toggleAutomaticTextReplacement:),
+        sel!(uppercaseWord:),
+        sel!(lowercaseWord:),
+        sel!(capitalizeWord:),
+    ]
+    .contains(&a)
+}
+
+fn menu_has_command(m: &NSMenu) -> bool {
+    (0..m.numberOfItems()).any(|i| m.itemAtIndex(i).is_some_and(|item| !item.isSeparatorItem()))
+}
+
+/// Drops leading, trailing and doubled separators after edits have been taken off.
+fn tidy_menu(m: &NSMenu) {
+    let mut i = m.numberOfItems();
+    while i > 0 {
+        i -= 1;
+        let sep = m.itemAtIndex(i).is_some_and(|item| item.isSeparatorItem());
+        let prev_sep = i == 0 || m.itemAtIndex(i - 1).is_some_and(|item| item.isSeparatorItem());
+        let last = i + 1 == m.numberOfItems();
+        if sep && (prev_sep || last) {
+            m.removeItemAtIndex(i);
+        }
+    }
+}
+
+/// While reading, the context menu keeps Copy and commands that do not change the file.
+fn reading_menu(m: &NSMenu) {
+    let mut i = m.numberOfItems();
+    while i > 0 {
+        i -= 1;
+        let Some(item) = m.itemAtIndex(i) else { continue };
+        if let Some(sub) = item.submenu() {
+            reading_menu(&sub);
+            if !menu_has_command(&sub) {
+                m.removeItemAtIndex(i);
+            }
+        } else if reading_edit(&item) {
+            m.removeItemAtIndex(i);
+        }
+    }
+    tidy_menu(m);
 }
 
 #[cfg(test)]
