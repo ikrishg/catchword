@@ -6060,7 +6060,7 @@ impl TextView {
         }
         let dir = core.folder.borrow().clone();
         let home = std::path::PathBuf::from(NSHomeDirectory().to_string());
-        let notes = catchword::wiki::dest(&link).and_then(|_| crate::app::wiki_scope(&dir, false));
+        let notes = catchword::wiki::dest(&link).and_then(|_| crate::app::wiki_scope(&dir, 30));
         let to = target_in(&link, &dir, &home, look, notes.as_deref());
         let tilde = |p: &std::path::Path| {
             let h = home.to_string_lossy();

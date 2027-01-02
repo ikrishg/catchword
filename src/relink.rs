@@ -3,7 +3,7 @@
 //! files is touched, and what a file held goes to its kept versions first.
 
 use catchword::find::is_markdown;
-use catchword::wiki::{Fix, mended};
+use catchword::wiki::Fix;
 use objc2::MainThreadOnly;
 use objc2::rc::Retained;
 use objc2_app_kit::*;
@@ -31,7 +31,7 @@ pub fn plan(old: &Path, new: &Path) -> Vec<Fix> {
     if !is_markdown(old) || !is_markdown(new) {
         return Vec::new();
     }
-    let Some(scope) = old.parent().and_then(|d| crate::app::wiki_scope(d, true)) else { return Vec::new() };
+    let Some(scope) = old.parent().and_then(|d| crate::app::wiki_scope(d, 0)) else { return Vec::new() };
     catchword::wiki::fixes(old, new, &scope, crate::settings::extras(), &read_text)
 }
 
@@ -57,7 +57,7 @@ fn make_ask(old: &Path, new: &Path, fixes: &[Fix]) -> Retained<NSAlert> {
     let files = fixes.iter().map(|f| &f.file).collect::<std::collections::BTreeSet<_>>().len();
     let links = fixes.len();
     let plural = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
-    let root = new.parent().and_then(|d| crate::app::wiki_scope(d, false)).map_or_else(|| new.parent().unwrap_or(Path::new("/")).to_owned(), |s| s.root.clone());
+    let root = new.parent().and_then(|d| crate::app::wiki_scope(d, 30)).map_or_else(|| new.parent().unwrap_or(Path::new("/")).to_owned(), |s| s.root.clone());
     let a = NSAlert::new(mtm);
     a.setMessageText(&NSString::from_str(&format!("Correct the links to “{}”?", name(old))));
     a.setInformativeText(&NSString::from_str(&format!(
@@ -94,7 +94,7 @@ pub fn ask(old: &Path, new: &Path, fixes: Vec<Fix>) {
     if std::env::var_os("CATCHWORD_SCRIPT").is_some() {
         println!("ASK Correct the links to {:?}? {} links", old.file_name().unwrap_or_default(), fixes.len());
         let root = new.parent().map(Path::to_owned).unwrap_or_default();
-        println!("{}", listing(&fixes, &crate::app::wiki_scope(&root, false).map_or(root.clone(), |s| s.root.clone())));
+        println!("{}", listing(&fixes, &crate::app::wiki_scope(&root, 30).map_or(root.clone(), |s| s.root.clone())));
         let alert = make_ask(old, new, &fixes);
         alert.layout();
         alert.window().display();
@@ -156,19 +156,11 @@ fn apply(fixes: &[Fix]) {
             failed.push(format!("{name} can’t be read"));
             continue;
         };
-        let Some((form, text)) = catchword::encoding::detect(&bytes) else {
-            failed.push(format!("{name} is not text"));
-            continue;
-        };
-        let (fixed, n) = mended(&text, &mine);
-        if n == 0 {
-            failed.push(format!("{name} changed since, so its links were left"));
-            continue;
-        }
-        match form.encode(&fixed) {
-            Err(c) => failed.push(format!("{name} can’t hold “{c}”")),
-            Ok(out) => match catchword::doc::write_over(file, &out, &crate::app::kept_folder()) {
-                Ok(()) => made += n,
+        match catchword::wiki::mend_bytes(&bytes, &mine) {
+            Ok(None) => failed.push(format!("{name} changed since, so its links were left")),
+            Err(why) => failed.push(format!("{name}: {why}")),
+            Ok(Some(out)) => match catchword::doc::write_over(file, &out, &crate::app::kept_folder()) {
+                Ok(()) => made += mine.len(),
                 Err(e) => failed.push(format!("{name} can’t be written: {}", crate::window::explain(&e))),
             },
         }

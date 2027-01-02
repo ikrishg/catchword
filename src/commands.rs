@@ -432,7 +432,7 @@ impl TextView {
 
     /// The notes a name in double brackets may lead to from this file, if it may lead anywhere.
     fn wiki_notes(&self) -> Option<Rc<catchword::wiki::Scope>> {
-        crate::app::wiki_scope(&self.ivars().folder.borrow(), false)
+        crate::app::wiki_scope(&self.ivars().folder.borrow(), 3)
     }
 
     /// The name and the heading written so far in the double brackets the caret is in.
