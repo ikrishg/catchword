@@ -3170,7 +3170,7 @@ impl Page {
             .enumerate()
             .map(|(i, b)| {
                 let file = b.file.strip_prefix(&root).unwrap_or(&b.file).to_string_lossy().into_owned();
-                (format!("{file}, line {}\n{}", b.line, b.words.chars().take(48).collect::<String>()), i as isize)
+                (format!("{file}, line {}\n{}", b.line, b.words), i as isize)
             })
             .collect();
         self.backs.replace(list);

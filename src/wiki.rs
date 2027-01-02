@@ -154,7 +154,7 @@ pub fn backlinks(me: &Path, scope: &Scope, home: &Path, read: &dyn Fn(&Path) -> 
                 };
                 if leads && last != i + 1 {
                     last = i + 1;
-                    let words: String = lines.get(i).map_or("", |s| s.trim()).chars().take(120).collect();
+                    let words = around(lines.get(i).copied().unwrap_or_default(), r.range.start);
                     out.push(Back { file: file.clone(), line: i + 1, at: p.starts[i] + r.range.start, words });
                 }
             }
@@ -164,6 +164,23 @@ pub fn backlinks(me: &Path, scope: &Scope, home: &Path, read: &dyn Fn(&Path) -> 
         }
     }
     out
+}
+
+/// The words of a line near the place `at` (in UTF-16 units) where a link starts, on one line of at most 56 letters.
+fn around(line: &str, at: usize) -> String {
+    let (mut units, mut col) = (0usize, 0usize);
+    for c in line.chars() {
+        if units >= at {
+            break;
+        }
+        units += c.len_utf16();
+        col += 1;
+    }
+    let all: Vec<char> = line.trim_end().chars().collect();
+    let from = col.saturating_sub(16).min(all.len());
+    let to = (from + 56).min(all.len());
+    let words: String = all[from..to].iter().collect();
+    format!("{}{}{}", if from > 0 { "…" } else { "" }, words.trim(), if to < all.len() { "…" } else { "" })
 }
 
 /// One wiki link that renaming a note would correct.
@@ -371,5 +388,11 @@ mod tests {
         let read = texts(&all);
         let got: Vec<(String, usize)> = backlinks(Path::new("/w/Me.md"), &s, Path::new("/home/x"), &read).into_iter().map(|b| (b.file.strip_prefix("/w").unwrap().display().to_string(), b.line)).collect();
         assert_eq!(got, [("a.md".to_owned(), 3), ("sub/c.md".to_owned(), 1)]);
+        // The words shown are those around the link, not the start of a long line.
+        let long = "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do [[Me]] eiusmod tempor incididunt ut labore et dolore magna aliqua";
+        let all = [("a.md", long)];
+        let b = backlinks(Path::new("/w/Me.md"), &scope_of(&["Me.md", "a.md"]), Path::new("/home/x"), &texts(&all));
+        assert_eq!(b[0].words, "…elit, sed do [[Me]] eiusmod tempor incididunt ut labore…");
+        assert_eq!(around("short [[Me]]", 6), "short [[Me]]");
     }
 }

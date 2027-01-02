@@ -1484,6 +1484,8 @@ fn step(cmd: &str, rest: &str) -> f64 {
             });
         }
         "complete" => println!("{:?}", v.completions()),
+        // Return on a choice of the list: the word goes in, as one step.
+        "takecompletion" => v.take_completion(rest),
         "set" => {
             let (k, x) = rest.split_once(' ').unwrap();
             crate::settings::store().setBool_forKey(x == "on", &NSString::from_str(k));
