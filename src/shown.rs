@@ -84,6 +84,17 @@ fn span(raw: &mut [Raw], lines: &Range<usize>, r: Range<usize>, flags: u32, link
     }
 }
 
+/// What an open `<video>`, `<audio>` or `<iframe>` tag among words is drawn as.
+pub(super) fn inline(tag: &str) -> Option<What> {
+    let name: String = tag.trim_start_matches('<').chars().take_while(char::is_ascii_alphanumeric).collect::<String>().to_ascii_lowercase();
+    let src = attributes(tag).into_iter().find(|a| a.0 == "src").map(|a| a.1.trim().to_owned()).filter(|s| !s.is_empty())?;
+    Some(match name.as_str() {
+        "iframe" => What::Embed(src.into()),
+        "video" | "audio" => What::Media(Rc::new(Media { src, video: name == "video", poster: attributes(tag).into_iter().find(|a| a.0 == "poster").map(|a| a.1) })),
+        _ => return None,
+    })
+}
+
 /// Shows the HTML block of `lines`, if every tag in it is one of `SHOWN`.
 pub(super) fn show(raw: &mut [Raw], text: &str, lines: Range<usize>) {
     let mut all: Vec<(usize, Tag)> = Vec::new();
@@ -142,10 +153,8 @@ pub(super) fn show(raw: &mut [Raw], text: &str, lines: Range<usize>) {
                     objects.push((i, t.range.clone(), What::Picture(Rc::new(p))));
                 }
             }
-            ("br", _) => {
-                seen(i, &mut content, &aligns);
-                objects.push((i, t.range.clone(), What::Break));
-            }
+            // Alone on its line it only ends the line, as the line itself does.
+            ("br", _) => objects.push((i, t.range.clone(), What::Break)),
             ("iframe", false) => {
                 if let Some(src) = attribute(text, t, "src").filter(|s| !s.trim().is_empty()) {
                     seen(i, &mut content, &aligns);
@@ -308,6 +317,15 @@ mod tests {
         assert_eq!(m(1), Media { src: "clip.mp4".into(), video: true, poster: Some("p.png".into()) });
         assert_eq!(m(4), Media { src: "song.m4a".into(), video: false, poster: None });
         assert_eq!(at(&p, 2).shown, Shown::Bare);
+    }
+
+    #[test]
+    fn video_and_embeds_among_words_are_drawn_too() {
+        let p = parse("<video src=\"clip.mov\" controls></video>\n\n<iframe src=\"https://e.com/x\"></iframe>\n");
+        assert!(matches!(&at(&p, 0).objects[0].what, What::Media(m) if m.src == "clip.mov" && m.video));
+        assert!(matches!(&at(&p, 2).objects[0].what, What::Embed(u) if &**u == "https://e.com/x"));
+        // Its closing tag is a mark, hidden with the rest.
+        assert!(at(&p, 0).runs.iter().any(|r| r.flags & MARK != 0 && r.range == (31..39)));
     }
 
     #[test]

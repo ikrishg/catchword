@@ -1307,6 +1307,16 @@ pub fn parse_with(text: &str, extras: Extras) -> Parsed {
                 let name: String = t.trim_start_matches(['<', '/']).chars().take_while(char::is_ascii_alphanumeric).collect::<String>().to_ascii_lowercase();
                 if name == "br" {
                     object(&mut raw, r.clone(), What::Break);
+                } else if matches!(name.as_str(), "video" | "audio" | "iframe") {
+                    // A video, a sound or a page inside the page, among words.
+                    unspan(&mut raw, &r);
+                    span(&mut raw, r.clone(), MARK, None);
+                    if let Some(what) = shown::inline(&t) {
+                        if let What::Embed(u) = &what {
+                            span(&mut raw, r.clone(), LINK, Some(u.clone()));
+                        }
+                        object(&mut raw, r.clone(), what);
+                    }
                 } else if t.starts_with("</") {
                     if let Some(i) = tags.iter().rposition(|t| t.0 == name) {
                         let (_, a, link) = tags.swap_remove(i);

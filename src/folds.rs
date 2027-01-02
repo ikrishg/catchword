@@ -413,6 +413,13 @@ impl TextView {
                 out.push((i, true));
             }
         }
+        // A `<details>` always shows its triangle, as a browser draws it.
+        let (a, z) = (p.line_at(from.saturating_sub(unit)), p.line_at(to.saturating_sub(unit)));
+        for i in a..=z.min(p.lines.len().saturating_sub(1)) {
+            if fold::what(&p, i) == Some(fold::What::Details) && !out.iter().any(|o| o.0 == i) && !core.is_shut(i) && fold::reach(&p, i).is_some() {
+                out.push((i, false));
+            }
+        }
         if let Some(h) = core.hover_fold.get().filter(|h| !out.iter().any(|o| o.0 == *h)) {
             out.push((h, false));
         }
