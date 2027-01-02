@@ -37,6 +37,7 @@ There is no download yet. The first signed release is on its way; until then, [b
 - **Shows in Finder.** Space on a Markdown file shows the finished page, and its icon shows the first lines.
 - **Exports** PDF with bookmarks, HTML and PNG. Print and PDF have margins, a header and a foot you choose, and pages that end between lines, rows and blocks. With [Pandoc](https://pandoc.org) installed, Word, EPUB, LaTeX and more.
 - **Speaks and listens.** VoiceOver, input methods, and text that runs from right to left.
+- **Set for reading.** Settings > Page sets the width of the text, the space between lines, any font on your Mac for reading text, straight edges and hyphens; a pinch changes the text size of one window; Increase Contrast is followed.
 - **Two looks.** Rose Pine Dawn in light appearance, Ayu Dark in dark, following the Mac or the Appearance menu.
 
 It makes no network calls, with two exceptions: a Markdown file you ask it to open from an address, and pictures and video from the web, in a file where you allow them. It can run an upload command for a picture, but only one you name in Settings, after asking; none is set at first. HTML in a file is never run: common tags such as `<details>`, centred blocks and local video are drawn natively, and an embedded page is a link to it.

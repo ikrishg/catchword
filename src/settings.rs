@@ -62,10 +62,7 @@ const GROUPS: &[(&str, &[Switch])] = &[
     // The choices of size, width, space and font follow these two, in `make`.
     (
         "Page",
-        &[
-            switch(JUSTIFY, "Straight edges on both sides of the text", false).about(PAGE_SECTION),
-            switch(HYPHENATE, "Break long words at the end of a line, with a hyphen", false).about(PAGE_SECTION),
-        ],
+        &[switch(JUSTIFY, "Straight edges on both sides of the text", false).about(PAGE_SECTION), switch(HYPHENATE, "Break long words at the end of a line, with a hyphen", false).about(PAGE_SECTION)],
     ),
 ];
 
@@ -89,7 +86,6 @@ const SPACE: &str = "LineSpace";
 
 /// The font family of reading text; none is New York.
 pub const FONT: &str = "ReadingFont";
-
 
 /// Numbers beside every formula that stands on its own, not only those with a
 /// `\label`: drawn and exported, never part of the text.
@@ -351,7 +347,8 @@ fn make(mtm: MainThreadMarker) -> (Retained<NSWindow>, Retained<Target>) {
         h.setBezelStyle(NSBezelStyle::HelpButton);
         h.setControlSize(NSControlSize::Small);
         h.setToolTip(Some(&NSString::from_str(&format!("Show “{PAGE_SECTION}” in the Markdown Sample"))));
-        let views: [Retained<NSView>; 3] = [Retained::into_super(Retained::into_super(label)), Retained::into_super(Retained::into_super(Retained::into_super(b))), Retained::into_super(Retained::into_super(h))];
+        let views: [Retained<NSView>; 3] =
+            [Retained::into_super(Retained::into_super(label)), Retained::into_super(Retained::into_super(Retained::into_super(b))), Retained::into_super(Retained::into_super(h))];
         grid.addRowWithViews(&NSArray::from_retained_slice(&views))
     };
     let sizes: Vec<String> = crate::theme::SIZES.iter().map(|s| if *s == crate::theme::DEFAULT_SIZE { format!("{s} points, as it comes") } else { format!("{s} points") }).collect();

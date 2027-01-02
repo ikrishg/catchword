@@ -407,7 +407,11 @@ fn root(l: &Look) -> String {
     for (name, v) in [("paper", l.paper), ("ink", l.ink), ("soft", l.soft), ("line", l.line), ("wash", l.wash), ("red", l.accent), ("leaf", l.leaf), ("mark", l.mark)] {
         let _ = writeln!(s, "  --{name}: light-dark({}, {});", c(v[0]), c(v[1]));
     }
-    let _ = writeln!(s, "  --text: \"New York\", ui-serif, Charter, Georgia, serif;\n  --code: ui-monospace, \"SF Mono\", Menlo, monospace;\n  --width: {}em;\n}}", crate::look::WIDTHS[crate::look::DEFAULT_WIDTH].1);
+    let _ = writeln!(
+        s,
+        "  --text: \"New York\", ui-serif, Charter, Georgia, serif;\n  --code: ui-monospace, \"SF Mono\", Menlo, monospace;\n  --width: {}em;\n}}",
+        crate::look::WIDTHS[crate::look::DEFAULT_WIDTH].1
+    );
     s
 }
 

@@ -36,6 +36,13 @@ pub mod media;
 /// How much of a pinch makes one step of the text's size.
 const PINCH: f64 = 0.25;
 
+/// The steps of size a pinch of `by` makes after `held` that was not enough for one, and what is still not enough.
+fn pinch_steps(held: f64, by: f64) -> (isize, f64) {
+    let sum = held + by;
+    let steps = (sum / PINCH).trunc();
+    (steps as isize, sum - steps * PINCH)
+}
+
 pub trait Host {
     fn changed(&self);
     /// A command began to change the text: calls `close_step` when it is over.
@@ -5517,13 +5524,12 @@ impl TextView {
     /// steps the text larger or smaller when enough has been made, and keeps the rest for the next.
     pub fn pinched(&self, by: f64) {
         let core = self.ivars();
-        let sum = core.pinch.get() + by;
-        let steps = (sum / PINCH).trunc();
-        core.pinch.set(sum - steps * PINCH);
-        if steps != 0.0
+        let (steps, rest) = pinch_steps(core.pinch.get(), by);
+        core.pinch.set(rest);
+        if steps != 0
             && let Some(h) = core.host()
         {
-            h.resize(steps as isize);
+            h.resize(steps);
         }
     }
 
@@ -7191,6 +7197,17 @@ mod tests {
         nearest_column, on_copy, reading_step, reveal, right_click, slide_column, snap, sorted_bands, spread, stick_head,
     };
     use objc2_foundation::NSPoint;
+
+    #[test]
+    fn a_pinch_makes_a_step_for_each_quarter_and_keeps_the_rest() {
+        use super::pinch_steps;
+        assert_eq!(pinch_steps(0.0, 0.1), (0, 0.1));
+        let (n, rest) = pinch_steps(0.1, 0.2);
+        assert_eq!(n, 1);
+        assert!((rest - 0.05).abs() < 1e-9);
+        assert_eq!(pinch_steps(0.0, -0.6).0, -2);
+        assert_eq!(pinch_steps(0.0, 0.0), (0, 0.0));
+    }
 
     #[test]
     fn a_slide_is_laid_out_for_the_screen() {
