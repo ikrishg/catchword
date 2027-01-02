@@ -51,12 +51,21 @@ thread_local! {
     static CLOCK: Cell<u64> = const { Cell::new(0) };
 }
 
+/// Whether a picture is named by a plain `http:` address, which is never fetched.
+pub fn insecure(src: &str) -> bool {
+    src.trim().get(..5).is_some_and(|s| s.eq_ignore_ascii_case("http:"))
+}
+
 /// Where a picture named in a file is.
 pub fn place(src: &str, dir: &Path, root: Option<&str>) -> Option<Place> {
     let src = src.trim();
     let lower = src.get(..8).unwrap_or(src).to_ascii_lowercase();
-    if lower.starts_with("https:/") || lower.starts_with("http:/") {
+    if lower.starts_with("https:/") {
         return Some(Place::Web(src.to_owned()));
+    }
+    // The app allows no plain http (no App Transport Security exception), so it is not tried.
+    if insecure(src) {
+        return None;
     }
     if let Some(r) = src.strip_prefix("//") {
         return Some(Place::Web(format!("https://{r}")));
@@ -415,6 +424,16 @@ pub fn png(tiff: &NSData) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_at_a_plain_http_address_is_not_fetched() {
+        let d = Path::new("/tmp");
+        assert!(matches!(place("https://a.b/c.png", d, None), Some(Place::Web(_))));
+        for s in ["http://a.b/c.png", "HTTP://a.b/c.png", " http://a.b/c.png"] {
+            assert!(insecure(s) && place(s, d, None).is_none(), "{s}");
+        }
+        assert!(!insecure("https://a.b/c.png") && !insecure("http.png") && !insecure("httpx:/a"));
+    }
 
     #[test]
     fn a_picture_from_the_web_is_known_by_its_start() {

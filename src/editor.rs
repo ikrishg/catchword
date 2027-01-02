@@ -710,7 +710,7 @@ impl Core {
         let root = front_matter(&self.opening(), "typora-root-url");
         let at = pictures::place(&p.src, &self.folder.borrow(), root.as_deref());
         let named = |els: &str| if p.alt.trim().is_empty() { els.to_owned() } else { p.alt.trim().to_owned() };
-        let Some(at) = at else { return words(named("Picture")) };
+        let Some(at) = at else { return words(if pictures::insecure(&p.src) { "Only https addresses are fetched".to_owned() } else { named("Picture") }) };
         if let Place::Web(a) = &at {
             if !self.web.get() {
                 return words(format!("{} ↓", named(pictures::site(a))));

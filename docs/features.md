@@ -58,7 +58,7 @@
 |  | Find with regular expressions | yes | In the Find overlay and in Search in Folder: Case, Whole Words and Regex are switches, `$1` and `${name}` put groups in the replacement, and Replace All is one undo step. A pattern that is not valid is told in words; no pattern can freeze the app. Find > Find with Pattern… still finds in the open file |
 | **Pictures** |  |  |  |
 |  | Local pictures | yes | GIFs show their first frame. Any size of file: a large picture is read at screen size, so it does not fill the memory |
-|  | Pictures from the web | partly | Only after you allow it for that file. Any size of file: it is downloaded to a file and read at screen size |
+|  | Pictures from the web | partly | Only `https:` addresses, and only after you allow it for that file; a plain `http:` address is never fetched and says so. Any size of file: it is downloaded to a file and read at screen size |
 |  | `<img>` with a size | yes | Width, height and `zoom`; also from the picture's menu |
 |  | A folder for pictures, set in the front matter | yes |  |
 |  | Drop or paste a picture, choose where it goes | yes |  |
@@ -79,7 +79,7 @@
 |  | Folder sidebar with tree and list | no | Files open from File > Open, Open Quickly, or a folder chosen with Open Folder |
 |  | Search in a folder | yes | Find > Search in Folder (Shift-Command-F); matching files and lines, without a sidebar. Case, Whole Words and Regex are switches; a pattern that is not valid is told in words |
 |  | Open quickly | yes | Shift-Command-O; Catchword's type and colours |
-|  | Open from an address | yes | File > Open from Address… (Option-Command-L). Asks first, and says from where. A GitHub page becomes the raw file. It opens for reading; Save As keeps a copy. The file on the web is not changed |
+|  | Open from an address | yes | File > Open from Address… (Option-Command-L). Asks first, and says from where. Only `https:` addresses are fetched; `http:` is refused. A GitHub page becomes the raw file. It opens for reading; Save As keeps a copy. The file on the web is not changed |
 |  | Several encodings | yes | UTF-8, UTF-16, Windows-1252, Shift JIS, GB18030, Big5 and EUC-KR, found by themselves and saved in their own bytes; File > Reopen with Encoding when the guess is wrong. A letter the encoding can't hold stops the save and is named. Files no encoding reads exactly open read only |
 | **Views** |  |  |  |
 |  | Outline | yes | A heading popover from the outline button, View > Outline, Go to Heading, or a click on Contents |
