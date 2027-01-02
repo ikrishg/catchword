@@ -256,7 +256,8 @@ pub fn broken(text: &str, dir: &Path, home: &Path, look: &dyn Fn(&Path) -> Optio
     let mut out = Vec::new();
     for (i, l) in p.lines.iter().enumerate() {
         for r in &l.runs {
-            let Some(link) = r.link.as_deref().filter(|_| r.flags & crate::markdown::MARK == 0) else { continue };
+            // A picture is not a link to follow; the file list says pictures are not looked at.
+            let Some(link) = r.link.as_deref().filter(|_| r.flags & (crate::markdown::MARK | crate::markdown::IMAGE) == 0) else { continue };
             let why = match target(link, dir, home, look) {
                 Target::Heading(n) if n.is_empty() || n.starts_with("eq-") => None,
                 Target::Heading(n) => match n.strip_prefix("fn-") {
@@ -416,5 +417,13 @@ mod tests {
         // Where each starts: the words, in the text.
         let u: Vec<u16> = text.encode_utf16().collect();
         assert_eq!(String::from_utf16_lossy(&u[b[0].at..b[0].at + 1]), "e");
+    }
+
+    #[test]
+    fn a_picture_is_not_a_broken_link() {
+        let w = place("pictures");
+        let text = "![a](gone.png) ![b](data:image/png;base64,AA) [c](gone.pdf)\n";
+        let b = broken(text, &w, Path::new("/Users/me"), &look, &|p: &Path| fs::read_to_string(p).ok());
+        assert_eq!(b.iter().map(|b| b.words.as_str()).collect::<Vec<_>>(), ["c"]);
     }
 }
