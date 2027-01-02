@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- In a table whose rows a heading click has sorted in the view, a click on a word in a body row puts the caret in that cell, and typing goes there, instead of in another row. The caret is drawn beside the word that was clicked (#235, #236)
 - After a heading click sorts a table in the view, typing in that heading keeps the order shown. The file is not changed until Table > Sort Rows by Column (#167)
 - With line numbers on, a wrapped code line keeps its number on the first row, and each continuation is marked so it does not look like a missing number. The numbers are still drawn only, so they are never copied (#177)
 - When a slide is split, a heading stays with the first piece of the block under it. Each piece of a split code fence is still a code block, and the words after that fence stay ordinary text (#227)
