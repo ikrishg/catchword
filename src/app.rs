@@ -1,6 +1,7 @@
 //! The application: windows, menus and settings.
 
 use crate::commands;
+use crate::editor::folds as fold;
 use crate::editor::tick_selector;
 use crate::settings::{on, store as settings};
 use crate::side::Show;
@@ -1358,6 +1359,25 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
     add(&m, "Outline", sel!(sideOutline:), "1").setKeyEquivalentModifierMask(cc);
     add(&m, "Go to Heading", sel!(outline:), "j").setKeyEquivalentModifierMask(cc);
     add(&m, "Marks", sel!(showMarkList:), "2").setKeyEquivalentModifierMask(cc);
+    line(&m);
+    let (fi, fm) = menu("Folding");
+    let oc = M::Command | M::Option;
+    for (t, tag, k, mask) in [
+        ("Fold", fold::HERE, "\u{F702}", oc),
+        ("Unfold", fold::OPEN_HERE, "\u{F703}", oc),
+        ("Fold All", fold::ALL, "\u{F702}", oc | M::Shift),
+        ("Unfold All", fold::OPEN_ALL, "\u{F703}", oc | M::Shift),
+    ] {
+        let i = add(&fm, t, sel!(fold:), k);
+        i.setKeyEquivalentModifierMask(mask);
+        i.setTag(tag);
+    }
+    let (li, lm) = menu("Fold to Level");
+    for n in 1..=6 {
+        add(&lm, &format!("Heading {n}"), sel!(fold:), "").setTag(fold::LEVEL + n);
+    }
+    fm.addItem(&li);
+    m.addItem(&fi);
     line(&m);
     add(&m, "Focus Mode", sel!(focusMode:), "\u{F70B}").setKeyEquivalentModifierMask(M::empty());
     add(&m, "Word Count", sel!(countWords:), "I");

@@ -50,6 +50,8 @@ It makes no network calls, with two exceptions: a Markdown file you ask it to op
 | Open from Address | <kbd>⌥</kbd> <kbd>⌘</kbd> <kbd>L</kbd> |
 | Search in Folder | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>F</kbd> |
 | Go to a heading | <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>J</kbd> |
+| Fold, unfold | <kbd>⌥</kbd> <kbd>⌘</kbd> <kbd>←</kbd> <kbd>→</kbd> |
+| Fold all, unfold all | <kbd>⇧</kbd> <kbd>⌥</kbd> <kbd>⌘</kbd> <kbd>←</kbd> <kbd>→</kbd> |
 | Outline | <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>1</kbd> |
 | Focus | <kbd>F8</kbd> |
 | Reading Mode | <kbd>⌘</kbd> <kbd>R</kbd> |

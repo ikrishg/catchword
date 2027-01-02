@@ -8,6 +8,7 @@ pub mod doc;
 pub mod edit;
 pub mod encoding;
 pub mod find;
+pub mod fold;
 pub mod formulas;
 pub mod glance;
 pub mod html;
