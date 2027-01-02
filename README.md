@@ -22,6 +22,7 @@ There is no download yet. The first signed release is on its way; until then, [b
 - **Reads well.** Headings, lists, tables, callouts, footnotes, pictures and code in colour, in light and dark.
 - **Edits in place.** Tick a box with a click. Change a table cell where it stands. Choose a new table's size from a grid, and drag a table's corner to add or take away rows and columns. Return, Tab and the arrows do what you expect in lists and tables.
 - **Draws maths and diagrams.** LaTeX and Mermaid, natively, in the page.
+- **Looks closely.** Double-click a picture or a diagram, or choose View > Look Closely, and it fills the window to zoom and move around in. The arrows go on to the next one; Copy, Save and Open in Preview are at the foot.
 - **Saves by itself**, about half a second after a change. A new file has no name until you want one.
 - **Shares the file.** If another program changes it, both sides are kept. If you both changed the same line, it asks.
 - **Stays out of the way.** Each file has its own window. The outline and focus mode are in the menus until you want them. The word count stays at the foot.
@@ -57,6 +58,7 @@ It makes no network calls, with two exceptions: a Markdown file you ask it to op
 | Reading Mode | <kbd>⌘</kbd> <kbd>R</kbd> |
 | Move while reading | <kbd>Space</kbd>, <kbd>⇧</kbd> <kbd>Space</kbd>, the arrows, <kbd>J</kbd> and <kbd>K</kbd> |
 | Present | <kbd>⌥</kbd> <kbd>⌘</kbd> <kbd>P</kbd> |
+| Look Closely at a picture or diagram | <kbd>⌥</kbd> <kbd>⌘</kbd> <kbd>Y</kbd> |
 
 The rest are in the menus.
 
@@ -76,6 +78,7 @@ The rest are in the menus.
 | `src/editor.rs`, `undo.rs` | The text view, and undo that survives changes from outside |
 | `src/draw.rs`, `diagram.rs` | Maths and diagrams |
 | `src/window.rs`, `app.rs` | Windows, menus |
+| `src/zoom.rs`, `pictures.rs` | Looking closely at a picture; where pictures are and their pixels |
 | `src/export.rs`, `pdf.rs`, `pandoc.rs` | Export and import |
 | `src/finder.rs`, `glance.rs` | Quick Look in Finder: the preview and the icon |
 | `src/dev.rs` | Runs the real window from a script, for tests |
