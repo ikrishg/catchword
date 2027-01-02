@@ -9,6 +9,10 @@ use std::borrow::Cow;
 use std::ops::Range;
 use std::rc::Rc;
 
+#[path = "shown.rs"]
+mod shown;
+pub use shown::SHOWN;
+
 pub const BOLD: u32 = 1;
 pub const ITALIC: u32 = 2;
 pub const STRIKE: u32 = 4;
@@ -195,6 +199,31 @@ pub enum What {
     Math(Rc<str>, bool),
     /// The language after the backticks, and the source.
     Diagram(Rc<str>, Rc<str>),
+    /// `<iframe>`: a web page inside the page, shown as a link to it.
+    Embed(Rc<str>),
+    /// `<video>` or `<audio>`.
+    Media(Rc<Media>),
+}
+
+/// A video or a sound, as its tag says.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Media {
+    pub src: String,
+    pub video: bool,
+    /// A picture to show before it plays.
+    pub poster: Option<String>,
+}
+
+/// How a line of an HTML block is shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Shown {
+    /// As source: not HTML, or HTML with a tag that is not shown.
+    #[default]
+    No,
+    /// As what it says.
+    Words,
+    /// Shown, but it has only tags, so it takes no room.
+    Bare,
 }
 
 /// Where a line is in a block that is drawn as one thing.
@@ -239,8 +268,15 @@ pub struct Line {
     pub quote: u8,
     /// One more than the place in `ALERTS` of the callout this line is in.
     pub alert: u8,
-    /// On the first line of a callout that folds: whether it starts open.
+    /// On the first line of a callout that folds, or the summary of a
+    /// `<details>`: whether it starts open.
     pub callout: Option<bool>,
+    /// On the summary of a `<details>`: how many lines under it are in it.
+    pub holds: usize,
+    /// For a line of HTML: whether it is shown as what it says.
+    pub shown: Shown,
+    /// Where `align` on an HTML tag puts the line.
+    pub align: Align,
     /// Indent, `>`, list marker and checkbox: never shown as text.
     pub prefix: usize,
     pub marker: Option<Marker>,
@@ -343,6 +379,9 @@ struct Raw {
     callout: Option<bool>,
     cells: Vec<(Range<usize>, Range<usize>, Option<bool>)>,
     part: Part,
+    holds: usize,
+    shown: Shown,
+    align: Align,
 }
 
 fn split(text: &str) -> Vec<Raw> {
@@ -367,6 +406,9 @@ fn split(text: &str) -> Vec<Raw> {
             callout: None,
             cells: Vec::new(),
             part: Part::None,
+            holds: 0,
+            shown: Shown::No,
+            align: Align::Left,
         });
     };
     while i < b.len() {
@@ -1127,7 +1169,12 @@ pub fn parse_with(text: &str, extras: Extras) -> Parsed {
                         }
                     }
                     Tag::HtmlBlock => {
-                        for i in block(&mut raw, Kind::Html) {
+                        let lines = block(&mut raw, Kind::Html);
+                        shown::show(&mut raw, text, lines.clone());
+                        for i in lines {
+                            if raw[i].shown != Shown::No {
+                                continue;
+                            }
                             // A picture on a line of its own.
                             let l = &raw[i];
                             let s = text[l.start..l.end].trim();
@@ -1446,6 +1493,7 @@ pub fn parse_with(text: &str, extras: Extras) -> Parsed {
         abbreviated(text, &mut raw, &abbrs);
     }
 
+    shown::details(&mut raw, text);
     finish(text, raw, tables, headings, abbrs)
 }
 
@@ -1956,6 +2004,9 @@ fn finish(text: &str, raw: Vec<Raw>, tables: Vec<Table>, headings: Vec<Heading>,
             mixed: !s.is_ascii() && s.chars().any(|c| right_to_left(c.encode_utf8(&mut [0; 4])) == Some(true)),
             alert: l.alert,
             callout: l.callout,
+            holds: l.holds,
+            shown: l.shown,
+            align: l.align,
             prefix: to(l.prefix.min(s.len())),
             marker,
             runs,

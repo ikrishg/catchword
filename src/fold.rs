@@ -13,6 +13,8 @@ pub enum What {
     Code,
     /// A callout that folds, `> [!NOTE]-`.
     Callout,
+    /// The summary of a `<details>`.
+    Details,
 }
 
 /// What line `i` is, if it can be closed.
@@ -26,6 +28,7 @@ pub fn what(p: &Parsed, i: usize) -> Option<What> {
         Kind::Heading(n) => Some(What::Heading(n)),
         Kind::Code { .. } if code_span(p, i).is_some_and(|s| s.start == i) => Some(What::Code),
         Kind::Alert(_) if l.callout.is_some() => Some(What::Callout),
+        Kind::Html if l.callout.is_some() => Some(What::Details),
         _ if matches!(l.marker, Some(Marker::Bullet | Marker::Number(_) | Marker::Task { .. })) => Some(What::Item),
         _ => None,
     }
@@ -53,6 +56,8 @@ pub fn reach(p: &Parsed, i: usize) -> Option<Range<usize>> {
         }
         // The lines of the quote, up to where another callout begins.
         What::Callout => i + 1..(i + 1..n).find(|&j| p.lines[j].alert == 0 || matches!(p.lines[j].kind, Kind::Alert(_))).unwrap_or(n),
+        // Up to and with the line that ends it.
+        What::Details => i + 1..(i + 1 + p.lines[i].holds).min(n),
         // The closing fence stays: it gives the band its foot.
         What::Code => i + 1..code_span(p, i)?.end,
     };
