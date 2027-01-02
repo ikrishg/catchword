@@ -439,6 +439,34 @@ fn step(cmd: &str, rest: &str) -> f64 {
             timer.invalidate();
             println!("dragged chosen {:?} of {}", v.chosen(), v.units());
         }
+        "raise" => {
+            // Brings the open file whose name ends so to the front, as the person would.
+            if let Some(q) = pages().into_iter().find(|q| q.path().ends_with(rest)) {
+                q.window.makeKeyAndOrderFront(None);
+                q.window.makeMainWindow();
+            }
+            println!("front {:?}", crate::app::front().map(|f| f.path()));
+        }
+        "where" => {
+            // Every open file: its place, and whether it is the one in front.
+            let front = crate::app::front().map(|f| f.path());
+            for q in pages() {
+                let v = &q.view;
+                let y = v.enclosingScrollView().map_or(0.0, |s| s.contentView().bounds().origin.y);
+                let t = v.whole().whole();
+                let top: String = t.encode_utf16().skip(v.top_unit()).take(30).map(|c| char::from_u32(c as u32).unwrap_or('?')).collect();
+                println!(
+                    "where {}{} top={} {:?} y={:.0} chosen={:?}",
+                    q.path().display(),
+                    if front.as_ref() == Some(&q.path()) { " (front)" } else { "" },
+                    v.top_unit(),
+                    top.replace('\n', "/"),
+                    y,
+                    v.chosen()
+                );
+            }
+            println!("history back={} forward={}", crate::app::can_go(true), crate::app::can_go(false));
+        }
         "follow" => {
             // Follows a link as a click on it would; a test build only says where it leads.
             crate::editor::Host::follow(&*p, rest);
@@ -1305,6 +1333,7 @@ fn step(cmd: &str, rest: &str) -> f64 {
             let (k, x) = rest.split_once(' ').unwrap();
             crate::settings::store().setBool_forKey(x == "on", &NSString::from_str(k));
             app::settings_changed();
+            println!("set {k} {x} -> {}", crate::settings::on(k));
         }
         "settings" => crate::settings::show(mtm),
         "save" => println!("saved {}", p.save()),

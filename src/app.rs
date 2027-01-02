@@ -19,6 +19,8 @@ use std::rc::Rc;
 thread_local! {
     static PAGES: RefCell<Vec<Rc<Page>>> = const { RefCell::new(Vec::new()) };
     static QUITTING: Cell<bool> = const { Cell::new(false) };
+    /// Where links were followed from, for Back and Forward across files.
+    static HISTORY: RefCell<catchword::place::History> = RefCell::new(catchword::place::History::default());
     /// Files closed since the start, latest last.
     static CLOSED: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
     /// Until launch restore has read Open, opening a file must not rewrite it.
@@ -86,6 +88,40 @@ pub fn snippets_file() -> PathBuf {
 /// Highlights, notes and bookmarks, kept on this Mac.
 pub fn marks_dir() -> PathBuf {
     catchword::marks::folder(&support())
+}
+
+/// The place kept for each file, so it opens where it was left.
+pub fn places_dir() -> PathBuf {
+    support().join("Places")
+}
+
+/// A link is being followed from here: Back comes back to this place.
+pub fn leave(p: &Page) {
+    if let Some(s) = p.spot() {
+        HISTORY.with_borrow_mut(|h| h.leave(s));
+    }
+}
+
+/// Back or Forward from the front file, to a place that may be in another file.
+pub fn go_history(back: bool) {
+    let Some(here) = front().and_then(|p| p.spot()) else { return };
+    let to = HISTORY.with_borrow_mut(|h| if back { h.back(here) } else { h.forward(here) });
+    let Some(to) = to else { return };
+    if !to.path.is_file() {
+        if let Some(p) = front() {
+            p.note("That file isn’t there any more.");
+        }
+        return;
+    }
+    open(&to.path);
+    let real = std::fs::canonicalize(&to.path).unwrap_or_else(|_| to.path.clone());
+    if let Some(p) = pages().into_iter().find(|p| p.path() == real) {
+        p.go_spot(&to.mark);
+    }
+}
+
+pub fn can_go(back: bool) -> bool {
+    HISTORY.with_borrow(|h| if back { h.can_back() } else { h.can_forward() })
 }
 
 pub fn kept_folder() -> PathBuf {
@@ -158,6 +194,7 @@ pub fn open_at(path: &Path, place: Place) {
                 }
                 if let Some(p) = q.upgrade() {
                     p.arrange();
+                    p.restore_place();
                 }
             });
             if !p.is_draft() {
@@ -590,6 +627,7 @@ define_class!(
             QUITTING.set(true);
             remember();
             for p in pages() {
+                p.keep_place();
                 if !p.may_close(true) {
                     QUITTING.set(false);
                     return NSApplicationTerminateReply::TerminateCancel;
@@ -1045,6 +1083,16 @@ define_class!(
             }
         }
 
+        #[unsafe(method(goBack:))]
+        fn go_back(&self, _s: Option<&AnyObject>) {
+            go_history(true);
+        }
+
+        #[unsafe(method(goForward:))]
+        fn go_forward(&self, _s: Option<&AnyObject>) {
+            go_history(false);
+        }
+
         #[unsafe(method(showMarkList:))]
         fn show_mark_list(&self, _s: Option<&AnyObject>) {
             if let Some(p) = front() {
@@ -1081,6 +1129,8 @@ define_class!(
                     on(p.as_ref().is_some_and(|p| p.view.core().source.get()));
                     p.as_ref().is_some_and(|p| !p.reading())
                 }
+                Some(a) if a == sel!(goBack:) => can_go(true),
+                Some(a) if a == sel!(goForward:) => can_go(false),
                 Some(a) if a == sel!(readOnly:) => {
                     let p = front();
                     on(p.as_ref().is_some_and(|p| p.read_only()));
@@ -1359,6 +1409,8 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
     add(&m, "Outline", sel!(sideOutline:), "1").setKeyEquivalentModifierMask(cc);
     add(&m, "Go to Heading", sel!(outline:), "j").setKeyEquivalentModifierMask(cc);
     add(&m, "Marks", sel!(showMarkList:), "2").setKeyEquivalentModifierMask(cc);
+    add(&m, "Back", sel!(goBack:), "[").setKeyEquivalentModifierMask(cc);
+    add(&m, "Forward", sel!(goForward:), "]").setKeyEquivalentModifierMask(cc);
     line(&m);
     let (fi, fm) = menu("Folding");
     let oc = M::Command | M::Option;

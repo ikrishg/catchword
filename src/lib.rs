@@ -23,6 +23,7 @@ pub mod paste;
 pub mod pattern;
 pub mod pdf;
 pub mod peek;
+pub mod place;
 pub mod remote;
 pub mod slides;
 pub mod snippets;
