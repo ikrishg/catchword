@@ -19,6 +19,7 @@ pub mod look;
 pub mod markdown;
 pub mod marks;
 pub mod merge;
+pub mod named;
 pub mod numbers;
 pub mod pandoc;
 pub mod paste;
