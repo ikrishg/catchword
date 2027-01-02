@@ -413,7 +413,10 @@ fn tame(t: &str) -> String {
         {
             if !after.starts_with('/') {
                 let src = attributes(&rest[i..i + 2 + end]).into_iter().find(|a| a.0 == "src").map(|a| a.1);
-                if let Some(src) = src.filter(|s| !s.trim().is_empty()) {
+                if let Some(src) = src.filter(|s| {
+                    let s = s.trim().to_ascii_lowercase();
+                    s.starts_with("https://") || s.starts_with("http://")
+                }) {
                     let src = escape(src.trim());
                     out.push_str(&format!("<a class=\"embed\" href=\"{src}\">{src}</a>"));
                 }
@@ -512,6 +515,14 @@ mod tests {
         assert_eq!(body("a %% b %% c", Extras::PLAIN, &PLAIN), "<p>a %% b %% c</p>\n");
         // A comment for the speaker is still the browser's own kind.
         assert_eq!(h("a\n\n<!-- say -->\n\nb"), "<p>a</p>\n<!-- say -->\n<p>b</p>\n");
+    }
+
+    #[test]
+    fn an_embed_only_links_to_a_web_address() {
+        for bad in ["javascript:alert(1)", "data:text/html,x", "file:///etc/passwd", "JaVaScRiPt:1"] {
+            let out = h(&format!("<div>\n<iframe src=\"{bad}\"></iframe>\n</div>\n"));
+            assert!(!out.contains("class=\"embed\""), "{bad}: {out}");
+        }
     }
 
     #[test]
