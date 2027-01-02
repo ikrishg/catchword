@@ -103,6 +103,8 @@ pub const KINDS: &[(&str, &str)] = &[
     ("A folder for pictures, set in the front matter", "Front matter"),
     ("Drop or paste a picture, choose where it goes", "Pictures"),
     ("Look closely at a picture", "Pictures"),
+    ("Rename, move or delete a picture's file", "Pictures"),
+    ("Upload pictures", "Pictures"),
     ("LaTeX maths, inline and in blocks", "Maths"),
     ("Mermaid diagrams", "Diagrams"),
     ("`sequence` and `flow` diagrams", "Diagrams"),

@@ -108,7 +108,7 @@ A click on a heading of a table sorts what you see, and a second click turns the
 
 ![A small picture, carried in the file itself](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAYCAIAAAAzn+mLAAAAwklEQVR42u3OiQrBABgA4D2jklpyJblaask5xxxDa2HMOWdrmbnvo6UkJEmSvI0H8X9P8CEX1HvS+o+64MEQUkyRnZncWOJLa3JuT02cmRFGyy5GwnOimxU8xY6v1ApUeKJWC/PlaJOLtdlEN0cJTFqkaSnNyFR2GM+PycI0zM2J8tJfXXvrW3djj7cUV+eACUeHeLL1zpb+1Ty4GUd3/eShnT3RxUuzeqs3H9Xui0AIQhCCEIQgBCEIQQhCEILQf4V+ckDgaqz3VJYAAAAASUVORK5CYII=)
 
-A picture is a file beside this one, a web address (only `https:`, and only after you allow it for the file), or, as here, the data itself. Double-click it, or choose View > Look Closely (⌥⌘Y), to fill the window with it. An `<img>` tag can give a size: `<img src="…" width="120">`.
+A picture is a file beside this one, a web address (only `https:`, and only after you allow it for the file), or, as here, the data itself. Double-click it, or choose View > Look Closely (⌥⌘Y), to fill the window with it. An `<img>` tag can give a size: `<img src="…" width="120">`. A GIF or APNG that moves plays, unless Reduce Motion is on in the Mac's Accessibility settings. Right-click a picture in a file of its own to rename it, move it or put it in the Bin, and every link to it in this file follows, as one step to undo; Upload Picture… runs a command you name in Settings, and none is set at first.
 
 ## Maths
 
