@@ -564,6 +564,22 @@ fn choose() {
     }
 }
 
+/// Asks for a file, in a panel, to compare the front page with.
+fn compare_with_chosen(p: &Page, folder: Option<PathBuf>, what: &str) {
+    let panel = NSOpenPanel::openPanel(mtm());
+    panel.setAllowsMultipleSelection(false);
+    panel.setCanChooseDirectories(false);
+    panel.setMessage(Some(&NSString::from_str(&format!("Choose {what} to compare this page with. The page is not changed."))));
+    if let Some(f) = folder {
+        panel.setDirectoryURL(Some(&NSURL::fileURLWithPath(&NSString::from_str(&f.to_string_lossy()))));
+    }
+    if panel.runModal() == NSModalResponseOK
+        && let Some(path) = panel.URL().and_then(|u| u.path())
+    {
+        p.compare_with_file(Path::new(&path.to_string()), what);
+    }
+}
+
 define_class!(
     // SAFETY: NSObject has no rules for subclasses; no Drop is implemented.
     #[unsafe(super(NSObject))]
@@ -1110,6 +1126,44 @@ define_class!(
             }
         }
 
+        /// View > Show Changes: the tag says what the page is compared with.
+        #[unsafe(method(showChanges:))]
+        fn show_changes(&self, s: &NSMenuItem) {
+            let Some(p) = front() else { return };
+            match s.tag() {
+                0 => p.show_changes("opened"),
+                1 => p.show_changes("git"),
+                2 => compare_with_chosen(&p, None, "the file"),
+                3 => {
+                    let k = kept_folder();
+                    compare_with_chosen(&p, k.is_dir().then_some(k), "the kept version")
+                }
+                4 => p.show_changes("other"),
+                _ => p.show_changes("off"),
+            }
+        }
+
+        #[unsafe(method(nextChange:))]
+        fn next_change(&self, _s: Option<&AnyObject>) {
+            if let Some(p) = front() {
+                p.go_change(true);
+            }
+        }
+
+        #[unsafe(method(previousChange:))]
+        fn previous_change(&self, _s: Option<&AnyObject>) {
+            if let Some(p) = front() {
+                p.go_change(false);
+            }
+        }
+
+        #[unsafe(method(takeBackChange:))]
+        fn take_back_change(&self, _s: Option<&AnyObject>) {
+            if let Some(p) = front() {
+                p.take_back_change();
+            }
+        }
+
         #[unsafe(method(showMarkList:))]
         fn show_mark_list(&self, _s: Option<&AnyObject>) {
             if let Some(p) = front() {
@@ -1146,6 +1200,23 @@ define_class!(
                     on(p.as_ref().is_some_and(|p| p.view.core().source.get()));
                     p.as_ref().is_some_and(|p| !p.reading())
                 }
+                Some(a) if a == sel!(showChanges:) => {
+                    let p = front();
+                    let (label, tag) = (p.as_ref().and_then(|p| p.comparing()), i.tag());
+                    on(match tag {
+                        0 => label.as_deref() == Some("the file as opened"),
+                        1 => label.as_deref() == Some("the last Git commit"),
+                        4 => label.as_deref() == Some("the file before another program changed it"),
+                        _ => false,
+                    });
+                    match tag {
+                        4 => p.is_some_and(|p| p.has_other()),
+                        5 => label.is_some(),
+                        _ => p.is_some(),
+                    }
+                }
+                Some(a) if [sel!(nextChange:), sel!(previousChange:)].contains(&a) => front().is_some_and(|p| p.change_count() > 0),
+                Some(a) if a == sel!(takeBackChange:) => front().is_some_and(|p| p.change_count() > 0 && p.view.isEditable()),
                 Some(a) if a == sel!(goBack:) => can_go(true),
                 Some(a) if a == sel!(goForward:) => can_go(false),
                 Some(a) if a == sel!(readOnly:) => {
@@ -1432,8 +1503,19 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
     add(&m, "Back", sel!(goBack:), "[").setKeyEquivalentModifierMask(cc);
     add(&m, "Forward", sel!(goForward:), "]").setKeyEquivalentModifierMask(cc);
     line(&m);
-    let (fi, fm) = menu("Folding");
+    let (ci, cm) = menu("Show Changes");
+    for (n, t) in [("Since Opening", 0), ("Last Git Commit", 1), ("File…", 2), ("Kept Version…", 3), ("Before Another Program’s Change", 4)] {
+        add(&cm, n, sel!(showChanges:), "").setTag(t);
+    }
+    line(&cm);
+    add(&cm, "Hide Changes", sel!(showChanges:), "").setTag(5);
+    m.addItem(&ci);
     let oc = M::Command | M::Option;
+    add(&m, "Next Change", sel!(nextChange:), "\u{F701}").setKeyEquivalentModifierMask(oc);
+    add(&m, "Previous Change", sel!(previousChange:), "\u{F700}").setKeyEquivalentModifierMask(oc);
+    add(&m, "Take Back Change", sel!(takeBackChange:), "");
+    line(&m);
+    let (fi, fm) = menu("Folding");
     for (t, tag, k, mask) in [
         ("Fold", fold::HERE, "\u{F702}", oc),
         ("Unfold", fold::OPEN_HERE, "\u{F703}", oc),

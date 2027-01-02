@@ -48,9 +48,23 @@ fn units(s: &str) -> usize {
 }
 
 /// The old words as they are drawn where they were: on one line, and short.
+/// A space before them stays, or they would run into the letter before.
 pub fn shown(was: &str) -> String {
     let one = was.split_whitespace().collect::<Vec<_>>().join(" ");
-    if one.chars().count() <= 40 { one } else { one.chars().take(39).collect::<String>() + "…" }
+    let one = if one.chars().count() <= 40 { one } else { one.chars().take(39).collect::<String>() + "…" };
+    if was.starts_with(char::is_whitespace) && !one.is_empty() { format!(" {one}") } else { one }
+}
+
+/// `shown`, and the thin space that parts it from the words after it. Its width
+/// is the room made for it, and it is what is drawn.
+pub fn ghost(was: &str) -> String {
+    format!("{}\u{2009}", shown(was))
+}
+
+/// What Git printed, as text. Git hands over the bytes as committed, in whatever
+/// encoding they were; only UTF-8 is compared, and anything else is said so.
+pub fn committed_text(bytes: Vec<u8>) -> Result<String, String> {
+    String::from_utf8(bytes).map_err(|_| "The committed file is not UTF-8 text, so it can’t be compared.".into())
 }
 
 /// The changes from `was` to `now`, in order. A change runs to the end of the
@@ -125,6 +139,28 @@ mod tests {
         assert_eq!(between("a\n", ""), [Change { now: 0..0, was: "a\n".into() }]);
         assert_eq!(between("", "a\n"), [Change { now: 0..2, was: String::new() }]);
         assert!(between("same\n", "same\n").is_empty());
+    }
+
+    #[test]
+    fn old_words_are_drawn_on_one_line_and_keep_a_space_before_them() {
+        assert_eq!(shown("quick\n fox"), "quick fox");
+        assert_eq!(shown(" quiet"), " quiet");
+        assert_eq!(shown("quiet "), "quiet");
+        assert_eq!(shown("   "), "");
+        assert_eq!(ghost(" quiet "), " quiet\u{2009}");
+        let long = "word ".repeat(30);
+        assert_eq!(shown(&long).chars().count(), 40);
+        assert!(shown(&long).ends_with('…'));
+    }
+
+    #[test]
+    fn git_output_that_is_not_utf8_is_refused_with_a_reason() {
+        assert_eq!(committed_text("é\n".as_bytes().to_vec()).as_deref(), Ok("é\n"));
+        // Latin-1 “é” and the start of a UTF-16 file are not UTF-8.
+        for bytes in [vec![0x63, 0x61, 0x66, 0xE9], vec![0xFF, 0xFE, 0x61, 0x00]] {
+            let why = committed_text(bytes).unwrap_err();
+            assert!(why.contains("not UTF-8"), "{why}");
+        }
     }
 
     #[test]
