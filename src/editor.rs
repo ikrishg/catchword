@@ -894,6 +894,11 @@ impl Core {
         let one = NSNumber::new_isize(1);
         for r in &l.runs {
             let mark = r.flags & MARK != 0;
+            // Comments and what says an abbreviation is are not on the page.
+            if self.paper.get() && !source && r.flags & COMMENT != 0 && !matches!(l.kind, Kind::Code { .. } | Kind::Fence { .. }) {
+                hide(r.range.clone(), NOTHING);
+                continue;
+            }
             if mark && !(source || active && self.live(i, r.range.start)) {
                 let code = r.flags & (CODE | KEY) != 0 && r.flags & (LINK | IMAGE) == 0;
                 hide(r.range.clone(), NOTHING);
@@ -908,9 +913,9 @@ impl Core {
                 }
                 continue;
             }
-            let face = Face { mono: k.face.mono || r.flags & (CODE | HTML) != 0, bold: (k.face.bold || r.flags & (BOLD | WORD) != 0) && !mark, italic: r.flags & ITALIC != 0 && !mark };
+            let face = Face { mono: k.face.mono || r.flags & (CODE | HTML) != 0, bold: (k.face.bold || r.flags & (BOLD | WORD | TERM) != 0) && !mark, italic: r.flags & ITALIC != 0 && !mark };
             let raised = r.flags & (SUP | SUB) != 0 && !mark;
-            let size = k.size * if face.mono && !k.face.mono { 0.86 } else { 1.0 } * if raised { 0.72 } else { 1.0 } * if r.flags & KEY != 0 { 0.8 } else { 1.0 };
+            let size = k.size * if face.mono && !k.face.mono { 0.86 } else { 1.0 } * if raised { 0.72 } else { 1.0 } * if r.flags & KEY != 0 { 0.8 } else { 1.0 } * if r.flags & INOTE != 0 { 0.88 } else { 1.0 };
             if face != k.face || size != k.size {
                 set(kfont, &font(size, face), &r.range);
             }
@@ -926,7 +931,7 @@ impl Core {
                 set(kstrike, &one, &r.range);
                 set(kcolor, &c.soft, &r.range);
             }
-            if r.flags & (HTML | IMAGE | COMMENT) != 0 {
+            if r.flags & (HTML | IMAGE | COMMENT | INOTE) != 0 {
                 set(kcolor, &c.soft, &r.range);
             }
             if r.flags & STRING != 0 {
@@ -938,6 +943,16 @@ impl Core {
             }
             if r.flags & UNDER != 0 {
                 set(kunder, &one, &r.range);
+            }
+            if r.flags & ABBR != 0 {
+                // A dotted line, and what it stands for when the pointer rests on it.
+                let word = st.string().substringWithRange(NSRange::new(at + r.range.start, r.range.len())).to_string();
+                set(kunder, &NSNumber::new_isize(NSUnderlineStyle::Single.0 | NSUnderlineStyle::PatternDot.0), &r.range);
+                set(kundercolor, &c.red_soft, &r.range);
+                if let Some((_, what)) = p.abbrs.iter().find(|a| a.0 == word) {
+                    // SAFETY: a constant key exported by AppKit, given a string.
+                    set(unsafe { NSToolTipAttributeName }, &NSString::from_str(what), &r.range);
+                }
             }
             if r.flags & LINK != 0 {
                 if raised {
@@ -4760,6 +4775,7 @@ impl TextView {
         self.setSelectedRange(NSRange::new(0, 0));
         self.refresh();
         self.ivars().log.borrow_mut().clear();
+        self.close_callouts();
     }
 
     /// As tall as its text: for paper.

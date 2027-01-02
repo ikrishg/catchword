@@ -135,6 +135,16 @@ impl Core {
 }
 
 impl TextView {
+    /// A callout written `> [!NOTE]-` starts shut, when a file is first shown.
+    /// Only the view is shut: the text is as it was, and is saved and exported whole.
+    pub fn close_callouts(&self) {
+        let p = self.ivars().parsed();
+        let shut: Vec<usize> = (0..p.lines.len()).filter(|&i| p.lines[i].callout == Some(false) && fold::reach(&p, i).is_some()).map(|i| p.starts[i]).collect();
+        if !shut.is_empty() {
+            self.set_folds(|f| f.extend(shut));
+        }
+    }
+
     /// What a Fold menu item does.
     pub fn fold(&self, tag: isize) {
         let core = self.ivars();
@@ -206,6 +216,7 @@ impl TextView {
             Some(fold::What::Heading(n)) => format!("heading level {n}"),
             Some(fold::What::Item) => "list item".into(),
             Some(fold::What::Code) => "code block".into(),
+            Some(fold::What::Callout) => "callout".into(),
             None => String::new(),
         };
         format!("{kind}, {words}")
@@ -438,7 +449,16 @@ impl TextView {
         let s = self.ivars().size.get();
         let o = self.textContainerOrigin();
         let (w, h) = ((s * 1.6).round(), (s * 0.9).round());
-        Some(NSRect::new(NSPoint::new(o.x + u.origin.x + u.size.width + (s * 0.4).round(), o.y + u.origin.y + u.size.height - h - (s * 0.25).round()), NSSize::new(w, h)))
+        let mut x = o.x + u.origin.x + u.size.width + (s * 0.4).round();
+        if let Kind::Alert(n) = l.kind
+            && !self.ivars().is_active(i)
+        {
+            // The title of a callout is drawn, not written there: the dots follow it.
+            let (left, _) = self.ivars().column(self.frame().size.width - 2.0 * o.x);
+            let title: Vec<u16> = ALERTS[n as usize].encode_utf16().collect();
+            x = o.x + left + self.ivars().indent(l) + self.ivars().advance(&title, true, false, s) + (s * 0.4).round();
+        }
+        Some(NSRect::new(NSPoint::new(x, o.y + u.origin.y + u.size.height - h - (s * 0.25).round()), NSSize::new(w, h)))
     }
 
     pub(super) fn draw_folds(&self) {
