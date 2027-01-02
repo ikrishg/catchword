@@ -258,9 +258,26 @@ impl TextView {
         }
         let p = core.parsed();
         let sel = self.sel();
-        let (a, z) = (p.line_at(sel.location), p.line_at(sel.location + sel.length));
+        self.open_lines(&p, &shut, p.line_at(sel.location), p.line_at(sel.location + sel.length));
+    }
+
+    /// Opens what hides a place of the whole text, as going to a heading does
+    /// without moving the cursor. True if something opened.
+    pub fn open_unit(&self, at: usize) -> bool {
+        let core = self.ivars();
+        let unit = core.here.borrow().unit;
+        if core.folds.borrow().is_empty() || at < unit || at - unit > self.storage().length() {
+            return false;
+        }
+        let (p, shut) = (core.parsed(), core.shut());
+        let i = p.line_at(at - unit);
+        self.open_lines(&p, &shut, i, i)
+    }
+
+    fn open_lines(&self, p: &Parsed, shut: &[Range<usize>], a: usize, z: usize) -> bool {
+        let core = self.ivars();
         let inside = |i: usize| shut.iter().position(|r| r.contains(&i));
-        let (Some(n), true) = (inside(a), inside(a) == inside(z)) else { return };
+        let (Some(n), true) = (inside(a), inside(a) == inside(z)) else { return false };
         let r = shut[n].clone();
         let unit = core.here.borrow().unit;
         // Every fold that hides the selection opens; those beside it stay.
@@ -274,14 +291,15 @@ impl TextView {
                     return r.start == 0;
                 }
                 let h = p.line_at(f - unit);
-                fold::reach(&p, h).is_some_and(|x| x.contains(&a) && x.contains(&z))
+                fold::reach(p, h).is_some_and(|x| x.contains(&a) && x.contains(&z))
             })
             .collect();
         if hiding.is_empty() {
-            return;
+            return false;
         }
         self.set_folds(|f| f.retain(|x| !hiding.contains(x)));
         self.announce("Unfolded");
+        true
     }
 
     /// Where a step of the cursor goes when it would land in hidden lines:
