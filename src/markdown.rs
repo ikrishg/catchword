@@ -24,6 +24,12 @@ pub const UNDER: u32 = 2048;
 pub const KEY: u32 = 4096;
 /// Marks that show only while the cursor is in the line.
 pub const MARK: u32 = 128;
+/// The term of a definition list.
+pub const TERM: u32 = 1 << 16;
+/// A note written in the line, `^[like this]`.
+pub const INOTE: u32 = 1 << 17;
+/// An abbreviation that has been defined; its run's `link` holds what it stands for.
+pub const ABBR: u32 = 1 << 18;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowKind {
@@ -118,12 +124,28 @@ pub struct Extras {
     pub math: bool,
     /// Every formula block numbered, not only those with a `\label`.
     pub numbers: bool,
+    /// `Term` and, under it, `: what it means`.
+    pub definitions: bool,
+    /// `*[HTML]: Hyper Text Markup Language`, and the short form wherever it stands.
+    pub abbreviations: bool,
+    /// `^[a note written in the line]`.
+    pub notes: bool,
+    /// `%% a comment %%`, and `%%` alone on a line to start and end one of several lines.
+    pub comments: bool,
+    /// `> [!NOTE]-` and `> [!NOTE]+`: a callout that folds, shut or open.
+    pub callouts: bool,
 }
 
 impl Default for Extras {
     fn default() -> Extras {
-        Extras { highlight: true, scripts: false, emoji: true, math: true, numbers: false }
+        Extras { highlight: true, scripts: false, emoji: true, math: true, numbers: false, definitions: true, abbreviations: true, notes: true, comments: true, callouts: true }
     }
+}
+
+impl Extras {
+    /// None of the kinds that go beyond what GitHub shows as Markdown.
+    pub const PLAIN: Extras =
+        Extras { highlight: false, scripts: false, emoji: true, math: true, numbers: false, definitions: false, abbreviations: false, notes: false, comments: false, callouts: false };
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -217,6 +239,8 @@ pub struct Line {
     pub quote: u8,
     /// One more than the place in `ALERTS` of the callout this line is in.
     pub alert: u8,
+    /// On the first line of a callout that folds: whether it starts open.
+    pub callout: Option<bool>,
     /// Indent, `>`, list marker and checkbox: never shown as text.
     pub prefix: usize,
     pub marker: Option<Marker>,
@@ -265,6 +289,8 @@ pub struct Parsed {
     pub headings: Vec<Heading>,
     /// The headings of the whole file, where this is a part of one with a contents list.
     pub toc: Option<Vec<Heading>>,
+    /// Each abbreviation defined here, and what it stands for.
+    pub abbrs: Vec<(String, String)>,
 }
 
 impl Parsed {
@@ -314,6 +340,7 @@ struct Raw {
     spans: Vec<(Range<usize>, u32, Option<Rc<str>>)>,
     objects: Vec<(Range<usize>, What)>,
     alert: u8,
+    callout: Option<bool>,
     cells: Vec<(Range<usize>, Range<usize>, Option<bool>)>,
     part: Part,
 }
@@ -337,6 +364,7 @@ fn split(text: &str) -> Vec<Raw> {
             spans: Vec::new(),
             objects: Vec::new(),
             alert: 0,
+            callout: None,
             cells: Vec::new(),
             part: Part::None,
         });
@@ -673,7 +701,8 @@ pub fn options(extras: Extras) -> Options {
         | Options::ENABLE_GFM
         | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
         | Options::ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS;
-    if extras.math { o | Options::ENABLE_MATH } else { o }
+    let o = if extras.math { o | Options::ENABLE_MATH } else { o };
+    if extras.definitions { o | Options::ENABLE_DEFINITION_LIST } else { o }
 }
 
 /// Reads a part of a text. `lead` stands in front of it and is left out.
@@ -716,11 +745,71 @@ fn calm_of(text: &str, extras: Extras) -> Cow<'_, str> {
     if extras.math { masked(text) } else { Cow::Borrowed(text) }
 }
 
+/// The `-` or `+` after `[!NOTE]` and its like: where it is in the text, and
+/// whether the callout starts open. Only a line that holds nothing else counts,
+/// so a fenced example of the syntax is left as it is.
+pub fn foldable(text: &str) -> Vec<(usize, bool)> {
+    let mut out = Vec::new();
+    let mut fence: Option<(u8, usize)> = None;
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        let start = at;
+        at += line.len();
+        let t = line.trim_end_matches(['\n', '\r']);
+        let body = t.trim_start_matches([' ', '\t', '>']);
+        let body = body.strip_prefix(['-', '*', '+']).filter(|r| r.starts_with(' ')).map_or(body, str::trim_start);
+        let ticks = body.bytes().take_while(|c| matches!(c, b'`' | b'~')).count();
+        if ticks >= 3 {
+            let c = body.as_bytes()[0];
+            match fence {
+                None => fence = Some((c, ticks)),
+                Some((f, n)) if f == c && ticks >= n && body[ticks..].trim().is_empty() => fence = None,
+                _ => {}
+            }
+            continue;
+        }
+        if fence.is_some() || !t.trim_start().starts_with('>') {
+            continue;
+        }
+        let rest = t.trim_start_matches([' ', '\t', '>']);
+        let Some(rest) = rest.strip_prefix("[!") else { continue };
+        let Some((name, after)) = rest.split_once(']') else { continue };
+        if !ALERTS.iter().any(|a| a.eq_ignore_ascii_case(name)) {
+            continue;
+        }
+        if let Some(sign @ ('-' | '+')) = after.chars().next()
+            && after[1..].trim().is_empty()
+        {
+            out.push((start + t.len() - after.len(), sign == '+'));
+        }
+    }
+    out
+}
+
+/// The text with the sign of each foldable callout made a space, so the reader
+/// takes it for a callout. Each is one byte and stays one byte.
+fn unfolded(calm: Cow<'_, str>) -> Cow<'_, str> {
+    if !calm.contains("[!") {
+        return calm;
+    }
+    let found = foldable(&calm);
+    if found.is_empty() {
+        return calm;
+    }
+    let mut bytes = calm.into_owned().into_bytes();
+    for (at, _) in found {
+        bytes[at] = b' ';
+    }
+    // Only one ASCII byte was replaced by another.
+    Cow::Owned(String::from_utf8(bytes).unwrap_or_default())
+}
+
 /// What to read a text with, and where its front matter is. Front matter is
 /// only what stands at the very top. The reader finds a `---` block anywhere,
 /// so when there is one further down, the text is read without front matter and
 /// the top block, if any, is blanked out (byte for byte) and set apart by hand.
 pub fn reading(calm: Cow<'_, str>, extras: Extras) -> (Cow<'_, str>, Options, Option<Range<usize>>) {
+    let calm = if extras.callouts { unfolded(calm) } else { calm };
     let mut options = options(extras);
     if !(calm.contains("\n---") || calm.contains("\n+++")) {
         return (calm, options, None);
@@ -853,6 +942,8 @@ pub fn parse_with(text: &str, extras: Extras) -> Parsed {
     let (mut quote, mut depth) = (0u8, 0u8);
     let mut items: Vec<Item> = Vec::new();
     let mut open: Vec<Open> = Vec::new();
+    // The first line of each definition, whose `:` is not shown.
+    let mut defined: Vec<usize> = Vec::new();
     let mut heading: Option<usize> = None;
     let mut last_end = 0;
     // Tags of inline HTML that wait for their end.
@@ -948,6 +1039,19 @@ pub fn parse_with(text: &str, extras: Extras) -> Parsed {
                             l.marker = Some((Marker::Note(name.to_string()), 0));
                         }
                         items.push(Item { column: 4 });
+                    }
+                    Tag::DefinitionListTitle => {
+                        block(&mut raw, Kind::Para);
+                        span(&mut raw, r.clone(), TERM, None);
+                    }
+                    Tag::DefinitionListDefinition => {
+                        depth = depth.saturating_add(1);
+                        let lines = cover(&raw, &r);
+                        for l in lines.clone() {
+                            raw[l].depth = depth;
+                            raw[l].quote = quote;
+                        }
+                        defined.push(lines.start);
                     }
                     Tag::Paragraph => {
                         block(&mut raw, Kind::Para);
@@ -1105,6 +1209,7 @@ pub fn parse_with(text: &str, extras: Extras) -> Parsed {
                     depth = depth.saturating_sub(1);
                     items.pop();
                 }
+                TagEnd::DefinitionListDefinition => depth = depth.saturating_sub(1),
                 TagEnd::Strong | TagEnd::Emphasis | TagEnd::Strikethrough => {
                     open.pop();
                 }
@@ -1244,6 +1349,28 @@ pub fn parse_with(text: &str, extras: Extras) -> Parsed {
         }
     }
 
+    for i in defined {
+        let q = raw[i].quote;
+        let at = lead(&raw[i], q, 3);
+        let l = &mut raw[i];
+        if b.get(l.start + at) == Some(&b':') {
+            let spaces = b[l.start + at + 1..l.end].iter().take(4).take_while(|c| matches!(c, b' ' | b'\t')).count();
+            l.prefix = at + 1 + spaces;
+        }
+    }
+    if extras.callouts {
+        for (at, open) in foldable(text) {
+            let i = line_of(&raw, at);
+            if raw.get(i).is_some_and(|l| matches!(l.kind, Kind::Alert(_))) {
+                raw[i].callout = Some(open);
+            }
+        }
+    }
+    let abbrs = if extras.abbreviations { abbreviation_lines(text, &mut raw) } else { Vec::new() };
+    if extras.comments {
+        comments(text, &mut raw, &mut headings);
+    }
+
     for i in 0..raw.len() {
         let apart = |j: Option<usize>| j.and_then(|j| raw.get(j)).is_none_or(|l| l.kind != Kind::Para);
         if raw[i].kind == Kind::Para && raw[i].depth == 0 && raw[i].quote == 0 && text[raw[i].start..raw[i].end].trim().eq_ignore_ascii_case("[toc]") && apart(i.checked_sub(1)) && apart(Some(i + 1)) {
@@ -1258,7 +1385,7 @@ pub fn parse_with(text: &str, extras: Extras) -> Parsed {
         let s = &text[l.start..l.end];
         for u in bare_urls(s, l.prefix) {
             let r = l.start + u.start..l.start + u.end;
-            let taken = |x: &(Range<usize>, u32, Option<Rc<str>>)| x.1 & (CODE | LINK | HTML | IMAGE) != 0 && x.0.start < r.end && r.start < x.0.end;
+            let taken = |x: &(Range<usize>, u32, Option<Rc<str>>)| x.1 & (CODE | LINK | HTML | IMAGE | code::COMMENT) != 0 && x.0.start < r.end && r.start < x.0.end;
             if !l.spans.iter().any(taken) {
                 let to = &s[u];
                 let to = if to.starts_with("http") {
@@ -1272,7 +1399,7 @@ pub fn parse_with(text: &str, extras: Extras) -> Parsed {
             }
         }
         let clear = |spans: &[(Range<usize>, u32, Option<Rc<str>>)], r: &Range<usize>| {
-            let within = |x: &(Range<usize>, u32, Option<Rc<str>>)| x.1 & (CODE | HTML | IMAGE | MARK) != 0 && x.0.start < r.end && r.start < x.0.end;
+            let within = |x: &(Range<usize>, u32, Option<Rc<str>>)| x.1 & (CODE | HTML | IMAGE | MARK | code::COMMENT) != 0 && x.0.start < r.end && r.start < x.0.end;
             // Inside the address of a link counts as well: its marks cover it.
             !spans.iter().any(within)
         };
@@ -1312,7 +1439,207 @@ pub fn parse_with(text: &str, extras: Extras) -> Parsed {
         }
     }
 
-    finish(text, raw, tables, headings)
+    if extras.notes {
+        inline_notes(text, &mut raw);
+    }
+    if !abbrs.is_empty() {
+        abbreviated(text, &mut raw, &abbrs);
+    }
+
+    finish(text, raw, tables, headings, abbrs)
+}
+
+/// Bytes of quote marks and indent at the start of a line.
+fn quote_lead(s: &[u8], quote: u8) -> usize {
+    let mut i = 0;
+    for _ in 0..quote {
+        let mut j = i;
+        while j < s.len() && matches!(s[j], b' ' | b'\t') {
+            j += 1;
+        }
+        if s.get(j) != Some(&b'>') {
+            break;
+        }
+        i = j + 1;
+        if s.get(i) == Some(&b' ') {
+            i += 1;
+        }
+    }
+    while i < s.len() && matches!(s[i], b' ' | b'\t') {
+        i += 1;
+    }
+    i
+}
+
+/// Lines of the kinds that hold running words.
+fn words_line(l: &Raw) -> bool {
+    l.part == Part::None && matches!(l.kind, Kind::Para | Kind::Heading(_) | Kind::Row(RowKind::Header | RowKind::Body))
+}
+
+/// Whether some span of these kinds touches `r`.
+fn touches(l: &Raw, r: &Range<usize>, flags: u32) -> bool {
+    l.spans.iter().any(|x| x.1 & flags != 0 && x.0.start < r.end && r.start < x.0.end)
+}
+
+/// A line that says what an abbreviation stands for, `*[HTML]: Hyper Text Markup Language`.
+fn abbreviation(s: &str) -> Option<(&str, &str)> {
+    let rest = s.strip_prefix("*[")?;
+    let (name, after) = rest.split_once("]:")?;
+    let what = after.trim();
+    (!name.is_empty() && !name.trim().is_empty() && !what.is_empty()).then_some((name, what))
+}
+
+/// Finds the lines that define abbreviations and sets them apart as notes.
+fn abbreviation_lines(text: &str, raw: &mut [Raw]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for l in raw.iter_mut() {
+        if l.kind != Kind::Para || l.part != Part::None || l.marker.is_some() {
+            continue;
+        }
+        let from = (l.start + l.prefix).min(l.end);
+        let Some((name, what)) = abbreviation(text[from..l.end].trim_end()) else { continue };
+        if !out.iter().any(|a| a.0 == name) {
+            out.push((name.to_owned(), what.to_owned()));
+        }
+        l.spans.clear();
+        l.objects.clear();
+        l.spans.push((from..l.end, code::COMMENT, None));
+    }
+    out
+}
+
+fn word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// Marks each whole word that is a defined abbreviation.
+fn abbreviated(text: &str, raw: &mut [Raw], abbrs: &[(String, String)]) {
+    for l in raw.iter_mut().filter(|l| words_line(l)) {
+        let from = (l.start + l.prefix).min(l.end);
+        let s = &text[from..l.end];
+        let mut found: Vec<Range<usize>> = Vec::new();
+        for (name, _) in abbrs {
+            for (i, _) in s.match_indices(name.as_str()) {
+                let r = from + i..from + i + name.len();
+                let before = text[..r.start].chars().next_back().is_none_or(|c| !word_char(c));
+                let after = text[r.end..].chars().next().is_none_or(|c| !word_char(c));
+                if before && after && !touches(l, &r, CODE | HTML | IMAGE | LINK | MARK | INOTE | code::COMMENT) && !found.iter().any(|f| f.start < r.end && r.start < f.end) {
+                    found.push(r);
+                }
+            }
+        }
+        l.spans.extend(found.into_iter().map(|r| (r, ABBR, None)));
+    }
+}
+
+/// Where a `%%` in the line stands as a mark, and not in code or a link.
+fn comment_marks(text: &str, l: &Raw) -> Vec<usize> {
+    let from = (l.start + l.prefix).min(l.end);
+    let s = text[from..l.end].as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 1 < s.len() {
+        if s[i] == b'%' && s[i + 1] == b'%' && (i == 0 || s[i - 1] != b'\\') && !touches(l, &(from + i..from + i + 2), CODE | HTML | IMAGE | LINK) {
+            out.push(from + i);
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Sets comments apart: `%% one line %%`, and lines between two `%%` that each
+/// stand alone. A comment with no end is not one, so a stray `%%` hides nothing.
+fn comments(text: &str, raw: &mut [Raw], headings: &mut Vec<Heading>) {
+    let body = |l: &Raw| text[(l.start + l.prefix).min(l.end)..l.end].trim();
+    let plain = |l: &Raw| l.part == Part::None && matches!(l.kind, Kind::Para | Kind::Blank | Kind::Heading(_));
+    let mut done = vec![false; raw.len()];
+    let mut i = 0;
+    while i < raw.len() {
+        if plain(&raw[i]) && body(&raw[i]) == "%%" {
+            let end = (i + 1..raw.len()).take_while(|&k| plain(&raw[k])).find(|&k| body(&raw[k]).ends_with("%%"));
+            if let Some(k) = end {
+                for j in i..=k {
+                    let l = &mut raw[j];
+                    if l.kind != Kind::Blank {
+                        l.kind = Kind::Para;
+                    }
+                    l.marker = None;
+                    l.alert = 0;
+                    l.cells.clear();
+                    l.objects.clear();
+                    l.spans.clear();
+                    // A list marker stays out of it, and so does the indent.
+                    l.prefix = quote_lead(&text.as_bytes()[l.start..l.end], l.quote);
+                    let from = (l.start + l.prefix).min(l.end);
+                    if from < l.end {
+                        l.spans.push((from..l.end, code::COMMENT, None));
+                    }
+                    done[j] = true;
+                    headings.retain(|h| h.line != j);
+                }
+                i = k + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    for (i, l) in raw.iter_mut().enumerate() {
+        if done[i] || !words_line(l) {
+            continue;
+        }
+        let marks = comment_marks(text, l);
+        for pair in marks.chunks_exact(2) {
+            let r = pair[0]..pair[1] + 2;
+            if r.len() <= 4 {
+                continue;
+            }
+            l.spans.retain(|x| !(x.0.start >= r.start && x.0.end <= r.end));
+            l.objects.retain(|o| o.0.end <= r.start || o.0.start >= r.end);
+            l.spans.push((r, code::COMMENT, None));
+        }
+    }
+}
+
+/// Finds `^[a note]` in a line, with its brackets balanced and closed.
+fn inline_notes(text: &str, raw: &mut [Raw]) {
+    for l in raw.iter_mut().filter(|l| words_line(l)) {
+        let from = (l.start + l.prefix).min(l.end);
+        let s = &text[from..l.end];
+        let b = s.as_bytes();
+        let mut found: Vec<Range<usize>> = Vec::new();
+        let mut i = 0;
+        while i + 1 < b.len() {
+            let r = from + i;
+            if b[i] == b'^' && b[i + 1] == b'[' && (i == 0 || b[i - 1] != b'\\') && !touches(l, &(r..r + 2), CODE | HTML | IMAGE | LINK | code::COMMENT) {
+                let (mut depth, mut j) = (0, i + 1);
+                while j < b.len() {
+                    match b[j] {
+                        b'\\' => j += 1,
+                        b'[' => depth += 1,
+                        b']' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                    j += 1;
+                }
+                if j < b.len() && s[i + 2..j].trim().len() > 0 {
+                    found.push(from + i..from + j + 1);
+                    i = j + 1;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+        for r in found {
+            l.spans.push((r, INOTE, None));
+        }
+    }
 }
 
 /// The text with what is inside `$$` blocks made plain, letter for letter, so
@@ -1563,7 +1890,7 @@ fn odd(s: &str) -> bool {
     !s.is_ascii() && s.chars().zip(s.chars().skip(1)).any(|(a, b)| turned(a) && matches!(b, '\u{900}'..='\u{109F}' | '\u{1700}'..='\u{1CFF}'))
 }
 
-fn finish(text: &str, raw: Vec<Raw>, tables: Vec<Table>, headings: Vec<Heading>) -> Parsed {
+fn finish(text: &str, raw: Vec<Raw>, tables: Vec<Table>, headings: Vec<Heading>, abbrs: Vec<(String, String)>) -> Parsed {
     let mut lines = Vec::with_capacity(raw.len());
     let mut starts = Vec::with_capacity(raw.len());
     let mut at = 0;
@@ -1628,6 +1955,7 @@ fn finish(text: &str, raw: Vec<Raw>, tables: Vec<Table>, headings: Vec<Heading>)
             odd: odd(s),
             mixed: !s.is_ascii() && s.chars().any(|c| right_to_left(c.encode_utf8(&mut [0; 4])) == Some(true)),
             alert: l.alert,
+            callout: l.callout,
             prefix: to(l.prefix.min(s.len())),
             marker,
             runs,
@@ -1636,7 +1964,7 @@ fn finish(text: &str, raw: Vec<Raw>, tables: Vec<Table>, headings: Vec<Heading>)
         starts.push(at);
         at += len + (l.next - l.end);
     }
-    Parsed { lines, starts, tables, headings, toc: None }
+    Parsed { lines, starts, tables, headings, toc: None, abbrs }
 }
 
 /// The source of a picture at another size, in per cent of its own.
