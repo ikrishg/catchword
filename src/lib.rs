@@ -20,6 +20,7 @@ pub mod pattern;
 pub mod pdf;
 pub mod peek;
 pub mod remote;
+pub mod sheet;
 pub mod slides;
 pub mod snippets;
 pub mod text;

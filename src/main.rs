@@ -8,6 +8,7 @@ mod export;
 mod findbar;
 mod fromweb;
 mod long;
+mod paging;
 mod pictures;
 mod present;
 mod quick;

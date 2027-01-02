@@ -240,6 +240,8 @@ pub struct Core {
     pub night: Cell<bool>,
     /// Each printed page: the part of the view on it, and where that goes.
     pub sheets: RefCell<Vec<(NSRect, NSPoint)>>,
+    /// What a print job says about the file, and where its pages end.
+    pub pages: RefCell<crate::paging::Job>,
     /// Width of the column when last asked.
     measure: Cell<f64>,
     /// The cursor counts once the person has clicked or typed.
@@ -2874,6 +2876,21 @@ define_class!(
             self.draw_peek();
         }
 
+        #[unsafe(method(knowsPageRange:))]
+        fn knows_page_range(&self, range: *mut NSRange) -> bool {
+            crate::paging::plan(self, range)
+        }
+
+        #[unsafe(method(rectForPage:))]
+        fn rect_for_page(&self, page: isize) -> NSRect {
+            crate::paging::rect(self, page)
+        }
+
+        #[unsafe(method(drawPageBorderWithSize:))]
+        fn draw_page_border(&self, size: NSSize) {
+            crate::paging::border(self, size);
+        }
+
         #[unsafe(method(beginPageInRect:atPlacement:))]
         fn begin_page(&self, r: NSRect, at: NSPoint) {
             self.ivars().sheets.borrow_mut().push((r, at));
@@ -4600,6 +4617,23 @@ impl TextView {
                 (top.origin.y + o, foot.origin.y + foot.size.height + o)
             })
             .collect()
+    }
+
+    /// The top and foot of each row of type in each parsed line, counted down
+    /// the view: where a printed page may end.
+    pub fn line_rows(&self) -> Vec<Vec<(f64, f64)>> {
+        let (lm, p, o) = (self.layout(), self.parsed(), self.textContainerOrigin().y);
+        let out: Rc<RefCell<Vec<Vec<(f64, f64)>>>> = Rc::new(RefCell::new(vec![Vec::new(); p.lines.len()]));
+        let Some(g) = self.glyphs(0..usize::MAX) else { return out.take() };
+        let (sink, lm2) = (out.clone(), lm.clone());
+        let b = block2::RcBlock::new(move |r: NSRect, _: NSRect, _: NonNull<NSTextContainer>, glyphs: NSRange, _: NonNull<objc2::runtime::Bool>| {
+            let line = p.line_at(lm2.characterIndexForGlyphAtIndex(glyphs.location));
+            if let Some(rows) = sink.borrow_mut().get_mut(line) {
+                rows.push((r.origin.y + o, r.origin.y + r.size.height + o));
+            }
+        });
+        lm.enumerateLineFragmentsForGlyphRange_usingBlock(g, &b);
+        out.take()
     }
 
     pub fn heading_y(&self, line: usize) -> f64 {

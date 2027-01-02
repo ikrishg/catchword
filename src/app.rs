@@ -714,6 +714,11 @@ define_class!(
             NSPageLayout::pageLayout(self.mtm()).runModal();
         }
 
+        #[unsafe(method(pageLayout:))]
+        fn page_layout(&self, _s: Option<&AnyObject>) {
+            crate::paging::show(self.mtm());
+        }
+
         #[unsafe(method(openRecent:))]
         fn open_recent(&self, s: &NSMenuItem) {
             if let Some(p) = s.representedObject().and_then(|o| o.downcast::<NSURL>().ok()).and_then(|u| u.path()) {
@@ -1091,6 +1096,7 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
     add(&m, "Import…", sel!(importFile:), "");
     line(&m);
     add(&m, "Page Setup…", sel!(pageSetup:), "P");
+    add(&m, "Margins, Header and Footer…", sel!(pageLayout:), "");
     add(&m, "Print…", sel!(printFile:), "p");
     bar.addItem(&i);
 
