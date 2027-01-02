@@ -43,6 +43,14 @@ Find > Broken Links… lists the links of a file that lead nowhere, and Edit > C
 
 [src]: https://github.com/ikrishg/catchword "Catchword on GitHub"
 
+## Wiki links
+
+A name between double brackets is a link to a note in the same folder, by its name and without its ending: [[Markdown Sample]] leads to this page. Add `#` and a heading to go to it, as in [[Markdown Sample#Footnotes]], and `|` and words to say it your own way, as in [[Markdown Sample#Footnotes|the footnotes above]]. Point at one and a box shows the start of the note.
+
+A name is looked for in the file's own folder first, and then in the folders under it; when a folder was chosen with File > Open Folder and this file is inside it, in that one. The note nearest the file wins when two have one name. A name with no note leads to an offer to make it, in this file's folder. A file that is not saved in a folder has none to look in, so its names lead nowhere.
+
+Type `[[` and a few letters and a list of notes offers itself; after `#` it offers the headings of that note. Find > Links to This File… lists the files that link here, by a name or by an ordinary link, and a click goes to the line. Renaming a note offers to correct the links to it by its old name, lists every change, and changes nothing until you say so. Find > Broken Links… lists names with no note. In PDF and HTML a name is shown as its words, and is a link only when it names a heading of the same file. GitHub shows double brackets as plain text, and Settings > Not on GitHub > Links by name turns them into plain text here too.
+
 ## Footnotes
 
 A footnote is a small number in the text[^one] that leads to its note, and a second one[^two]. A click on the number goes to the note; pointing at it shows the note's words beside the line. Insert > Footnote (⌥⌘R) adds one.
