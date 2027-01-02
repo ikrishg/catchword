@@ -102,6 +102,7 @@
 |  | Slides as PDF | yes | File > Export > Slides as PDF: one section to a page. A section taller than the page continues on the next page, at a normal size. A heading stays with the first piece of the block under it, and each piece of a split code fence is still a code block |
 |  | HTML, styled and plain | yes | A styled page carries its pictures, whatever their size; a picture shown more than once is carried once, even when its size cannot be read, and can still be saved from the page; scripts in the text are not run |
 |  | Picture of the page | yes | PNG. A page too long for one picture becomes several, numbered in order and cut between blocks where it can be |
+|  | Share | yes | File > Share, or the Share button at the right of the title bar. Choose first what to send: the Markdown file, a PDF of it, or the selected text (as Markdown); then the Mac's share menu opens with it (AirDrop, Mail, Messages and the rest). A file with changes not yet saved, or with no name, goes as a copy of the text you see, and the file on disk is left alone. Selected Text is unavailable until something is selected. Hidden in Focus mode along with the other title bar buttons; the menu item stays |
 |  | Word, EPUB, LaTeX and others through Pandoc | yes | If Pandoc is installed. Also OpenDocument, RTF, reStructuredText, MediaWiki, Textile and OPML |
 |  | Import through Pandoc | yes |  |
 | **The rest** |  |  |  |

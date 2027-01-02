@@ -40,6 +40,8 @@ pub struct Page {
     scroll: Retained<NSScrollView>,
     foot: Foot,
     outline: Retained<NSButton>,
+    /// Opens the share menu, beside the outline button.
+    share: Retained<NSButton>,
     /// The headings, as a popover from the outline button.
     popover: RefCell<Option<Retained<NSView>>>,
     /// Highlights, notes and bookmarks of this file. Kept on this Mac.
@@ -254,6 +256,13 @@ define_class!(
             let Some(b) = s.and_then(|s| s.downcast_ref::<NSButton>()) else { return };
             if let Some(p) = self.page() {
                 p.take_mark(b.tag() as usize);
+            }
+        }
+
+        #[unsafe(method(showShare:))]
+        fn show_share(&self, _s: Option<&AnyObject>) {
+            if let Some(p) = self.page() {
+                p.choose_share();
             }
         }
 
@@ -535,8 +544,9 @@ fn bar(focus: bool, heads: usize, edited: bool) -> Bar {
 /// Room left at each side of the centred title, so it clears the traffic
 /// lights at the left and the outline button at the right.
 const TITLE_SIDE: f64 = 84.0;
-// The traffic lights end near 70 points in; the outline button's holder is 38 wide.
-const _: () = assert!(TITLE_SIDE >= 78.0 && TITLE_SIDE >= 38.0 + 4.0);
+// The traffic lights end near 70 points in; the holder of the share and outline buttons is 66 wide.
+const HOLDER: f64 = 66.0;
+const _: () = assert!(TITLE_SIDE >= 78.0 && TITLE_SIDE >= HOLDER + 4.0);
 
 /// The foot strip goes in Focus mode, unless a conflict or failure waits for an answer.
 fn bare_foot(focus: bool, stuck: bool) -> bool {
@@ -1148,6 +1158,16 @@ impl Page {
         outline.setBordered(false);
         outline.setContentTintColor(Some(&c.soft));
         outline.setToolTip(Some(ns_string!("Outline")));
+        let symbol = NSImage::imageWithSystemSymbolName_accessibilityDescription(ns_string!("square.and.arrow.up"), Some(ns_string!("Share")));
+        // SAFETY: as above.
+        let share = match &symbol {
+            Some(i) => unsafe { NSButton::buttonWithImage_target_action(i, None, None, mtm) },
+            None => button("Share"),
+        };
+        share.setBordered(false);
+        share.setContentTintColor(Some(&c.soft));
+        share.setToolTip(Some(ns_string!("Share")));
+        share.setHidden(false);
         let title = NSTextField::labelWithString(ns_string!(""), mtm);
         title.setAlignment(NSTextAlignment::Center);
         title.setLineBreakMode(NSLineBreakMode::ByTruncatingMiddle);
@@ -1164,6 +1184,7 @@ impl Page {
                 scroll,
                 foot,
                 outline,
+                share,
                 popover: RefCell::new(None),
                 marks: RefCell::new(catchword::marks::Kept { dev: 0, ino: 0, path: String::new(), marks: Vec::new() }),
                 find: FindBar::new(mtm, me.clone()),
@@ -1216,6 +1237,7 @@ impl Page {
         aim(&page.foot.disk, sel!(useDisk:));
         aim(&page.foot.word, sel!(goNext:));
         aim(&page.outline, sel!(showOutline:));
+        aim(&page.share, sel!(showShare:));
         // SAFETY: the observer takes a notification and is removed in `stop`.
         unsafe {
             NSNotificationCenter::defaultCenter().addObserver_selector_name_object(&d, sel!(scrolled:), Some(NSViewBoundsDidChangeNotification), Some(&page.scroll.contentView()));
@@ -1236,8 +1258,10 @@ impl Page {
         content.addSubview(&low);
         content.addSubview(&page.fade);
 
-        let holder = NSView::initWithFrame(NSView::alloc(mtm), NSRect::new(NSPoint::ZERO, NSSize::new(38.0, 28.0)));
-        page.outline.setFrame(NSRect::new(NSPoint::new(2.0, 2.0), NSSize::new(26.0, 24.0)));
+        let holder = NSView::initWithFrame(NSView::alloc(mtm), NSRect::new(NSPoint::ZERO, NSSize::new(HOLDER, 28.0)));
+        page.share.setFrame(NSRect::new(NSPoint::new(2.0, 2.0), NSSize::new(26.0, 24.0)));
+        page.outline.setFrame(NSRect::new(NSPoint::new(34.0, 2.0), NSSize::new(26.0, 24.0)));
+        holder.addSubview(&page.share);
         holder.addSubview(&page.outline);
         let side = NSTitlebarAccessoryViewController::new(mtm);
         side.setView(&holder);
@@ -1267,6 +1291,10 @@ impl Page {
         page.doc.borrow().changed(&page.view.whole());
         page.show_count();
         Ok(page)
+    }
+
+    pub(crate) fn share_button(&self) -> Retained<NSButton> {
+        self.share.clone()
     }
 
     pub fn path(&self) -> PathBuf {

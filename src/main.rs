@@ -14,6 +14,7 @@ mod quick;
 mod search;
 mod seek;
 mod settings;
+mod share;
 mod side;
 mod theme;
 mod window;
