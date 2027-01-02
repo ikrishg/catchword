@@ -830,9 +830,9 @@ impl Host for Page {
 
     fn allow_web(&self) {
         let a = NSAlert::new(self.view.mtm());
-        a.setMessageText(ns_string!("Show pictures from the web in this file?"));
+        a.setMessageText(ns_string!("Show pictures and video from the web in this file?"));
         a.setInformativeText(ns_string!("The sites they are on can see that someone opened it."));
-        a.addButtonWithTitle(ns_string!("Show Pictures"));
+        a.addButtonWithTitle(ns_string!("Show Them"));
         a.addButtonWithTitle(ns_string!("Cancel"));
         if a.runModal() == NSAlertFirstButtonReturn {
             self.set_web(true);

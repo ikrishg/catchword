@@ -746,7 +746,13 @@ impl Core {
             What::Media(m) => {
                 let name = m.src.rsplit('/').next().unwrap_or(&m.src);
                 let name = pictures::percent_decode(name);
-                return match media::place(self, m) {
+                let place = media::place(self, m);
+                // From the web it says where from, and waits to be allowed.
+                let name = match &place {
+                    Ok(Place::Web(a)) if !self.web.get() => format!("{name} · {} ↓", pictures::site(a)),
+                    _ => name,
+                };
+                return match place {
                     Err(why) => words(why),
                     Ok(_) if m.video => {
                         let w = room.min(s * 30.0).floor();

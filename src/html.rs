@@ -407,6 +407,20 @@ fn tame(t: &str) -> String {
         out.push_str(&rest[..i]);
         let after = &rest[i + 1..];
         let name: String = after.trim_start_matches('/').chars().take_while(char::is_ascii_alphanumeric).collect();
+        // A page inside the page is a link to that page, as in the window.
+        if name.eq_ignore_ascii_case("iframe")
+            && let Some(end) = after.find('>')
+        {
+            if !after.starts_with('/') {
+                let src = attributes(&rest[i..i + 2 + end]).into_iter().find(|a| a.0 == "src").map(|a| a.1);
+                if let Some(src) = src.filter(|s| !s.trim().is_empty()) {
+                    let src = escape(src.trim());
+                    out.push_str(&format!("<a class=\"embed\" href=\"{src}\">{src}</a>"));
+                }
+            }
+            rest = &after[end + 1..];
+            continue;
+        }
         out.push_str(if BAD.iter().any(|b| name.eq_ignore_ascii_case(b)) { "&lt;" } else { "<" });
         rest = after;
     }
@@ -498,6 +512,14 @@ mod tests {
         assert_eq!(body("a %% b %% c", Extras::PLAIN, &PLAIN), "<p>a %% b %% c</p>\n");
         // A comment for the speaker is still the browser's own kind.
         assert_eq!(h("a\n\n<!-- say -->\n\nb"), "<p>a</p>\n<!-- say -->\n<p>b</p>\n");
+    }
+
+    #[test]
+    fn an_embed_is_a_link_and_a_script_is_text() {
+        let out = h("<div>\n<iframe src=\"https://www.youtube.com/embed/x?a=1&b=2\" width=\"5\"></iframe>\n</div>\n\n<script>alert(1)</script>\n");
+        assert!(out.contains("<a class=\"embed\" href=\"https://www.youtube.com/embed/x?a=1&amp;b=2\">"), "{out}");
+        assert!(!out.contains("<iframe") && !out.contains("</iframe"), "{out}");
+        assert!(out.contains("&lt;script>"), "{out}");
     }
 
     #[test]
