@@ -5,18 +5,18 @@ use similar::{Algorithm, DiffTag, capture_diff_slices_deadline};
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
-struct Hunk {
-    base: Range<usize>,
-    new: Range<usize>,
+pub(crate) struct Hunk {
+    pub(crate) base: Range<usize>,
+    pub(crate) new: Range<usize>,
 }
 
-fn lines(s: &str) -> Vec<&str> {
+pub(crate) fn lines(s: &str) -> Vec<&str> {
     s.split_inclusive('\n').collect()
 }
 
 /// What lies between the equal parts. Only the equal parts of the diff are used,
 /// and they are checked first: the crate's insert positions can be off.
-fn hunks(a: &[&str], b: &[&str]) -> Vec<Hunk> {
+pub(crate) fn hunks(a: &[&str], b: &[&str]) -> Vec<Hunk> {
     let mut out: Vec<Hunk> = Vec::new();
     let (mut i, mut j) = (0, 0);
     let mut gap = |i: usize, x: usize, j: usize, y: usize| {
