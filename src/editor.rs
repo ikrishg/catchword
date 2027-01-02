@@ -2087,6 +2087,8 @@ define_class!(
         fn draw_background(&self, glyphs: NSRange, origin: NSPoint) {
             self.clipped(glyphs, origin, false, |g| {
                 self.furniture(g, origin);
+                // After the wash behind code, or it would cover what is marked there.
+                self.draw_changes(g, origin);
                 // SAFETY: the same call, passed on.
                 unsafe { msg_send![super(self), drawBackgroundForGlyphRange: g, atPoint: origin] }
             });
@@ -2410,11 +2412,10 @@ impl Layout {
             };
             let loc = self.locationForGlyphAtIndex(g.location);
             let Spot::After(k) = spot else {
-                // Nothing before the place to give room: a small mark, just before the first letter.
-                let h = (s * 1.22).min(frag.size.height).round();
-                let y = (frag.origin.y + loc.y - s * 0.3 - h / 2.0).round();
+                // Nothing before the place to give room: a small minus, just before the first letter.
+                let y = (frag.origin.y + loc.y - s * 0.3).round() - 1.0;
                 c.red.setFill();
-                NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(NSRect::new(NSPoint::new(frag.origin.x + loc.x - 3.0 + o.x, y + o.y), NSSize::new(2.0, h)), 1.0, 1.0).fill();
+                NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(NSRect::new(NSPoint::new(frag.origin.x + loc.x - 10.0 + o.x, y + o.y), NSSize::new(7.0, 2.0)), 1.0, 1.0).fill();
                 continue;
             };
             // The letter before the place carries the room; the words go after it.
@@ -2481,7 +2482,6 @@ impl Layout {
     /// Everything drawn that is not a letter.
     fn furniture(&self, glyphs: NSRange, o: NSPoint) {
         self.draw_reader(glyphs, o);
-        self.draw_changes(glyphs, o);
         let core = self.ivars();
         if core.source.get() || glyphs.length == 0 {
             return;
@@ -5056,6 +5056,11 @@ impl TextView {
         self.didChangeText();
         self.scrollRangeToVisible(self.sel());
         true
+    }
+
+    /// How many steps undo can take back.
+    pub fn steps(&self) -> usize {
+        self.ivars().log.borrow().len()
     }
 
     pub fn can_step(&self, redo: bool) -> Option<String> {

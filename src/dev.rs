@@ -1366,10 +1366,33 @@ fn step(cmd: &str, rest: &str) -> f64 {
                 None => println!("pattern find {:?}, chosen {:?}", crate::seek::find(v, &q, how, false), v.chosen()),
             }
         }
-        // `changes opened|git|off` marks what differs, as View > Show Changes does.
+        // `changes opened|git|other|off`, or `changes file|kept PATH`, marks what
+        // differs, as View > Show Changes does. `nextchange`, `prevchange` and
+        // `takeback` are the other three commands of the View menu; `changeinfo`
+        // says what they did, and what an undo or redo would be.
         "changes" => {
-            p.show_changes(rest);
+            match rest.split_once(' ') {
+                Some(("file", f)) => p.compare_with_file(Path::new(f), "the file"),
+                Some(("kept", f)) => p.compare_with_file(Path::new(f), "the kept version"),
+                _ => p.show_changes(rest),
+            }
             println!("changes {rest}");
+        }
+        "nextchange" => p.go_change(true),
+        "prevchange" => p.go_change(false),
+        "takeback" => p.take_back_change(),
+        "changeinfo" => {
+            let list = v.core().changes.borrow().clone();
+            let depth = v.steps();
+            println!(
+                "changes {} of {:?}: {:?}; chosen {:?}; steps {depth}; undo {:?}; redo {:?}",
+                list.len(),
+                p.comparing(),
+                list.iter().take(6).map(|c| (c.now.clone(), c.was.clone())).collect::<Vec<_>>(),
+                v.chosen(),
+                v.can_step(false),
+                v.can_step(true)
+            );
         }
         "dump" => std::fs::write(rest, v.whole().whole()).unwrap(),
         "text" => println!("{:?}", v.whole().whole()),
