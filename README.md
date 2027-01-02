@@ -28,6 +28,7 @@ There is no download yet. The first signed release is on its way; until then, [b
 - **Stays out of the way.** Each file has its own window. The outline and focus mode are in the menus until you want them. The word count stays at the foot.
 - **Remembers your place.** A file opens where you left it, even if another program edited it, and Control-Command-[ and ] go back and forward after following links. Settings can turn the first off.
 - **Shares** the file, a PDF of it or the selected text through the Mac's share menu: File > Share, or the button in the title bar.
+- **Shows what changed.** View > Show Changes marks, word by word, what differs from the file as opened, the last Git commit, another file, a kept version, or the file as another program left it. Step from change to change and take any one back; the text itself is never touched until you do.
 - **Knows where a link goes.** Point at a link to see its true address or the start of the section or file it leads to, with a warning when its words name another site; copy a heading's link; list the links that lead nowhere. Nothing is fetched.
 - **Opens from anywhere.** `catchword notes.md:20` from Terminal (Catchword > Install Command in Terminal…, only if you ask), `catchword://open?path=…` links that can show a file and never change one, and Services in Finder and other apps.
 - **Shows in Finder.** Space on a Markdown file shows the finished page, and its icon shows the first lines.
