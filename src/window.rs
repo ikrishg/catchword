@@ -56,6 +56,10 @@ pub struct Page {
     grip: Retained<Grip>,
     /// Opened from the sidebar and not changed since.
     pub passing: Cell<bool>,
+    /// What the file held when it was opened, kept in memory for Show Changes.
+    opened: RefCell<Option<catchword::text::Text>>,
+    /// What the page is compared with, and the changes found.
+    compare: RefCell<Option<(String, String)>>,
     fade: Retained<Fade>,
     low: Retained<Fade>,
     delegate: RefCell<Option<Retained<WindowDelegate>>>,
@@ -712,6 +716,7 @@ impl Host for Page {
         self.set_edited(self.doc.borrow().changed(&self.view.whole()));
         self.catchword();
         self.show_count();
+        self.show_changes_again();
         match self.stuck.get() {
             None => self.save_soon(0.5),
             // What stopped the save may be over, such as a full disk.
@@ -1239,6 +1244,8 @@ impl Page {
                 side: RefCell::new(None),
                 grip: Grip::new(mtm, me.clone()),
                 passing: Cell::new(false),
+                opened: RefCell::new(None),
+                compare: RefCell::new(None),
                 fade: Fade::new(mtm, true, NSRect::new(NSPoint::new(0.0, b.size.height - 18.0), NSSize::new(b.size.width, 18.0))),
                 low: low.clone(),
                 delegate: RefCell::new(None),
@@ -1326,6 +1333,7 @@ impl Page {
         }
         page.name();
         page.settle_folder();
+        *page.opened.borrow_mut() = Some(text.clone());
         page.view.load(&text);
         page.load_marks();
         page.show_bar();
@@ -1840,6 +1848,50 @@ impl Page {
     fn cannot_hold(&self, c: char) -> String {
         let name = self.doc.borrow().encoding().name();
         format!("Not saved: {name} can’t hold “{c}” (U+{:04X}). Take it out to save; nothing else is lost.", c as u32)
+    }
+
+    /// Marks what differs from an earlier copy: `how` is `opened`, `git` or `off`.
+    /// Only the look of the page changes, never its text or its steps.
+    pub fn show_changes(&self, how: &str) {
+        let now = self.view.whole().whole();
+        let found = match how {
+            "opened" => self.opened.borrow().as_ref().map(|t| ("the file as opened".to_owned(), t.whole())),
+            "git" => match git_copy(&self.path()) {
+                Ok(t) => Some(("the last Git commit".to_owned(), t)),
+                Err(why) => {
+                    crate::app::alert("The last Git commit can’t be compared.", &why);
+                    return;
+                }
+            },
+            _ => None,
+        };
+        let Some((label, was)) = found else {
+            self.compare.take();
+            self.view.set_changes(Vec::new());
+            self.note("Changes are hidden.");
+            return;
+        };
+        // A file with Windows line endings may be in Git with the other kind.
+        let was = match (now.contains("\r\n"), was.contains("\r\n")) {
+            (true, false) => was.replace('\n', "\r\n"),
+            (false, true) => was.replace("\r\n", "\n"),
+            _ => was,
+        };
+        let n = catchword::changes::between(&was, &now).len();
+        *self.compare.borrow_mut() = Some((label.clone(), was));
+        self.view.set_changes(catchword::changes::between(self.compare.borrow().as_ref().map_or("", |c| &c.1), &now));
+        self.note(&match n {
+            0 => format!("No changes from {label}."),
+            1 => format!("1 change from {label}."),
+            n => format!("{n} changes from {label}."),
+        });
+    }
+
+    /// After an edit or a change from another program.
+    fn show_changes_again(&self) {
+        let Some((_, was)) = self.compare.borrow().clone() else { return };
+        let now = self.view.whole().whole();
+        self.view.set_changes(catchword::changes::between(&was, &now));
     }
 
     /// Reads the file again in another encoding, when the guess was wrong.
@@ -3107,4 +3159,29 @@ mod tests {
         assert!(standing_foot("100%"));
         assert!(!standing_foot("Counting…"));
     }
+}
+
+/// The file as the last Git commit has it. It asks `xcode-select` first, so the
+/// Mac's offer to install developer tools never opens, and it uses no network.
+fn git_copy(path: &Path) -> Result<String, String> {
+    use std::process::Command;
+    let tools = Command::new("/usr/bin/xcode-select").arg("-p").output().is_ok_and(|o| o.status.success());
+    if !tools {
+        return Err("Git is part of the Mac’s developer tools, which are not installed. Catchword does not start their installation.".into());
+    }
+    let (dir, name) = (path.parent().unwrap_or(Path::new("/")), path.file_name().unwrap_or_default());
+    let mut at = std::ffi::OsString::from("HEAD:./");
+    at.push(name);
+    let out = Command::new("/usr/bin/git")
+        .args(["-c", "core.fsmonitor=false", "show"])
+        .arg(&at)
+        .current_dir(dir)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err("This file is not in a Git folder, or has not been committed.".into());
+    }
+    String::from_utf8(out.stdout).map_err(|_| "The committed file is not UTF-8 text.".into())
 }
