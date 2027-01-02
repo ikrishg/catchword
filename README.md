@@ -19,7 +19,7 @@ There is no download yet. The first signed release is on its way; until then, [b
 
 ## What it does
 
-- **Reads well.** Headings, lists, tables, callouts, footnotes, pictures and code in colour, in light and dark.
+- **Reads well.** Headings, lists, tables, callouts, footnotes, pictures and code in colour, in light and dark. Beyond GitHub's Markdown: definition lists, abbreviations, notes in the line, comments and callouts that fold, each with a switch in Settings.
 - **Edits in place.** Tick a box with a click. Change a table cell where it stands. Choose a new table's size from a grid, and drag a table's corner to add or take away rows and columns. Return, Tab and the arrows do what you expect in lists and tables.
 - **Draws maths and diagrams.** LaTeX and Mermaid, natively, in the page.
 - **Looks closely.** Double-click a picture or a diagram, or choose View > Look Closely, and it fills the window to zoom and move around in. The arrows go on to the next one; Copy, Save and Open in Preview are at the foot.
