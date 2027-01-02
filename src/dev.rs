@@ -487,6 +487,27 @@ fn step(cmd: &str, rest: &str) -> f64 {
             println!("{}", v.copy_said());
         }
         "code" => println!("{}", v.copy_said()),
+        // `fold 0` folds here, 1 unfolds here, 2 folds all, 3 unfolds all, 10 + n folds to level n.
+        "fold" => {
+            v.fold(n()[0] as isize);
+            w.displayIfNeeded();
+            println!("{}", v.folds_said());
+        }
+        "folds" => println!("{}", v.folds_said()),
+        "nearline" => {
+            let at = v.near_line(n()[0] as usize);
+            w.displayIfNeeded();
+            println!("near {:?} {}", at.map(|p| (p.x.round(), p.y.round())), v.folds_said());
+        }
+        "foldmark" => {
+            let Some(at) = v.near_line(n()[0] as usize) else {
+                println!("no fold mark");
+                return 0.02;
+            };
+            click(at);
+            w.displayIfNeeded();
+            println!("{}", v.folds_said());
+        }
         "codes" => println!("{}", v.code_said()),
         "slidecode" => {
             v.slide_code_here(n()[0]);
@@ -600,7 +621,26 @@ fn step(cmd: &str, rest: &str) -> f64 {
             )
             .unwrap();
             // Command-R, Option-Command-P and Option-Command-L are menu shortcuts, so they go through the app.
-            if (name == "r" || name == "p" || name == "l") && flags.contains(NSEventModifierFlags::Command) {
+            // Option-Command with an arrow folds: it goes through the menu's own matching of shortcuts.
+            if (name == "left" || name == "right") && flags.contains(NSEventModifierFlags::Command | NSEventModifierFlags::Option) {
+                // The window of a script is never key, so the item the menu matches is sent to it.
+                fn find(m: &NSMenu, k: &str, f: NSEventModifierFlags) -> Option<Retained<NSMenuItem>> {
+                    m.itemArray().iter().find_map(|i| {
+                        let own = i.keyEquivalentModifierMask() & (NSEventModifierFlags::Command | NSEventModifierFlags::Option | NSEventModifierFlags::Shift | NSEventModifierFlags::Control);
+                        if i.keyEquivalent().to_string() == k && own == f { Some(i) } else { i.submenu().and_then(|s| find(&s, k, f)) }
+                    })
+                }
+                let mask = flags & (NSEventModifierFlags::Command | NSEventModifierFlags::Option | NSEventModifierFlags::Shift | NSEventModifierFlags::Control);
+                let item = app.mainMenu().and_then(|m| find(&m, &ch.to_string(), mask));
+                let took = app.mainMenu().is_some_and(|m| m.performKeyEquivalent(&e));
+                println!("menu key {rest}: {took} {:?}", item.as_ref().map(|i| (i.title().to_string(), i.tag())));
+                if let Some(i) = item.filter(|_| took)
+                    && let Some(a) = i.action()
+                {
+                    // SAFETY: the same as choosing the item, from the window's first responder on.
+                    unsafe { w.firstResponder().map(|r| r.tryToPerform_with(a, Some(&i))) };
+                }
+            } else if (name == "r" || name == "p" || name == "l") && flags.contains(NSEventModifierFlags::Command) {
                 app.sendEvent(&e);
             } else {
                 v.keyDown(&e);

@@ -27,6 +27,9 @@ use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
 use std::time::Instant;
 
+#[path = "folds.rs"]
+pub mod folds;
+
 /// What the window needs to hear about.
 pub trait Host {
     fn changed(&self);
@@ -292,6 +295,13 @@ pub struct Core {
     copied: Cell<Option<usize>>,
     /// Each code block that may scroll sideways.
     codes: RefCell<Rc<Vec<CodeGeo>>>,
+    /// Closed headings, list items and code blocks: where each closed line
+    /// starts, in UTF-16 units of the whole text. See folds.rs.
+    pub folds: RefCell<Vec<usize>>,
+    fold_gen: Cell<usize>,
+    shut: RefCell<folds::Shut>,
+    /// The line whose fold mark shows because the pointer is near it.
+    hover_fold: Cell<Option<usize>>,
 }
 
 /// Something drawn in the text, at its size on the page.
@@ -1225,7 +1235,7 @@ impl Core {
         let Some(l) = parsed.lines.get(i) else { return p };
         let (left, measure) = self.column(width);
         let make = |x: f64, y: f64, w: f64| NSRect::new(NSPoint::new(x, y), NSSize::new(w.max(8.0), p.size.height));
-        if self.source.get() {
+        if self.source.get() || self.is_shut(i) {
             return make(left, p.origin.y, measure);
         }
         let rel = ci - parsed.starts[i];
@@ -1443,6 +1453,13 @@ impl Core {
         let i = parsed.line_at(ci);
         let Some(l) = parsed.lines.get(i) else { return };
         let folded = matches!(l.part, Part::Middle | Part::Last) && !self.is_active(i);
+        if self.is_shut(i) {
+            // A line a fold hides takes next to no room.
+            rect.size.height = 0.001;
+            used.size.height = 0.001;
+            used.size.width = 0.0;
+            return;
+        }
         if !self.source.get() && (folded || self.breaks(i, l, ci - parsed.starts[i])) {
             rect.size.height = 0.01;
             used.size.height = 0.01;
@@ -2191,7 +2208,7 @@ impl Layout {
         let mut numbered: Option<(usize, usize)> = None;
         for i in first..=last.min(p.lines.len().saturating_sub(1)) {
             let (l, at) = (&p.lines[i], p.starts[i]);
-            if l.full == 0 && l.marker.is_none() {
+            if l.full == 0 && l.marker.is_none() || core.is_shut(i) {
                 continue;
             }
             let top = self.frag(at);
@@ -2481,10 +2498,20 @@ define_class!(
             let len = st.length();
             let mut new: Option<Vec<NSGlyphProperty>> = None;
             let (mut run, mut how) = (NSRange::new(0, 0), 0);
+            let folding = !self.ivars().folds.borrow().is_empty();
+            let (mut shut, mut shut_run) = (false, 0..0);
             for k in 0..n {
                 let ch = idx[k];
                 if ch >= len {
                     break;
+                }
+                if folding && !shut_run.contains(&ch) {
+                    (shut, shut_run) = self.ivars().fold_run(ch);
+                }
+                if shut {
+                    // As a hidden mark: see below.
+                    new.get_or_insert_with(|| old.to_vec())[k] = if ch != shut_run.start && ch + 1 < len { NSGlyphProperty::Null } else { NSGlyphProperty::ControlCharacter };
+                    continue;
                 }
                 if !(run.location..run.location + run.length).contains(&ch) {
                     how = hidden(&st, ch, &mut run);
@@ -2522,6 +2549,9 @@ define_class!(
             // SAFETY: as above.
             let Some(st) = (unsafe { lm.textStorage() }) else { return a };
             let how = if ci < st.length() { hidden(&st, ci, &mut NSRange::new(0, 0)) } else { 0 };
+            if !self.ivars().folds.borrow().is_empty() && self.ivars().fold_run(ci).0 {
+                return NSControlCharacterAction::ZeroAdvancement;
+            }
             match how {
                 PIPE | BREAK if self.ivars().has_rtl(ci) => NSControlCharacterAction::ParagraphBreak,
                 NOTHING => NSControlCharacterAction::ZeroAdvancement,
@@ -2539,6 +2569,9 @@ define_class!(
             // SAFETY: as above.
             let how = unsafe { lm.textStorage() }.map_or(0, |st| hidden(&st, ci, &mut NSRange::new(0, 0)));
             let core = self.ivars();
+            if !core.folds.borrow().is_empty() && core.fold_run(ci).0 {
+                return NSRect::new(p, NSSize::new(0.0, 1.0));
+            }
             let w = match how {
                 PIPE | BREAK => 1e5,
                 OBJECT => {
@@ -2585,6 +2618,8 @@ define_class!(
             {
                 v.noted();
             }
+            let unit = core.here.borrow().unit;
+            core.folds_moved(unit + r.location, (r.length as isize - delta).max(0) as usize, r.length);
             if !core.quiet.get() {
                 core.record(st, &text, r, delta);
                 let old = (r.length as isize - delta).max(0) as usize;
@@ -2633,7 +2668,12 @@ define_class!(
             {
                 to = core.over_hidden(&st, old, to);
             }
-            NSRange::new(core.snap(old, to), 0)
+            let to = core.snap(old, to);
+            // A step does not land in lines a fold hides.
+            match v.downcast_ref::<TextView>() {
+                Some(v) if core.stepping.get() => NSRange::new(v.step_over_folds(old, to), 0),
+                _ => NSRange::new(to, 0),
+            }
         }
 
         #[unsafe(method(textViewDidChangeSelection:))]
@@ -2871,6 +2911,7 @@ define_class!(
             self.draw_stuck();
             self.draw_corner();
             self.draw_copy();
+            self.draw_folds();
             self.draw_peek();
         }
 
@@ -2911,7 +2952,7 @@ define_class!(
             }
             let core = self.ivars();
             let at = self.convertPoint_fromView(e.locationInWindow(), None);
-            if self.copy_at(at) {
+            if self.copy_at(at) || self.fold_click(at) {
                 return;
             }
             if self.out_of_frame(at) {
@@ -3125,6 +3166,7 @@ define_class!(
                 return;
             }
             self.hover_code(at);
+            self.hover_fold(at);
             if self.copy_button_at(at).is_some() {
                 NSCursor::pointingHandCursor().set();
                 return;
@@ -3136,6 +3178,7 @@ define_class!(
         #[unsafe(method(mouseExited:))]
         fn mouse_exited(&self, e: &NSEvent) {
             self.hover_code_off();
+            self.hover_fold_off();
             // SAFETY: the same call, passed on.
             unsafe { msg_send![super(self), mouseExited: e] }
         }
@@ -3339,6 +3382,12 @@ define_class!(
                 // SAFETY: the same call, passed on.
                 _ => unsafe { msg_send![super(self), validateMenuItem: i] },
             }
+        }
+
+        #[unsafe(method(fold:))]
+        fn fold_item(&self, s: Option<&AnyObject>) {
+            let tag = s.and_then(|s| s.downcast_ref::<NSMenuItem>()).map_or(folds::HERE, |i| i.tag());
+            self.fold(tag);
         }
 
         #[unsafe(method(insertNewline:))]
@@ -3748,6 +3797,7 @@ impl TextView {
 
     /// The cursor was moved.
     pub fn moved_cursor(&self) {
+        self.open_chosen();
         self.show_cell();
         self.show_code();
         self.update_active();

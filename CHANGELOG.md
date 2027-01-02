@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Headings, list items and code blocks fold. A mark appears beside one when the pointer is near, and a click closes it to its first line; the dots after it open it again. View > Folding has Fold and Unfold (Option-Command-Left and Right), Fold All and Unfold All (Shift-Option-Command-Left and Right) and Fold to Level. Find, Search in Folder, going to a heading or a line and Undo open what they reach. The file is not changed: what is folded is still saved, copied, printed and exported in full (#24)
 - A table heading that stays at the top of the view no longer cuts through the row under it: the row shows whole, or not at all until it has passed. The heading still leaves with the table, and keeps the line under it while it stays (#168)
 - After a heading click sorts a table in the view, typing in that heading keeps the order shown. The file is not changed until Table > Sort Rows by Column (#167)
 - With line numbers on, a wrapped code line keeps its number on the first row, and each continuation is marked so it does not look like a missing number. The numbers are still drawn only, so they are never copied (#177)

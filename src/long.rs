@@ -309,6 +309,38 @@ fn steps(list: &[(Range<usize>, String)], old: &[u16], base: usize) -> Vec<Edit>
     out
 }
 
+/// The part around a byte, and all of each closed heading it reaches into, so
+/// that what comes after a fold is in the view with the heading above it.
+fn around_folds(b: &Book, folds: &[usize], byte: usize) -> Range<usize> {
+    let mut r = b.around(byte, PART);
+    if folds.is_empty() {
+        return r;
+    }
+    let heads = b.heads();
+    let closed: Vec<Range<usize>> = folds
+        .iter()
+        .filter_map(|&a| {
+            let n = heads.iter().position(|h| h.at == a)?;
+            let end = heads[n + 1..].iter().find(|h| h.level <= heads[n].level).map_or(b.text.len(), |h| b.text.byte_of(h.at));
+            Some(b.text.byte_of(a)..end)
+        })
+        .collect();
+    loop {
+        let was = r.clone();
+        for c in &closed {
+            if c.start < r.end && c.end > r.end {
+                r.end = r.end.max(b.around(c.end, PART).end);
+            }
+            if c.start < r.start && c.end > r.start {
+                r.start = r.start.min(b.around(c.start, PART).start);
+            }
+        }
+        if r == was {
+            return r;
+        }
+    }
+}
+
 fn to_ns(r: Range<usize>) -> NSRange {
     NSRange::new(r.start, r.len())
 }
@@ -484,7 +516,7 @@ impl TextView {
         let (to, text, lead, unit) = {
             let mut b = core.book.borrow_mut();
             let b = b.as_mut().expect("only for a long text");
-            let to = b.around(byte, PART);
+            let to = around_folds(b, &core.folds.borrow(), byte);
             b.read(to.clone());
             let text = b.text.string(to.clone());
             let lead = b.lead(to.clone(), &text);
@@ -688,7 +720,7 @@ impl TextView {
         let to = {
             let b = core.book.borrow();
             let Some(b) = b.as_ref() else { return };
-            b.around(b.text.byte_of(at), PART)
+            around_folds(b, &core.folds.borrow(), b.text.byte_of(at))
         };
         self.shift(to);
     }
@@ -769,6 +801,7 @@ impl TextView {
             let e = Edit { at: r.start, old: b.text.slice(r.clone()), new: new.encode_utf16().collect() };
             let bytes = b.text.byte_of(r.start)..b.text.byte_of(r.end);
             b.change(bytes, new.as_bytes());
+            core.folds_moved(r.start, r.len(), units(new));
             core.note_step(e, r);
         }
         self.noted();
@@ -802,6 +835,9 @@ impl TextView {
             let (Ok(text), true) = (String::from_utf16(&new), String::from_utf16(&old).is_ok()) else { return false };
             let bytes = b.text.byte_of(a)..b.text.byte_of(z);
             b.change(bytes, text.as_bytes());
+            for (r, s) in list.iter().rev() {
+                core.folds_moved(r.start, r.len(), units(s));
+            }
             core.new_step();
             for e in steps(list, &old, a) {
                 core.note_step(e, sel.clone());
@@ -869,6 +905,7 @@ impl TextView {
             for (r, new) in edits {
                 let bytes = b.text.byte_of(r.start)..b.text.byte_of(r.end);
                 b.change(bytes, String::from_utf16_lossy(new).as_bytes());
+                self.core().folds_moved(r.start, r.len(), new.len());
             }
         }
         self.noted();
@@ -909,6 +946,7 @@ impl TextView {
                 (top, ends) = (shift(top), (shift(ends.0), shift(ends.1)));
                 let bytes = b.text.byte_of(r.start)..b.text.byte_of(r.end);
                 b.change(bytes, s.as_bytes());
+                core.folds_moved(r.start, r.len(), n);
                 moves.push((r.clone(), n));
             }
         }
