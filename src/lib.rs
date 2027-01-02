@@ -12,6 +12,7 @@ pub mod find;
 pub mod fold;
 pub mod formulas;
 pub mod glance;
+pub mod help;
 pub mod html;
 pub mod link;
 pub mod look;
