@@ -207,6 +207,7 @@ fn make(mtm: MainThreadMarker) -> (Retained<NSWindow>, Retained<Target>) {
                     // SAFETY: the target implements the action and is kept with the window.
                     let h = unsafe { NSButton::buttonWithTitle_target_action(ns_string!(""), Some(&target), Some(sel!(learn:)), mtm) };
                     h.setBezelStyle(NSBezelStyle::HelpButton);
+                    h.setControlSize(NSControlSize::Small);
                     h.setTag(n);
                     h.setToolTip(Some(&NSString::from_str(&format!("Show “{section}” in the Markdown Sample"))));
                     b.setToolTip(Some(&NSString::from_str(&format!("Shown in the Markdown Sample, under “{section}”"))));
