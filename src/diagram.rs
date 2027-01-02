@@ -143,11 +143,21 @@ pub fn drawn(lang: &str, src: &str, look: &Look, dark: bool) -> Result<Drawn, St
     let s = std::panic::catch_unwind(|| naiad::render(src, &o)).map_err(|_| "This diagram cannot be drawn".to_owned())?.map_err(|e| e.to_string())?;
     let size: Vec<f64> = value(&s, "viewBox").unwrap_or_default().split_whitespace().filter_map(|n| n.parse().ok()).collect();
     let &[x, y, w, h] = &size[..] else { return Err("This diagram has no size".into()) };
-    if !(w > 0.0 && h > 0.0 && w < 50_000.0 && h < 50_000.0) {
-        return Err("This diagram is empty".into());
-    }
+    fits(w, h)?;
     let links = links(&s).into_iter().map(|([lx, ly, lw, lh], k)| ([lx - x, ly - y, lw, lh], k)).collect();
     Ok(Drawn { svg: tidy(&s).replacen("width=\"100%\"", &format!("width=\"{w}\" height=\"{h}\""), 1), width: w, height: h, links })
+}
+
+/// Whether a drawing of this size can be shown: it has room inside and is not
+/// as big as 50,000 points either way.
+fn fits(w: f64, h: f64) -> Result<(), String> {
+    if !(w > 0.0 && h > 0.0) {
+        Err("This diagram is empty".into())
+    } else if w >= 50_000.0 || h >= 50_000.0 {
+        Err("This diagram is too large".into())
+    } else {
+        Ok(())
+    }
 }
 
 /// The link at a point of a diagram, in its own points.
@@ -440,6 +450,17 @@ fn words(own: &[(&str, String)], inner: &str, out: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_diagram_too_big_is_not_called_empty() {
+        assert_eq!(fits(300.0, 200.0), Ok(()));
+        assert_eq!(fits(49_999.0, 1.0), Ok(()));
+        assert_eq!(fits(0.0, 200.0), Err("This diagram is empty".into()));
+        assert_eq!(fits(300.0, -1.0), Err("This diagram is empty".into()));
+        assert_eq!(fits(f64::NAN, 200.0), Err("This diagram is empty".into()));
+        assert_eq!(fits(50_000.0, 200.0), Err("This diagram is too large".into()));
+        assert_eq!(fits(300.0, 120_000.0), Err("This diagram is too large".into()));
+    }
 
     #[test]
     fn draws_what_the_mac_can_read() {
