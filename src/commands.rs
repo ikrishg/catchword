@@ -319,6 +319,12 @@ impl TextView {
         self.setSelectedRange(NSRange::new(r.start, r.len()));
     }
 
+    /// The selected text as Markdown, as Copy As > Markdown copies it.
+    pub fn selected_markdown(&self) -> String {
+        let r = self.selected();
+        self.slice(r.location..r.location + r.length)
+    }
+
     fn slice(&self, r: Range<usize>) -> String {
         String::from_utf16_lossy(&self.text().encode_utf16().skip(r.start).take(r.len()).collect::<Vec<_>>())
     }

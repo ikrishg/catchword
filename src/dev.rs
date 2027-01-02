@@ -1159,6 +1159,24 @@ fn step(cmd: &str, rest: &str) -> f64 {
             p.export_to(what, Path::new(to));
             println!("export {what} {:.0?}", t.elapsed());
         }
+        "share" => {
+            // `share file|pdf|text`: what would be sent, and open the share menu.
+            let what = match rest {
+                "pdf" => crate::share::Shared::Pdf,
+                "text" => crate::share::Shared::Text,
+                _ => crate::share::Shared::File,
+            };
+            p.share(what);
+        }
+        "sharemenu" => p.choose_share(),
+        "shareitem" => {
+            let what = match rest {
+                "pdf" => crate::share::Shared::Pdf,
+                "text" => crate::share::Shared::Text,
+                _ => crate::share::Shared::File,
+            };
+            println!("{:?}", p.share_item(what));
+        }
         "present" => {
             crate::present::start(&p);
             println!("{}", crate::present::said());

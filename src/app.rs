@@ -521,6 +521,14 @@ define_class!(
     }
 
     impl App {
+        /// File > Share, and the Share button's menu: `tag` says what.
+        #[unsafe(method(shareThis:))]
+        fn share_this(&self, i: &NSMenuItem) {
+            if let (Some(p), Some(what)) = (front(), crate::share::Shared::from_tag(i.tag())) {
+                p.share(what);
+            }
+        }
+
         #[unsafe(method(openFile:))]
         fn open_file(&self, _s: Option<&AnyObject>) {
             choose();
@@ -982,6 +990,10 @@ define_class!(
                     on(p.as_ref().is_some_and(|p| p.view.core().web.get()));
                     p.is_some()
                 }
+                Some(a) if a == sel!(shareThis:) => {
+                    let p = front();
+                    crate::share::Shared::from_tag(i.tag()).is_some_and(|w| p.is_some_and(|p| p.can_share(w)))
+                }
                 Some(a) if a == sel!(reopenClosed:) => CLOSED.with_borrow(|c| !c.is_empty()),
                 Some(a) if a == sel!(reopenEncoding:) => {
                     let p = front().filter(|p| !p.is_draft());
@@ -1108,6 +1120,11 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
     }
     m.addItem(&ei);
     add(&m, "Import…", sel!(importFile:), "");
+    let (si, sm) = menu("Share");
+    for (what, title) in crate::share::Shared::ALL {
+        add(&sm, title, sel!(shareThis:), "").setTag(what.tag());
+    }
+    m.addItem(&si);
     line(&m);
     add(&m, "Page Setup…", sel!(pageSetup:), "P");
     add(&m, "Print…", sel!(printFile:), "p");
