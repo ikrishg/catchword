@@ -1102,6 +1102,14 @@ define_class!(
             go_history(false);
         }
 
+        /// Find > Broken Links…, the list of links in the front file that lead nowhere.
+        #[unsafe(method(brokenLinks:))]
+        fn broken_links_menu(&self, _s: Option<&AnyObject>) {
+            if let Some(p) = front() {
+                p.show_broken();
+            }
+        }
+
         #[unsafe(method(showMarkList:))]
         fn show_mark_list(&self, _s: Option<&AnyObject>) {
             if let Some(p) = front() {
