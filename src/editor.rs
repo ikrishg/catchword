@@ -752,7 +752,8 @@ impl Core {
                         let w = room.min(s * 30.0).floor();
                         Drawn { size: NSSize::new(w, (w * 9.0 / 16.0).round()), drop: 0.0, what: Show::Media(name, true) }
                     }
-                    Ok(_) => Drawn { size: NSSize::new(room.min(s * 24.0).floor(), (s * 2.6).round()), drop: (s * 0.6).round(), what: Show::Media(name, false) },
+                    // Tall enough for the player's own controls.
+                    Ok(_) => Drawn { size: NSSize::new(room.min(s * 24.0).floor(), (s * 3.4).round().max(54.0)), drop: (s * 0.6).round(), what: Show::Media(name, false) },
                 };
             }
         };
