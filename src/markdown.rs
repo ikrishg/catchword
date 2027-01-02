@@ -1535,7 +1535,7 @@ fn abbreviated(text: &str, raw: &mut [Raw], abbrs: &[(String, String)]) {
 /// Where a `%%` in the line stands as a mark, and not in code or a link.
 fn comment_marks(text: &str, l: &Raw) -> Vec<usize> {
     let from = (l.start + l.prefix).min(l.end);
-    let s = text[from..l.end].as_bytes();
+    let s = &text.as_bytes()[from..l.end];
     let mut out = Vec::new();
     let mut i = 0;
     while i + 1 < s.len() {
@@ -1590,7 +1590,7 @@ fn comments(text: &str, raw: &mut [Raw], headings: &mut Vec<Heading>) {
             continue;
         }
         let marks = comment_marks(text, l);
-        for pair in marks.chunks_exact(2) {
+        for pair in marks.as_chunks::<2>().0 {
             let r = pair[0]..pair[1] + 2;
             if r.len() <= 4 {
                 continue;
@@ -1628,7 +1628,7 @@ fn inline_notes(text: &str, raw: &mut [Raw]) {
                     }
                     j += 1;
                 }
-                if j < b.len() && s[i + 2..j].trim().len() > 0 {
+                if j < b.len() && !s[i + 2..j].trim().is_empty() {
                     found.push(from + i..from + j + 1);
                     i = j + 1;
                     continue;
@@ -2036,7 +2036,8 @@ pub fn words(text: &str, parsed: &Parsed) -> usize {
                 shown.push_str(&String::from_utf16_lossy(&units[start + r.start..start + r.end]));
             }
         };
-        for m in l.runs.iter().filter(|r| r.flags & MARK != 0) {
+        // A comment is not words of the page.
+        for m in l.runs.iter().filter(|r| r.flags & MARK != 0 || r.flags & code::COMMENT != 0 && !matches!(l.kind, Kind::Code { .. })) {
             take(at..m.range.start);
             at = at.max(m.range.end);
         }
@@ -2635,5 +2636,13 @@ mod tests {
             assert!(defs || format!("{a:?}") == format!("{b:?}"), "{}", f.display());
         }
         assert!(n >= 3);
+    }
+
+    #[test]
+    fn a_comment_is_not_counted() {
+        let s = "one two %% three four %% five\n\n%%\nsix\n%%\n\n*[A]: seven\n";
+        assert_eq!(words(s, &parse(s)), 3);
+        let off = Extras { comments: false, abbreviations: false, ..Extras::default() };
+        assert!(words(s, &parse_with(s, off)) > 3);
     }
 }
