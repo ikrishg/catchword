@@ -239,6 +239,8 @@ pub struct Core {
     pub reading: Cell<bool>,
     /// Highlights, notes and bookmarks: whole-file UTF-16 ranges, drawn only.
     pub reader: RefCell<Vec<(usize, usize)>>,
+    /// Where the page differs from an earlier copy: whole-file UTF-16 ranges, drawn only.
+    pub changes: RefCell<Rc<Vec<catchword::changes::Change>>>,
     /// A tick in reading mode is allowed to change the one character.
     tick_ok: Cell<bool>,
     /// Laid out for print, without the window's margins.
@@ -829,6 +831,42 @@ impl Core {
     }
 
     fn style_line(&self, st: &NSTextStorage, p: &Parsed, i: usize, active: bool) {
+        self.style_line_plain(st, p, i, active);
+        self.make_room(st, p, i);
+    }
+
+    /// Where words were taken away, the letter before them is given the width
+    /// of those words, which are drawn there. Only the layout changes, never
+    /// the text. Table cells, code and drawings have no room for them.
+    fn make_room(&self, st: &NSTextStorage, p: &Parsed, i: usize) {
+        let list = self.changes.borrow().clone();
+        if list.is_empty() || self.source.get() {
+            return;
+        }
+        let l = &p.lines[i];
+        let at = p.starts[i];
+        if !matches!(l.kind, Kind::Para | Kind::Heading(_)) || !l.objects.is_empty() {
+            return;
+        }
+        let unit = self.here.borrow().unit;
+        for c in list.iter().filter(|c| !c.was.is_empty()) {
+            let Some(a) = c.now.start.checked_sub(unit).filter(|a| (at..at + l.len).contains(a) || *a == at + l.len && at + l.len > at) else { continue };
+            // The last letter of this line before the place that is not hidden.
+            let Some(k) = (at..a).rev().find(|k| unsafe { st.attribute_atIndex_effectiveRange(hide_key(), *k, std::ptr::null_mut()) }.is_none()) else { continue };
+            let width = self.ghost_width(c, k, st);
+            // SAFETY: the kern key takes a number; the range is one letter of this line.
+            unsafe { st.addAttribute_value_range(NSKernAttributeName, &NSNumber::new_f64(width), NSRange::new(k, 1)) };
+        }
+    }
+
+    fn ghost_width(&self, c: &catchword::changes::Change, at: usize, st: &NSTextStorage) -> f64 {
+        // SAFETY: a null range pointer is allowed.
+        let f = unsafe { st.attribute_atIndex_effectiveRange(NSFontAttributeName, at, std::ptr::null_mut()) }.and_then(|f| f.downcast::<NSFont>().ok());
+        let f = f.unwrap_or_else(|| font(self.size.get(), TEXT));
+        theme::text_width(&NSString::from_str(&format!(" {}", catchword::changes::shown(&c.was))), &f)
+    }
+
+    fn style_line_plain(&self, st: &NSTextStorage, p: &Parsed, i: usize, active: bool) {
         let l = &p.lines[i];
         if l.full == 0 {
             return;
@@ -2310,6 +2348,59 @@ impl Layout {
         }
     }
 
+    /// Words now on the page are tinted and words taken away are drawn struck
+    /// through, where they were. Drawn only: no text is added, so nothing that
+    /// is copied or saved has them.
+    fn draw_changes(&self, glyphs: NSRange, o: NSPoint) {
+        let core = self.ivars();
+        let list = core.changes.borrow().clone();
+        if list.is_empty() || glyphs.length == 0 || core.paper.get() {
+            return;
+        }
+        let from = core.here.borrow().unit;
+        let n = self.length();
+        // SAFETY: a null range pointer is allowed.
+        let chars = unsafe { self.characterRangeForGlyphRange_actualGlyphRange(glyphs, std::ptr::null_mut()) };
+        let (s, c) = (core.size.get(), colors());
+        let f = font(s, TEXT);
+        for ch in list.iter() {
+            let (a, z) = (ch.now.start.max(from), ch.now.end.min(from + n));
+            if ch.now.end > from && ch.now.start <= from + n {
+                let local = a.saturating_sub(from)..z.saturating_sub(from);
+                if local.start < local.end && local.end > chars.location && local.start < chars.location + chars.length {
+                    self.chips(local, s, o, &c.leaf.colorWithAlphaComponent(0.28));
+                }
+            }
+            let Some(at) = ch.now.start.checked_sub(from).filter(|a| *a <= n && !ch.was.is_empty()) else { continue };
+            if at == 0 || at - 1 < chars.location || at - 1 >= chars.location + chars.length {
+                continue;
+            }
+            // The letter before the place carries the room; the words go after it.
+            // SAFETY: null range pointers are allowed.
+            let (g, frag, used) = unsafe {
+                let g = self.glyphRangeForCharacterRange_actualCharacterRange(NSRange::new(at - 1, 1), std::ptr::null_mut());
+                (g, self.lineFragmentRectForGlyphAtIndex_effectiveRange(g.location, std::ptr::null_mut()), self.lineFragmentUsedRectForGlyphAtIndex_effectiveRange(g.location, std::ptr::null_mut()))
+            };
+            let room = theme::text_width(&NSString::from_str(&format!(" {}", catchword::changes::shown(&ch.was))), &f);
+            let (loc, next) = (self.locationForGlyphAtIndex(g.location), g.location + 1);
+            let x = if next < self.numberOfGlyphs() && unsafe { self.lineFragmentRectForGlyphAtIndex_effectiveRange(next, std::ptr::null_mut()) }.origin.y == frag.origin.y {
+                frag.origin.x + self.locationForGlyphAtIndex(next).x - room
+            } else {
+                used.origin.x + used.size.width - room
+            };
+            let y = frag.origin.y + loc.y - f.ascender();
+            // SAFETY: each key is given the class AppKit documents for it.
+            unsafe {
+                let struck = NSNumber::new_isize(1);
+                let a = NSDictionary::<NSAttributedStringKey, AnyObject>::from_slices(
+                    &[NSFontAttributeName, NSForegroundColorAttributeName, NSStrikethroughStyleAttributeName, NSStrikethroughColorAttributeName],
+                    &[&***f, &***c.red, &*struck, &***c.red],
+                );
+                NSString::from_str(&format!(" {}", catchword::changes::shown(&ch.was))).drawAtPoint_withAttributes(NSPoint::new(x + o.x, y + o.y), Some(&a));
+            }
+        }
+    }
+
     /// Line numbers, and a wrap mark on each continuation of a numbered line.
     /// The number stays on the first visual row; the mark keeps a wrap from
     /// looking like a missing number. Drawn only, so never copied.
@@ -2350,6 +2441,7 @@ impl Layout {
     /// Everything drawn that is not a letter.
     fn furniture(&self, glyphs: NSRange, o: NSPoint) {
         self.draw_reader(glyphs, o);
+        self.draw_changes(glyphs, o);
         let core = self.ivars();
         if core.source.get() || glyphs.length == 0 {
             return;
@@ -4738,6 +4830,24 @@ impl TextView {
     }
 
     /// Ranges of highlights, notes and bookmarks, in the whole file.
+    /// Shows where the page differs from an earlier copy, or nothing for `None`.
+    /// Only the look of the lines they touch is made again.
+    pub fn set_changes(&self, list: Vec<catchword::changes::Change>) {
+        let core = self.ivars();
+        let old = core.changes.replace(Rc::new(list));
+        let (p, unit) = (core.parsed(), core.here.borrow().unit);
+        let n = self.storage().length();
+        let mut lines: std::collections::HashSet<usize> = std::collections::HashSet::new();
+        for c in old.iter().chain(core.changes.borrow().iter()) {
+            let (a, z) = (c.now.start.saturating_sub(unit).min(n), c.now.end.saturating_sub(unit).min(n));
+            if c.now.end >= unit && c.now.start <= unit + n {
+                lines.extend(p.line_at(a.saturating_sub(1))..=p.line_at(z));
+            }
+        }
+        self.style_some(&p, |i| lines.contains(&i));
+        self.setNeedsDisplay(true);
+    }
+
     pub fn set_reader(&self, ranges: Vec<(usize, usize)>) {
         self.ivars().reader.replace(ranges);
         self.setNeedsDisplay(true);
