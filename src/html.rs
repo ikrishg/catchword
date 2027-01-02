@@ -163,7 +163,7 @@ pub fn body(text: &str, extras: Extras, hooks: &Hooks) -> String {
         (crate::formulas::prepare(src, numbers.shown[k].as_deref(), labels), id)
     };
     // Maths in a line, as a link to the formula it refers to, if one.
-    let inline = |src: &str, made: String| match crate::formulas::references(src).first().filter(|l| labels.contains_key(**l)) {
+    let inline = |src: &str, made: String| match crate::formulas::refers_to(src, labels) {
         Some(l) => format!("<a href=\"#{}\">{made}</a>", escape(&crate::formulas::anchor(l))),
         None => made,
     };

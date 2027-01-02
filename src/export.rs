@@ -242,7 +242,9 @@ impl Page {
         let p = v.parsed();
         let places: Vec<(usize, f64)> = p.headings.iter().map(|h| on(v.heading_y(h.line))).collect();
         let slugs: HashMap<String, usize> = html::slugs(&p.headings).into_iter().enumerate().map(|(i, s)| (s, i)).collect();
-        let links: Vec<_> = v.link_places().into_iter().map(|(r, l)| (on(r.origin.y + 1.0), r, l)).collect();
+        let links: Vec<_> = v.link_places().into_iter().chain(v.formula_links()).map(|(r, l)| (on(r.origin.y + 1.0), r, l)).collect();
+        // Each formula that a reference can lead to, on its page.
+        let eqs: Vec<(String, (usize, f64))> = v.formula_heights().into_iter().map(|(n, y)| (n, on(y))).collect();
         for i in 0..sheets.len() {
             // SAFETY: no page has facts of its own.
             unsafe { CGPDFContextBeginPage(Some(&c), None) };
@@ -250,9 +252,15 @@ impl Page {
             for (h, (_, y)) in places.iter().enumerate().filter(|(_, p)| p.0 == i) {
                 CGPDFContextAddDestinationAtPoint(Some(&c), &CFString::from_str(&format!("h{h}")), NSPoint::new(left, (y + 8.0).min(size.height)));
             }
+            for (name, (_, y)) in eqs.iter().filter(|f| f.1.0 == i) {
+                CGPDFContextAddDestinationAtPoint(Some(&c), &CFString::from_str(name), NSPoint::new(left, (y + 8.0).min(size.height)));
+            }
             for ((_, y), r, link) in links.iter().filter(|l| l.0.0 == i) {
                 let b = NSRect::new(NSPoint::new(left + r.origin.x, y + 1.0 - r.size.height), r.size);
-                if let Some(name) = link.strip_prefix('#') {
+                if let Some(name) = link.strip_prefix('#').filter(|n| eqs.iter().any(|f| f.0 == *n)) {
+                    // A reference to a formula.
+                    CGPDFContextSetDestinationForRect(Some(&c), &CFString::from_str(name), b);
+                } else if let Some(name) = link.strip_prefix('#') {
                     let h = match name.strip_prefix('\0') {
                         Some(n) => n.parse().ok(),
                         None => slugs.get(&pictures::percent_decode(name).to_lowercase()).copied(),

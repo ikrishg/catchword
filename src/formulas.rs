@@ -114,6 +114,12 @@ pub fn references(src: &str) -> Vec<&str> {
     out
 }
 
+/// The label of the formula that `src` refers to, if it refers to one the file
+/// has: the first such reference, as a click and a link in an export follow it.
+pub fn refers_to<'a>(src: &'a str, labels: &HashMap<String, (String, usize)>) -> Option<&'a str> {
+    references(src).into_iter().find(|l| labels.contains_key(*l))
+}
+
 /// Commands of the `physics` package, as macros the maths knows.
 const PHYSICS: &[(&str, &str)] = &[
     ("\\abs", "\\def\\abs#1{\\left\\lvert #1\\right\\rvert}"),
@@ -265,6 +271,45 @@ mod tests {
         assert!(h.contains("<figure id=\"eq-c\">[c  \\qquad\\text{(2)}]</figure>"), "{h}");
         let all = crate::html::body("$$a$$\n\n$$b$$\n", crate::markdown::Extras { numbers: true, ..x }, &hooks);
         assert!(all.contains("[a \\qquad\\text{(1)}]") && all.contains("[b \\qquad\\text{(2)}]"), "{all}");
+    }
+
+    /// What the window and a PDF draw for each block and reference, as the
+    /// window works it out: from the parsed text, with `of` and `prepare`.
+    fn as_drawn(text: &str, all: bool) -> Vec<String> {
+        let p = crate::markdown::parse(text);
+        let (blocks, n) = of(&p, all);
+        let mut out: Vec<String> = blocks.iter().enumerate().map(|(k, b)| prepare(b, n.shown[k].as_deref(), &n.labels)).collect();
+        for o in p.lines.iter().flat_map(|l| &l.objects) {
+            if let What::Math(t, false) = &o.what {
+                out.push(prepare(t, None, &n.labels));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn the_window_and_html_give_every_formula_and_reference_the_same_number() {
+        let text = "$$\na \\label{a}\n$$\n\n$$b$$\n\n$$c \\tag{*} \\label{c}$$\n\nSee $\\eqref{a}$, $\\ref{b}$, $\\eqref{c}$ and $\\eqref{nope}$.\n\n```math\nd \\label{d}\n```\n\n$$e \\notag$$\n\n$$f \\label{two words}$$\n\nAnd $\\eqref{d}$ and $\\eqref{two words}$ with $x$.\n";
+        for all in [false, true] {
+            let drawn = as_drawn(text, all);
+            let hooks = crate::html::Hooks { picture: &|_| None, math: &|t, _| Some(format!("<<{t}>>")), diagram: &|_, _| None };
+            let x = crate::markdown::Extras { numbers: all, ..Default::default() };
+            let h = crate::html::body(text, x, &hooks);
+            let said: Vec<&str> = h.split("<<").skip(1).filter_map(|s| s.split(">>").next()).collect();
+            assert_eq!(said.len(), drawn.len(), "{h}");
+            for d in &drawn {
+                assert!(said.contains(&d.as_str()), "the window draws {d:?}; the page has {said:?}");
+            }
+            // Every formula a reference can lead to has the name the window and a PDF look for.
+            let (_, n) = of(&crate::markdown::parse(text), all);
+            for label in n.labels.keys() {
+                let id = anchor(label);
+                assert!(h.contains(&format!("id=\"{id}\"")), "{id} has no formula in {h}");
+            }
+            assert!(h.contains("href=\"#eq-two-words\""), "{h}");
+            assert_eq!(refers_to("x \\eqref{nope} \\ref{a}", &n.labels), Some("a"));
+            assert_eq!(refers_to("\\eqref{nope}", &n.labels), None);
+        }
     }
 
     #[test]
