@@ -622,6 +622,50 @@ fn step(cmd: &str, rest: &str) -> f64 {
             crate::pictures::motion_changed();
             println!("pictures may move: {}", crate::pictures::may_move());
         }
+        "contrast" => {
+            // Increase Contrast: `on`, `off`, or `mac` to follow the Mac again.
+            crate::theme::set_more_contrast(match rest {
+                "on" => Some(true),
+                "off" => Some(false),
+                _ => None,
+            });
+            app::contrast_changed();
+            println!("more contrast: {}", crate::theme::more_contrast());
+        }
+        "pinch" => {
+            // A pinch of this much, as the trackpad gives it: the view's own step of size takes it from there.
+            v.pinched(n()[0]);
+            println!("text size {} own {}", v.core().size.get(), p.has_own_size());
+        }
+        "sizeinfo" => println!("text size {} own {} default {}", v.core().size.get(), p.has_own_size(), app::default_size()),
+        "choose" => {
+            // Chooses an item of a popup in Settings, as a click on it would: `choose Width of the text|Wide`.
+            let Some((label, item)) = rest.split_once('|') else { return 0.02 };
+            let Some(sw) = app.windows().iter().find(|w| w.title().to_string() == "Settings") else {
+                println!("no settings window");
+                return 0.02;
+            };
+            let Some(grid) = sw.contentView().and_then(|c| c.subviews().firstObject()).and_then(|g| g.downcast::<NSGridView>().ok()) else { return 0.02 };
+            // A popup is named by the label in the cell beside it.
+            let found = (0..grid.numberOfRows()).find_map(|r| {
+                let row = grid.rowAtIndex(r);
+                let name = row.cellAtIndex(0).contentView().and_then(|v| v.downcast::<NSTextField>().ok()).map(|t| t.stringValue().to_string());
+                let popup = row.cellAtIndex(1).contentView().and_then(|v| v.downcast::<NSPopUpButton>().ok());
+                popup.filter(|_| name.as_deref() == Some(label))
+            });
+            let Some(b) = found else {
+                println!("choose: no popup {label:?}");
+                return 0.02;
+            };
+            if b.indexOfItemWithTitle(&NSString::from_str(item)) < 0 {
+                println!("choose: {label:?} has no {item:?}");
+                return 0.02;
+            }
+            b.selectItemWithTitle(&NSString::from_str(item));
+            // SAFETY: the popup's own action and target.
+            unsafe { b.sendAction_to(b.action(), b.target().as_deref()) };
+            println!("chose {item:?} for {label:?}");
+        }
         "moving" => {
             // Which pictures of the page move, and whether they are moving now.
             let all = v.whole().whole();

@@ -12,8 +12,38 @@ pub struct Look {
     pub select: [(u32, f64); 2],
     pub mark: [(u32, f64); 2],
     pub leaf: [(u32, f64); 2],
-    /// Width of the text, in text sizes.
-    pub width: f64,
+}
+
+/// The widths of the text Settings offers, in text sizes, and what each is called.
+/// The first of them that is not wide enough for the window gives way to it.
+pub const WIDTHS: [(&str, f64); 5] = [("Narrow", 30.0), ("Comfortable", 39.0), ("Wide", 50.0), ("Wider", 64.0), ("As wide as the window", f64::INFINITY)];
+
+/// Which of `WIDTHS` the text has until changed.
+pub const DEFAULT_WIDTH: usize = 1;
+
+/// The space between lines Settings offers, as a share of the usual: each line's height is this much of what it is.
+pub const SPACES: [(&str, f64); 4] = [("Tight", 0.86), ("Usual", 1.0), ("Open", 1.16), ("Airy", 1.34)];
+
+/// Which of `SPACES` the lines have until changed.
+pub const DEFAULT_SPACE: usize = 1;
+
+impl Look {
+    /// The same look with more between text and ground, for Increase Contrast:
+    /// text as dark on light and as light on dark as it goes, the second ink and
+    /// the lines firmer, and the tints that lie under text kept clear of it.
+    pub fn stronger(&self) -> Look {
+        Look {
+            paper: self.paper,
+            ink: [(0x1A1626, 1.0), (0xFFFFFF, 1.0)],
+            soft: [(0x433E5A, 1.0), (0xC9D0D8, 1.0)],
+            line: [(0x8F8A88, 1.0), (0x5C6677, 1.0)],
+            wash: self.wash,
+            accent: [(0x0B4159, 1.0), (0xFFCF70, 1.0)],
+            select: [(0xC4BCB9, 1.0), (0x3388FF, 0.42)],
+            mark: [(0xEA9D34, 0.42), (0x665424, 1.0)],
+            leaf: [(0x1B4F5A, 1.0), (0xC7EE6B, 1.0)],
+        }
+    }
 }
 
 impl Default for Look {
@@ -39,7 +69,6 @@ impl Default for Look {
             mark: [(0xEA9D34, 0.3), (0x4C4126, 1.0)],
             // readable variant of dawn foam (#56949F); ayu syntax.string
             leaf: [(0x336E7A, 1.0), (0xAAD94C, 1.0)],
-            width: 39.0,
         }
     }
 }
@@ -82,11 +111,39 @@ mod tests {
     /// Text must stand out enough from every ground it is drawn on.
     #[test]
     fn both_looks_can_be_read() {
-        let l = Look::default();
+        check(&Look::default(), [6.0, 4.5, 4.5, 4.5]);
+    }
+
+    /// With Increase Contrast every text reaches the top grade, 7 to 1, and the
+    /// rule that divides is clearly there.
+    #[test]
+    fn stronger_looks_can_be_read_much_better() {
+        let s = Look::default().stronger();
+        check(&s, [12.0, 7.0, 7.0, 7.0]);
+        for i in 0..2 {
+            assert!(ratio(s.line[i].0, s.paper[i].0) >= 3.0, "line {i}");
+        }
+        let d = Look::default();
+        for i in 0..2 {
+            assert!(ratio(over(s.ink[i], s.paper[i].0), s.paper[i].0) > ratio(over(d.ink[i], d.paper[i].0), d.paper[i].0));
+            assert!(ratio(s.soft[i].0, s.paper[i].0) > ratio(d.soft[i].0, d.paper[i].0));
+            assert!(ratio(s.line[i].0, s.paper[i].0) > ratio(d.line[i].0, d.paper[i].0));
+        }
+        assert_eq!((s.paper, s.wash), (d.paper, d.wash));
+    }
+
+    #[test]
+    fn the_choices_for_width_and_spacing_start_at_the_old_look() {
+        assert_eq!(WIDTHS[DEFAULT_WIDTH].1, 39.0);
+        assert_eq!(SPACES[DEFAULT_SPACE].1, 1.0);
+        assert!(WIDTHS.windows(2).all(|w| w[0].1 < w[1].1) && SPACES.windows(2).all(|w| w[0].1 < w[1].1));
+    }
+
+    fn check(l: &Look, [ink_least, soft_least, accent_least, leaf_least]: [f64; 4]) {
         for i in 0..2 {
             let p = l.paper[i].0;
             let ink = over(l.ink[i], p);
-            for (what, c, least) in [("ink", ink, 6.0), ("soft", l.soft[i].0, 4.5), ("accent", l.accent[i].0, 4.5), ("leaf", l.leaf[i].0, 4.5)] {
+            for (what, c, least) in [("ink", ink, ink_least), ("soft", l.soft[i].0, soft_least), ("accent", l.accent[i].0, accent_least), ("leaf", l.leaf[i].0, leaf_least)] {
                 for (ground, g) in [("paper", p), ("wash", over(l.wash[i], p))] {
                     assert!(ratio(c, g) >= least, "{what} on {ground} {i}: {:.2}", ratio(c, g));
                 }

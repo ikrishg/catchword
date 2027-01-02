@@ -33,6 +33,9 @@ pub mod folds;
 pub mod media;
 
 /// What the window needs to hear about.
+/// How much of a pinch makes one step of the text's size.
+const PINCH: f64 = 0.25;
+
 pub trait Host {
     fn changed(&self);
     /// A command began to change the text: calls `close_step` when it is over.
@@ -54,6 +57,8 @@ pub trait Host {
     fn look_closely(&self, line: usize, object: usize);
     /// The page moved without the text changing.
     fn changed_view(&self) {}
+    /// The pinch asks for a larger or a smaller text in this window, by steps of the sizes Catchword has.
+    fn resize(&self, step: isize);
     /// A tick may change the file: it is writable and not kept read only.
     fn may_tick(&self) -> bool {
         true
@@ -270,6 +275,8 @@ pub struct Core {
     tracking: Cell<bool>,
     /// Too narrow for tables at their full size.
     narrow: Cell<bool>,
+    /// How much of a pinch has not yet been made a step of size.
+    pinch: Cell<f64>,
     pressed: Cell<Option<usize>>,
     pressing: Cell<bool>,
     /// The size a table's corner is being dragged to: rows under its heading, and columns.
@@ -281,7 +288,7 @@ pub struct Core {
     /// Where the corner of the table with the cursor was last drawn.
     corner: Cell<Option<NSRect>>,
     tick: Cell<Option<(usize, Instant)>>,
-    styles: RefCell<HashMap<u32, Retained<NSParagraphStyle>>>,
+    styles: RefCell<HashMap<u64, Retained<NSParagraphStyle>>>,
     widths: RefCell<HashMap<(bool, bool, u16), f64>>,
     host: RefCell<Option<Weak<dyn Host>>>,
     direct: Cell<bool>,
@@ -505,7 +512,7 @@ impl Core {
         }
         let s = self.size.get();
         let margin = if width < s * 34.0 { s * 1.6 } else { s * 3.2 };
-        let measure = (s * theme::look().width).min(width - 2.0 * margin).max(s * 6.0);
+        let measure = (s * crate::settings::width_chars()).min(width - 2.0 * margin).max(s * 6.0);
         (((width - measure) / 2.0).max(margin).round(), measure.round())
     }
 
@@ -825,37 +832,42 @@ impl Core {
         if self.source.get() {
             return look(0.82, MONO, 1.5, 0.0, 0.0);
         }
+        // Lines of text are as tall as Settings says; code, tables and the marks that take no room are not.
+        let space = crate::settings::line_space();
+        let text = |size: f64, face, height: f64, before: f64, after: f64| look(size, face, height * space, before, after);
         let sliver = Look { size: 1.0, face: TEXT, height: 1.0, before: 0.0, after: 0.0 };
         // On paper a line that is all comment is not there, and takes no room.
         if self.paper.get() && l.kind == Kind::Para && l.len > l.prefix && l.runs.iter().all(|r| r.flags == COMMENT) && l.runs.first().is_some_and(|r| r.range == (l.prefix..l.len)) {
             return sliver;
         }
         match l.kind {
-            _ if l.part == Part::First && !active => look(1.0, TEXT, 1.58, 0.0, 0.0),
+            _ if l.part == Part::First && !active => text(1.0, TEXT, 1.58, 0.0, 0.0),
             _ if l.part != Part::None && !active => sliver,
-            Kind::Toc if !active => look(1.0, TEXT, 1.58, 0.0, 0.0),
-            Kind::Blank => look(1.0, TEXT, blank_height(l.tight, active), 0.0, 0.0),
-            Kind::Heading(1) => look(1.72, bold, 2.15, 0.3, 0.0),
-            Kind::Heading(2) => look(1.3, bold, 1.75, 1.4, 0.0),
-            Kind::Heading(3) => look(1.1, bold, 1.6, 0.7, 0.0),
-            Kind::Heading(_) => look(1.0, bold, 1.6, 0.5, 0.0),
+            Kind::Toc if !active => text(1.0, TEXT, 1.58, 0.0, 0.0),
+            Kind::Blank => text(1.0, TEXT, blank_height(l.tight, active), 0.0, 0.0),
+            Kind::Heading(1) => text(1.72, bold, 2.15, 0.3, 0.0),
+            Kind::Heading(2) => text(1.3, bold, 1.75, 1.4, 0.0),
+            Kind::Heading(3) => text(1.1, bold, 1.6, 0.7, 0.0),
+            Kind::Heading(_) => text(1.0, bold, 1.6, 0.5, 0.0),
             Kind::Row(RowKind::Header) => look(if self.narrow.get() { 0.7 } else { 0.82 }, bold, 1.4, 0.0, 0.0),
             Kind::Row(RowKind::Body) => look(if self.narrow.get() { 0.76 } else { 0.92 }, TEXT, 1.4, 0.0, 0.0),
             Kind::Row(RowKind::Delimiter) => sliver,
             Kind::Underline if !active => sliver,
             Kind::Fence { .. } if !active => look(0.4, MONO, 0.6, 0.0, 0.0),
             Kind::Code { .. } | Kind::Fence { .. } => look(0.82, MONO, 1.4, 0.0, 0.0),
-            Kind::Meta => look(0.9, TEXT, 1.6, 0.0, 0.0),
+            Kind::Meta => text(0.9, TEXT, 1.6, 0.0, 0.0),
             Kind::Html if l.shown == Shown::Bare && !active => sliver,
-            Kind::Html if l.shown != Shown::No => look(1.0, TEXT, 1.58, 0.0, 0.0),
+            Kind::Html if l.shown != Shown::No => text(1.0, TEXT, 1.58, 0.0, 0.0),
             Kind::Html => look(0.82, MONO, 1.45, 0.0, 0.0),
-            _ if l.depth > 0 => look(1.0, TEXT, 1.53, 0.0, 0.36),
-            _ => look(1.0, TEXT, 1.58, 0.0, 0.0),
+            _ if l.depth > 0 => text(1.0, TEXT, 1.53, 0.0, 0.36),
+            _ => text(1.0, TEXT, 1.58, 0.0, 0.0),
         }
     }
 
-    fn paragraph(&self, k: &Look, align: Align, way: NSWritingDirection) -> Retained<NSParagraphStyle> {
-        let key = (k.height as u32) << 4 | (align as u32) << 2 | (way.0 & 3) as u32;
+    /// `flow`: the line is a paragraph of reading text, and may be set with straight edges and broken at syllables.
+    fn paragraph(&self, k: &Look, align: Align, way: NSWritingDirection, flow: bool) -> Retained<NSParagraphStyle> {
+        let (straight, hyphens) = (flow && align == Align::Left && crate::settings::justified(), flow && crate::settings::hyphenated());
+        let key = u64::from(k.height as u32) << 4 | (align as u64) << 2 | (way.0 & 3) as u64 | u64::from(straight) << 40 | u64::from(hyphens) << 41;
         if let Some(p) = self.styles.borrow().get(&key) {
             return p.clone();
         }
@@ -865,7 +877,11 @@ impl Core {
         match align {
             Align::Center => p.setAlignment(NSTextAlignment::Center),
             Align::Right => p.setAlignment(NSTextAlignment::Right),
+            Align::Left if straight => p.setAlignment(NSTextAlignment::Justified),
             Align::Left => {}
+        }
+        if hyphens {
+            p.setHyphenationFactor(1.0);
         }
         if k.height < k.size * 1.1 {
             p.setMaximumLineHeight(k.height);
@@ -950,6 +966,7 @@ impl Core {
                 _ if l.rtl => NSWritingDirection::RightToLeft,
                 _ => NSWritingDirection::LeftToRight,
             },
+            !source && l.kind == Kind::Para,
         );
         // SAFETY: each key is given a value of the class AppKit documents for it.
         unsafe {
@@ -3302,6 +3319,18 @@ define_class!(
             }
         }
 
+        /// A pinch on the trackpad: one size larger or smaller for each `PINCH` of it.
+        #[unsafe(method(magnifyWithEvent:))]
+        fn magnify(&self, e: &NSEvent) {
+            if self.ivars().slide.get() {
+                return;
+            }
+            if e.phase() == NSEventPhase::Began {
+                self.ivars().pinch.set(0.0);
+            }
+            self.pinched(e.magnification());
+        }
+
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, e: &NSEvent) {
             if self.ivars().slide.get() {
@@ -4708,7 +4737,7 @@ impl TextView {
         let Some(i) = bare_end(&p.lines, st.length(), self.sel()) else { return };
         let k = core.look(&p.lines[i], true);
         let way = if core.source.get() { NSWritingDirection::Natural } else { NSWritingDirection::LeftToRight };
-        let (f, ink, para) = (font(k.size, k.face), colors().ink.clone(), core.paragraph(&k, Align::Left, way));
+        let (f, ink, para) = (font(k.size, k.face), colors().ink.clone(), core.paragraph(&k, Align::Left, way, false));
         // SAFETY: each key is given a value of the class AppKit documents for it.
         let want = unsafe {
             NSDictionary::<NSAttributedStringKey, AnyObject>::from_slices(&[NSFontAttributeName, NSForegroundColorAttributeName, NSParagraphStyleAttributeName], &[&***f, &***ink, &***para])
@@ -5482,6 +5511,20 @@ impl TextView {
         let new = Rc::new(parse_with(&core.text.borrow().clone(), crate::settings::extras()));
         *core.parsed.borrow_mut() = new;
         self.restyle();
+    }
+
+    /// A pinch of `by` (the event's own measure, a share of the size of the hands' spread) more:
+    /// steps the text larger or smaller when enough has been made, and keeps the rest for the next.
+    pub fn pinched(&self, by: f64) {
+        let core = self.ivars();
+        let sum = core.pinch.get() + by;
+        let steps = (sum / PINCH).trunc();
+        core.pinch.set(sum - steps * PINCH);
+        if steps != 0.0
+            && let Some(h) = core.host()
+        {
+            h.resize(steps as isize);
+        }
     }
 
     /// Styles every line again: after a change of size or of view.
@@ -7154,7 +7197,7 @@ mod tests {
         let size = 29.0;
         let width = 1470.0;
         let (left, measure) = slide_column(width, size);
-        let editor = size * crate::theme::look().width;
+        let editor = size * catchword::look::WIDTHS[catchword::look::DEFAULT_WIDTH].1;
         assert!(measure > editor, "slide {measure} is still the editor column {editor}");
         let right = width - left - measure;
         assert!((left - right).abs() <= 1.0, "left {left} right {right}");

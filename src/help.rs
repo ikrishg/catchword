@@ -111,6 +111,10 @@ pub const KINDS: &[(&str, &str)] = &[
     ("LaTeX maths, inline and in blocks", "Maths"),
     ("Mermaid diagrams", "Diagrams"),
     ("`sequence` and `flow` diagrams", "Diagrams"),
+    ("Page width, line spacing and the font for reading", "Page, spacing and fonts"),
+    ("Straight edges and hyphenation", "Page, spacing and fonts"),
+    ("Text size by pinch, in each window", "Page, spacing and fonts"),
+    ("Increase Contrast and Reduce Motion", "Page, spacing and fonts"),
 ];
 
 /// The areas of `docs/features.md` whose rows are kinds of Markdown, and so
