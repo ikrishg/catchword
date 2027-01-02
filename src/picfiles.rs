@@ -169,6 +169,12 @@ fn move_to(p: &Page, from: &Path, to: &Path, step: &str) {
     let (others, root, complete) = others(p, from);
     let name = from.file_name().unwrap_or_default().to_string_lossy();
     let verb = if step == "Rename Picture" { "Rename" } else { "Move" };
+    let failed = format!("“{name}” can’t be {}.", if verb == "Rename" { "renamed" } else { "moved" });
+    let taken = |to: &Path| format!("There is already a file named “{}” there, and it is not replaced.", to.file_name().unwrap_or_default().to_string_lossy());
+    // Only the same file in other letters may be there already.
+    if std::fs::symlink_metadata(to).is_ok() && !same(from, to) {
+        return tell(&failed, &taken(to));
+    }
     if !others.is_empty() || !complete {
         let said = about_others(&others, &root, complete, "their links will not follow");
         if !ask(&format!("{verb} “{name}”?"), &said, &format!("{verb} Anyway")) {
@@ -176,8 +182,8 @@ fn move_to(p: &Page, from: &Path, to: &Path, step: &str) {
         }
     }
     if let Err(e) = catchword::doc::move_file(from, to) {
-        tell(&format!("“{name}” can’t be {}.", if verb == "Rename" { "renamed" } else { "moved" }), &format!("{}.", explain(&e)));
-        return;
+        let why = if e.kind() == std::io::ErrorKind::AlreadyExists { taken(to) } else { format!("{}.", explain(&e)) };
+        return tell(&failed, &why);
     }
     let root_url = front_matter(&text, "typora-root-url");
     let here = from.parent() == to.parent();
