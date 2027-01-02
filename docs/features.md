@@ -80,6 +80,10 @@
 |  | Search in a folder | yes | Find > Search in Folder (Shift-Command-F); matching files and lines, without a sidebar. Case, Whole Words and Regex are switches; a pattern that is not valid is told in words |
 |  | Open quickly | yes | Shift-Command-O; Catchword's type and colours |
 |  | Open from an address | yes | File > Open from Address… (Option-Command-L). Asks first, and says from where. Only `https:` addresses are fetched; `http:` is refused. A GitHub page becomes the raw file. It opens for reading, and after a restart it comes back for reading, not as an unnamed draft; Save As keeps a copy. The file on the web is not changed |
+|  | Open from Terminal | yes | Catchword > Install Command in Terminal… links `catchword` into `~/.local/bin`, only when you choose it, with no password; the same item takes it away. `catchword notes.md` opens a file (one that is not there is made, empty); `notes.md:20` opens it at line 20; several names open a window each; `catchword .` chooses that folder for Open Quickly and Search in Folder, as File > Open Folder does; text piped in opens as a new file with no name. It never replaces a file of yours at that place |
+|  | Links: `catchword://open?path=…&line=20` | yes | Shows a Markdown or text file that is there, at the line if given. A link can only open: it never makes, changes or removes a file, and it refuses folders, programs and other kinds of file |
+|  | Services | yes | Open in Catchword (for Markdown and text files in Finder and other apps) and New Catchword File with Selection (for text in any app) |
+|  | One click to make Catchword the app for Markdown files | not yet | Finder's Get Info > Open with does it for now |
 |  | Several encodings | yes | UTF-8, UTF-16, Windows-1252, Shift JIS, GB18030, Big5 and EUC-KR, found by themselves and saved in their own bytes; File > Reopen with Encoding when the guess is wrong. A letter the encoding can't hold stops the save and is named. Files no encoding reads exactly open read only |
 | **Views** |  |  |  |
 |  | Outline | yes | A heading popover from the outline button, View > Outline, Go to Heading, or a click on Contents |
