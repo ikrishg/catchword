@@ -554,6 +554,11 @@ fn step(cmd: &str, rest: &str) -> f64 {
                     m.update();
                     let items: Vec<String> = m.itemArray().iter().map(|i| i.title().to_string()).collect();
                     println!("menu at {:?}: {items:?}", n());
+                    // A third number presses the first item.
+                    if n().len() > 2 {
+                        m.performActionForItemAtIndex(0);
+                        println!("board {:?}", crate::commands::board().stringForType(unsafe { NSPasteboardTypeString }).map(|s| s.to_string()));
+                    }
                 }
                 None => println!("no menu"),
             }
@@ -578,7 +583,7 @@ fn step(cmd: &str, rest: &str) -> f64 {
             let q = v.convertPoint_toView(at, None);
             v.mouseMoved(&mouse(w, NSEventType::MouseMoved, q));
             w.displayIfNeeded();
-            println!("{}", v.copy_said());
+            println!("{} | {}", v.copy_said(), v.peek_said());
         }
         "hover" => {
             let at = NSPoint::new(n()[0], n()[1]);
@@ -870,6 +875,14 @@ fn step(cmd: &str, rest: &str) -> f64 {
             // SAFETY: VoiceOver moves the insertion point this way.
             let _: () = unsafe { objc2::msg_send![&**v, setAccessibilitySelectedTextRange: r] };
             println!("axset chosen {:?} of {} agrees={}", v.chosen(), v.units(), v.agrees());
+        }
+        "brokenlinks" => p.show_broken(),
+        "gobroken" => p.go_place(n()[0] as usize),
+        "headinglink" => {
+            println!("heading link {:?}", v.heading_link());
+            // SAFETY: the action is the one Copy As > Link to Heading sends.
+            let _: () = unsafe { objc2::msg_send![&**v, copyHeadingLink: std::ptr::null::<AnyObject>()] };
+            println!("board {:?}", crate::commands::board().stringForType(unsafe { NSPasteboardTypeString }).map(|s| s.to_string()));
         }
         "outline" => {
             p.show_outline(rest == "toggle");
