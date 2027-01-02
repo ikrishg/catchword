@@ -129,6 +129,7 @@ define_class!(
             if let Some(p) = self.page() {
                 crate::present::stop_if(&p);
                 crate::zoom::stop_if(&p);
+                p.keep_place();
                 p.last_save();
                 p.stop();
                 crate::app::closed(&p);
@@ -148,6 +149,7 @@ define_class!(
         #[unsafe(method(windowDidResignKey:))]
         fn resigned_key(&self, _n: &NSNotification) {
             if let Some(p) = self.page() {
+                p.keep_place();
                 p.save();
             }
         }
@@ -722,7 +724,7 @@ impl Host for Page {
             // A test build says where the link leads and opens nothing, but goes
             // to a place in this file, which touches nothing outside it.
             println!("follow {link} -> {to:?}");
-            if !matches!(to, Target::Heading(_)) {
+            if !matches!(to, Target::Heading(_) | Target::Markdown(..)) {
                 return;
             }
         }
@@ -734,8 +736,12 @@ impl Host for Page {
         let file_url = |p: &Path| Some(NSURL::fileURLWithPath(&NSString::from_str(&p.to_string_lossy())));
         match to {
             Target::Web(s) => open(NSURL::URLWithString(&NSString::from_str(&s))),
-            Target::Heading(name) => self.go_name(&name),
+            Target::Heading(name) => {
+                crate::app::leave(self);
+                self.go_name(&name)
+            }
             Target::Markdown(path, name) => {
+                crate::app::leave(self);
                 crate::app::open(&path);
                 let real = std::fs::canonicalize(&path).unwrap_or(path);
                 if let Some(p) = crate::app::pages().iter().find(|p| p.path() == real && !name.is_empty()) {
@@ -2583,6 +2589,60 @@ impl Page {
         let at = self.view.chosen().start;
         let text = self.view.whole().whole();
         self.keep_mark(catchword::marks::Mark::bookmark(&text, at));
+    }
+
+    /// Where the top of the view is, as words, for Back and for the next opening.
+    pub fn spot(&self) -> Option<catchword::place::Spot> {
+        let text = self.view.whole().whole();
+        Some(catchword::place::Spot { path: self.path(), mark: catchword::place::anchor(&text, self.view.top_unit())? })
+    }
+
+    /// Goes to a place kept as words, or says its words are gone.
+    pub fn go_spot(&self, m: &catchword::marks::Mark) {
+        let text = self.view.whole().whole();
+        match catchword::place::find(m, &text) {
+            Some(at) => self.show_top(at),
+            None => self.note("That place has changed too much to find."),
+        }
+    }
+
+    fn show_top(&self, at: usize) {
+        self.view.go_unit(at, 0.0);
+        self.view.choose(at, at);
+        self.window.makeFirstResponder(Some(&self.view));
+    }
+
+    /// Keeps where the top of the view is, for the next opening of this file.
+    /// The Markdown is not changed.
+    pub fn keep_place(&self) {
+        if !crate::settings::on("RememberPlace") || self.view.is_blank() {
+            return;
+        }
+        let text = self.view.whole().whole();
+        let _ = catchword::place::keep(&crate::app::places_dir(), &self.path(), &text, self.view.top_unit());
+    }
+
+    /// A file just opened goes to the place it was left at, when nothing has
+    /// taken it elsewhere already (a link to a heading, a line asked for).
+    pub fn restore_place(&self) {
+        if !crate::settings::on("RememberPlace") || self.view.chosen() != (0..0) || self.scroll.contentView().bounds().origin.y > 0.0 {
+            return;
+        }
+        let text = self.view.whole().whole();
+        if let Some(at) = catchword::place::kept(&crate::app::places_dir(), &self.path(), &text).filter(|at| *at > 0) {
+            self.show_top(at);
+            // A long page is laid out as it is shown, so the first jump can land
+            // a little off. Once more, unless the person has moved in the meantime.
+            let me = self.me.clone();
+            let _ = later(0.3, move || {
+                if let Some(p) = me.upgrade()
+                    && p.view.chosen() == (at..at)
+                    && p.view.top_unit() != at
+                {
+                    p.show_top(at);
+                }
+            });
+        }
     }
 
     pub fn go_mark(&self, i: usize) {

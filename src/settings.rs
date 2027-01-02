@@ -37,6 +37,7 @@ const GROUPS: &[(&str, &[Switch])] = &[
             switch("Maths", "Maths between dollar signs", true),
         ],
     ),
+    ("Opening", &[switch("RememberPlace", "Open each file where you left it", true)]),
     ("Code", &[switch(NUMBERS, "Line numbers in code blocks", false), switch(SCROLL, "Long lines in code blocks scroll", false)]),
     ("Maths", &[switch(FORMULA_NUMBERS, "Number every formula block", false)]),
     (

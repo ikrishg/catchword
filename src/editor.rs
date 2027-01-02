@@ -6558,6 +6558,17 @@ impl TextView {
         self.around_all(self.around_here())
     }
 
+    /// The first place in sight, counted in units from the start of the whole text.
+    pub fn top_unit(&self) -> usize {
+        let lm = self.layout();
+        let Some(tc) = lm.container() else { return 0 };
+        let mut r = self.visibleRect();
+        r.origin.y -= self.textContainerOrigin().y;
+        let seen = lm.glyphRangeForBoundingRectWithoutAdditionalLayout_inTextContainer(r, &tc);
+        let local = if seen.length == 0 { 0 } else { lm.characterIndexForGlyphAtIndex(seen.location) };
+        self.ivars().here.borrow().unit + local
+    }
+
     fn around_here(&self) -> (Option<usize>, Option<usize>) {
         let (lm, p) = (self.layout(), self.ivars().parsed());
         let Some(tc) = lm.container() else { return (None, None) };
