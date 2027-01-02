@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A link to an `.html`, `.htm` or `.svg` file asks first and says what it is, as a script does, because the browser runs the scripts in it
 - Only `https:` addresses are fetched. A picture at an `http:` address says so, and File > Open from Address… refuses one, because the app cannot fetch plain `http:`
 - A table heading that stays at the top of the view no longer cuts through the row under it: the row shows whole, or not at all until it has passed. The heading still leaves with the table, and keeps the line under it while it stays (#168)
 - In a table whose rows a heading click has sorted in the view, a click on a word in a body row puts the caret in that cell, and typing goes there, instead of in another row. The caret is drawn beside the word that was clicked (#235, #236)

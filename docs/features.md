@@ -36,7 +36,7 @@
 |  | Callouts (GitHub alerts) | yes |  |
 |  | Links, reference links, bare addresses | yes |  |
 |  | Links to headings and other Markdown files | yes | A link to a missing file offers to make it |
-|  | Links to other local files | yes | Relative to the file, from `/`, from `~/` or as `file://` addresses. A PDF, a picture or any other file opens in the app the Mac has for it, and a folder opens in Finder. Links and aliases are judged by where they lead. Apps and anything in them, packages, scripts, installers, files marked as programs and any kind of file Catchword does not know ask first and say what they are; Cancel is the default. A link to a file that isn't there says so. Other kinds of address, such as `javascript:`, are never followed |
+|  | Links to other local files | yes | Relative to the file, from `/`, from `~/` or as `file://` addresses. A PDF, a picture or any other file opens in the app the Mac has for it, and a folder opens in Finder. Links and aliases are judged by where they lead. Apps and anything in them, packages, scripts, web pages (`.html`) and SVG drawings, which run scripts in the browser, installers, files marked as programs and any kind of file Catchword does not know ask first and say what they are; Cancel is the default. A link to a file that isn't there says so. Other kinds of address, such as `javascript:`, are never followed |
 |  | Emphasis, strong, code, strikethrough | yes |  |
 |  | Highlight, superscript, subscript | yes | Each can be turned off; `x^2^` and `H~2~O` start off |
 |  | Underline, `<kbd>` and other inline HTML | yes | `u` `kbd` `mark` `sub` `sup` `b` `i` `s` `a` `br` `img`; others show as source |
