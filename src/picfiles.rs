@@ -188,7 +188,9 @@ fn move_to(p: &Page, from: &Path, to: &Path, step: &str) {
             let written = if here {
                 named::renamed(&text[n.at.clone()], n.angled, &new_name)
             } else {
-                let way = pictures::relative(&dir, to);
+                // Both as the disk has them, so /tmp and /private/tmp are one place.
+                let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_owned());
+                let way = pictures::relative(&real(&dir), &real(to));
                 // A path from the root of the disk would be read from the root the front matter names.
                 if way.starts_with('/') && root_url.is_some() { format!("file://{}", named::write(&way, n.angled)) } else { named::write(&way, n.angled) }
             };

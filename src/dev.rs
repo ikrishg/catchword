@@ -222,6 +222,8 @@ pub fn answer_ask(a: &NSAlert) -> Option<NSModalResponse> {
     if let Some(path) = ASK_SHOT.take() {
         a.layout();
         let win = a.window();
+        win.center();
+        win.makeKeyAndOrderFront(None);
         win.display();
         if let Some(c) = win.contentView() {
             // SAFETY: the frame view is only read.
@@ -235,6 +237,7 @@ pub fn answer_ask(a: &NSAlert) -> Option<NSModalResponse> {
                 }
             }
         }
+        win.orderOut(None);
     }
     println!("answered {n}");
     Some(NSAlertFirstButtonReturn + n - 1)
@@ -323,7 +326,6 @@ fn step(cmd: &str, rest: &str) -> f64 {
             crate::fromweb::answer(false);
             return 0.05;
         }
-        "uploadwith" => crate::settings::type_command(rest),
         "askshot" => {
             crate::fromweb::shot(rest);
             return 0.05;
@@ -597,7 +599,8 @@ fn step(cmd: &str, rest: &str) -> f64 {
             ANSWERS.with_borrow_mut(|a| a.push_back((b.parse().unwrap(), words.to_owned())));
         }
         "uploadwith" => crate::settings::type_command(rest),
-        "askshot" => {
+        "askpic" => {
+            // A picture of the next ask, kept at this path.
             ASK_SHOT.replace(Some(rest.to_owned()));
         }
         "still" => {
@@ -623,16 +626,6 @@ fn step(cmd: &str, rest: &str) -> f64 {
                     }
                 }
             }
-        }
-        "appearance" => {
-            // The app's look: `dark`, `light`, or `mac`.
-            let name = match rest {
-                "dark" => Some(unsafe { NSAppearanceNameDarkAqua }),
-                "light" => Some(unsafe { NSAppearanceNameAqua }),
-                _ => None,
-            };
-            app.setAppearance(name.and_then(NSAppearance::appearanceNamed).as_deref());
-            return 0.3;
         }
         "rclickpick" => {
             // Right-clicks a point of the view and chooses the item of that menu with the title given: `rclickpick 100 80 Rename Picture File…`.
