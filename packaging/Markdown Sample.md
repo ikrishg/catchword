@@ -227,10 +227,23 @@ A few tags work inside a line: <u>underline</u>, <kbd>⌘</kbd> <kbd>K</kbd>, <m
 
 ## HTML blocks
 
-A block of HTML, such as a `div` or a `video`, is shown as its source and never run.
+A block of the HTML GitHub allows is drawn as it shows there, and never run. `details` folds from its summary, `p` and `div` with `align` centre a line or set it right, and `img`, `a`, `br`, `kbd`, `sub` and `sup` work inside. Put the cursor in a line to see its tags.
+
+<details>
+<summary>A summary that opens</summary>
+
+What is inside shows when the triangle beside the summary is clicked.
+
+</details>
+
+<p align="center">A centred line, with <kbd>Cmd</kbd> <kbd>?</kbd> and H<sub>2</sub>O.</p>
+
+A `video` or `audio` tag shows a play sign, and plays in the page when it is clicked: a file on this Mac, or one from the web once pictures and video are allowed for the file. An `iframe` is never loaded; it is shown as a link to its page, which opens only when it is clicked.
+
+A block with any other tag, a comment or a script is shown as its source.
 
 <div class="note">
-  <p>This block is shown as the text it is.</p>
+  <span>This block is shown as the text it is.</span>
 </div>
 
 ## Front matter
