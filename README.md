@@ -26,6 +26,7 @@ There is no download yet. The first signed release is on its way; until then, [b
 - **Shares the file.** If another program changes it, both sides are kept. If you both changed the same line, it asks.
 - **Stays out of the way.** Each file has its own window. The outline and focus mode are in the menus until you want them. The word count stays at the foot.
 - **Shares** the file, a PDF of it or the selected text through the Mac's share menu: File > Share, or the button in the title bar.
+- **Knows where a link goes.** Point at a link to see its true address or the start of the section or file it leads to, with a warning when its words name another site; copy a heading's link; list the links that lead nowhere. Nothing is fetched.
 - **Opens from anywhere.** `catchword notes.md:20` from Terminal (Catchword > Install Command in Terminal…, only if you ask), `catchword://open?path=…` links that can show a file and never change one, and Services in Finder and other apps.
 - **Shows in Finder.** Space on a Markdown file shows the finished page, and its icon shows the first lines.
 - **Exports** PDF with bookmarks, HTML and PNG. With [Pandoc](https://pandoc.org) installed, Word, EPUB, LaTeX and more.

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Pointing at a link shows where it goes, in a box beside it: a web address as written, a place in this file or another Markdown file by its heading and first words, or a file by its name. A link whose words name one site but leads to another says so in the warning colour. Nothing is fetched from the web. Edit > Copy As > Link to Heading (and the same in the right-click menu of a heading) copies `#name` for a heading, and Find > Broken Links… lists the links in the file that lead nowhere and goes to the one you choose (#28)
 - A file opened from File > Open from Address… is kept in its own folder and not in Drafts, so after a restart it comes back for reading, and not as an unnamed file to write in
 - A link to an `.html`, `.htm` or `.svg` file asks first and says what it is, as a script does, because the browser runs the scripts in it
 - Only `https:` addresses are fetched. A picture at an `http:` address says so, and File > Open from Address… refuses one, because the app cannot fetch plain `http:`
