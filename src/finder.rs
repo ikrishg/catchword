@@ -85,6 +85,7 @@ fn path_of(url: &NSURL) -> Option<PathBuf> {
 }
 
 fn failed(why: &str) -> Retained<NSError> {
+    // SAFETY: the key is a constant exported by Foundation.
     let info = NSDictionary::<NSString, AnyObject>::from_slices(&[unsafe { NSLocalizedDescriptionKey }], &[&*NSString::from_str(why) as &AnyObject]);
     // SAFETY: a domain and a dictionary of strings.
     unsafe { NSError::errorWithDomain_code_userInfo(NSCocoaErrorDomain, NSFileReadUnknownError, Some(&info)) }
