@@ -47,6 +47,12 @@ fn units(s: &str) -> usize {
     s.encode_utf16().count()
 }
 
+/// The old words as they are drawn where they were: on one line, and short.
+pub fn shown(was: &str) -> String {
+    let one = was.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one.chars().count() <= 40 { one } else { one.chars().take(39).collect::<String>() + "…" }
+}
+
 /// The changes from `was` to `now`, in order. A change runs to the end of the
 /// words it touches, so neighbours that differ by a space are one change.
 pub fn between(was: &str, now: &str) -> Vec<Change> {
