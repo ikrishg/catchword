@@ -270,14 +270,14 @@ thread_local! {
 /// The notes a name in double brackets may lead to from a file in `dir`: those
 /// under the folder chosen with Open Folder when the file is inside it, else
 /// under the file's own folder. `None` when the switch is off, and for a file
-/// with no name yet, which is in no folder. `fresh` lists the folder again.
-pub fn wiki_scope(dir: &Path, fresh: bool) -> Option<Rc<catchword::wiki::Scope>> {
+/// with no name yet, which is in no folder. A list found less than `age` seconds ago is used again; 0 lists the folder afresh.
+pub fn wiki_scope(dir: &Path, age: u64) -> Option<Rc<catchword::wiki::Scope>> {
     if !crate::settings::on("Wiki") || dir == drafts() || std::fs::canonicalize(drafts()).is_ok_and(|d| d == dir) {
         return None;
     }
     let chosen = settings().stringForKey(ns_string!("Folder")).map(|s| PathBuf::from(s.to_string())).and_then(|p| std::fs::canonicalize(p).ok());
     let root = catchword::wiki::root_for(dir, chosen.as_deref());
-    let held = NOTES.with_borrow(|n| n.as_ref().filter(|(r, at, _)| *r == root && !fresh && at.elapsed().as_secs() < 5).map(|n| n.2.clone()));
+    let held = NOTES.with_borrow(|n| n.as_ref().filter(|(r, at, _)| *r == root && at.elapsed().as_secs() < age).map(|n| n.2.clone()));
     held.or_else(|| {
         let scope = Rc::new(catchword::wiki::scope(&root));
         NOTES.set(Some((root, std::time::Instant::now(), scope.clone())));

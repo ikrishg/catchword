@@ -45,10 +45,10 @@ pub fn root_for(dir: &Path, chosen: Option<&Path>) -> PathBuf {
     chosen.filter(|c| dir.starts_with(c)).unwrap_or(dir).to_owned()
 }
 
-/// Every Markdown file below the root, as far as can be listed in a few seconds.
+/// Every Markdown file below the root, as far as can be listed in two seconds.
 pub fn scope(root: &Path) -> Scope {
     let started = Instant::now();
-    let notes = crate::find::walk(root, &|| started.elapsed() > Duration::from_secs(3));
+    let notes = crate::find::walk(root, &|| started.elapsed() > Duration::from_secs(2));
     Scope { root: root.to_owned(), notes }
 }
 
@@ -252,6 +252,18 @@ pub fn mended(text: &str, fixes: &[&Fix]) -> (String, usize) {
     (out, made)
 }
 
+/// The bytes of a file with fixes put in, in the file's own encoding, with its
+/// line ends and byte order mark as they were. `Ok(None)` when no fix still
+/// fits, and the reason when the file is not text that is written back the same.
+pub fn mend_bytes(bytes: &[u8], fixes: &[&Fix]) -> Result<Option<Vec<u8>>, String> {
+    let (form, text) = crate::encoding::detect(bytes).ok_or("it is not text")?;
+    let (fixed, made) = mended(&text, fixes);
+    if made == 0 {
+        return Ok(None);
+    }
+    form.encode(&fixed).map(Some).map_err(|c| format!("its encoding can’t hold “{c}”"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -374,6 +386,35 @@ mod tests {
         // The file changed since: one link moved, so it is not touched.
         assert_eq!(mended("xx a [[Old]] b [[Old]] c\n", &[&a, &b]), ("xx a [[Old]] b [[Old]] c\n".to_owned(), 0));
         assert_eq!(mended("a [[Old]] b [[Gone]] c\n", &[&a, &b]), ("a [[New]] b [[Gone]] c\n".to_owned(), 1));
+    }
+
+    #[test]
+    fn a_file_is_mended_in_its_own_bytes() {
+        let fix = |text: &str| {
+            let at = text.find("[[Old]]").unwrap();
+            Fix { file: "/w/a.md".into(), line: 1, at: at..at + 7, before: "[[Old]]".into(), after: "[[Nové]]".into() }
+        };
+        // UTF-8 with a byte order mark and CR LF line ends.
+        let t = "\u{feff}a\r\n[[Old]] é\r\n";
+        // Offsets are those of the text as read, which leaves the mark out.
+        let f = fix(t.trim_start_matches('\u{feff}'));
+        let out = mend_bytes(t.as_bytes(), &[&f]).unwrap().unwrap();
+        assert_eq!(out, "\u{feff}a\r\n[[Nové]] é\r\n".as_bytes());
+        // UTF-16 little endian with its mark.
+        let t = "a\n[[Old]] é\n";
+        let f = fix(t);
+        let mut raw = vec![0xFF, 0xFE];
+        t.encode_utf16().for_each(|u| raw.extend_from_slice(&u.to_le_bytes()));
+        let mut want = vec![0xFF, 0xFE];
+        "a\n[[Nové]] é\n".encode_utf16().for_each(|u| want.extend_from_slice(&u.to_le_bytes()));
+        assert_eq!(mend_bytes(&raw, &[&f]).unwrap(), Some(want));
+        // Windows-1252: é is one byte, and stays one.
+        let raw = b"caf\xe9 and [[Old]]\n".to_vec();
+        let f = fix("caf\u{e9} and [[Old]]\n");
+        assert_eq!(mend_bytes(&raw, &[&f]).unwrap(), Some(b"caf\xe9 and [[Nov\xe9]]\n".to_vec()));
+        // Nothing fits any more, or it is not text: nothing is written.
+        assert_eq!(mend_bytes(b"no links\n", &[&f]).unwrap(), None);
+        assert!(mend_bytes(&[0, 159, 146, 0, 0, 1], &[&f]).is_err());
     }
 
     #[test]

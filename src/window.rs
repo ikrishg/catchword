@@ -811,7 +811,7 @@ impl Host for Page {
         // the Mac says which folders are apps and other packages.
         let seen = |p: &Path| look_with(p, resolve_alias, |d| ws.isFilePackageAtPath(&NSString::from_str(&d.to_string_lossy())));
         // A name in double brackets is looked for in the notes of the folder, listed afresh.
-        let notes = catchword::wiki::dest(link).and_then(|_| crate::app::wiki_scope(&dir, true));
+        let notes = catchword::wiki::dest(link).and_then(|_| crate::app::wiki_scope(&dir, 0));
         let to = target_in(link, &dir, &home, seen, notes.as_deref());
         if cfg!(feature = "dev") {
             // A test build says where the link leads and opens nothing, but goes
@@ -3063,7 +3063,7 @@ impl Page {
     pub fn broken_links(&self) -> Vec<catchword::link::Broken> {
         use catchword::link::{broken_in, look_with};
         let dir = self.path().parent().unwrap_or(Path::new("/")).to_path_buf();
-        let notes = crate::app::wiki_scope(&dir, true);
+        let notes = crate::app::wiki_scope(&dir, 0);
         let home = PathBuf::from(NSHomeDirectory().to_string());
         let ws = NSWorkspace::sharedWorkspace();
         let seen = |p: &Path| look_with(p, resolve_alias, |d| ws.isFilePackageAtPath(&NSString::from_str(&d.to_string_lossy())));
@@ -3138,7 +3138,7 @@ impl Page {
     pub fn links_here(&self) -> Vec<catchword::wiki::Back> {
         let me = self.path();
         let dir = me.parent().unwrap_or(Path::new("/")).to_path_buf();
-        let Some(scope) = crate::app::wiki_scope(&dir, true) else { return Vec::new() };
+        let Some(scope) = crate::app::wiki_scope(&dir, 0) else { return Vec::new() };
         let home = PathBuf::from(NSHomeDirectory().to_string());
         let read = |f: &Path| std::fs::metadata(f).ok().filter(|m| m.len() < 8 << 20).and_then(|_| std::fs::read_to_string(f).ok());
         catchword::wiki::backlinks(&me, &scope, &home, &read)
@@ -3151,7 +3151,7 @@ impl Page {
         if self.popover.borrow().is_some() {
             self.hide_outline();
         }
-        if self.is_draft() || crate::app::wiki_scope(self.path().parent().unwrap_or(Path::new("/")), false).is_none() {
+        if self.is_draft() || crate::app::wiki_scope(self.path().parent().unwrap_or(Path::new("/")), 30).is_none() {
             self.note("Links to a file are found among the files of its folder. Save the file in a folder first, and turn on Links by name in Settings.");
             return;
         }
@@ -3165,7 +3165,7 @@ impl Page {
             self.note("No other file in this folder links to this one.");
             return;
         }
-        let root = crate::app::wiki_scope(self.path().parent().unwrap_or(Path::new("/")), false).map(|s| s.root.clone()).unwrap_or_default();
+        let root = crate::app::wiki_scope(self.path().parent().unwrap_or(Path::new("/")), 30).map(|s| s.root.clone()).unwrap_or_default();
         let rows: Vec<(String, isize)> = list
             .iter()
             .enumerate()
