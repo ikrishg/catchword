@@ -6,6 +6,18 @@ set -eu
 cd "$(dirname "$0")/.."
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 app=target/Catchword.app
+# Paths under this Mac's home folder and this folder are written as short ones
+# in the program, so it does not carry the name of whoever built it. Flags the
+# caller already set stay. Encoded, so a path with a space is one flag.
+sep=$(printf '\037')
+flags=${CARGO_ENCODED_RUSTFLAGS-}
+if [ -z "$flags" ] && [ -n "${RUSTFLAGS:-}" ]; then
+	flags=$(printf '%s' "$RUSTFLAGS" | tr -s ' \t\n' "$sep$sep$sep" | sed "s/^$sep//; s/$sep\$//")
+fi
+for m in "${CARGO_HOME:-$HOME/.cargo}=~/.cargo" "${RUSTUP_HOME:-$HOME/.rustup}=~/.rustup" "$HOME=~" "$PWD=."; do
+	flags=${flags:+$flags$sep}--remap-path-prefix=$m
+done
+export CARGO_ENCODED_RUSTFLAGS=$flags
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 if [ "${1:-}" = --universal ]; then
