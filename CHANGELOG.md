@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Open from Terminal: Catchword > Install Command in Terminal… links a `catchword` command into `~/.local/bin`, only when chosen, with no password, and never over a file that is not Catchword's link; the same item takes it away. `catchword notes.md:20` opens at line 20, a missing file is made empty, several names open a window each, `catchword .` chooses that folder for Open Quickly and Search in Folder, and text piped in opens as a new file with no name. `catchword://open?path=…&line=20` links show a Markdown or text file and can never make, change or remove one. Services: Open in Catchword, and New Catchword File with Selection. Making Catchword the app for Markdown files in one click is not built yet (#32)
 - A table heading that stays at the top of the view no longer cuts through the row under it: the row shows whole, or not at all until it has passed. The heading still leaves with the table, and keeps the line under it while it stays (#168)
 - In a table whose rows a heading click has sorted in the view, a click on a word in a body row puts the caret in that cell, and typing goes there, instead of in another row. The caret is drawn beside the word that was clicked (#235, #236)
 - After a heading click sorts a table in the view, typing in that heading keeps the order shown. The file is not changed until Table > Sort Rows by Column (#167)

@@ -165,6 +165,44 @@ pub fn open_at(path: &Path, place: Place) {
     }
 }
 
+/// What the Mac hands over to open: a file, or a folder to work in.
+fn open_path(path: &Path) {
+    if path.is_dir() {
+        choose_folder(path);
+    } else {
+        open(path);
+    }
+}
+
+/// Makes a folder the one Open Quickly and Search in Folder look in, as File > Open Folder does.
+fn choose_folder(dir: &Path) {
+    // SAFETY: a string is a property list.
+    unsafe { settings().setObject_forKey(Some(&NSString::from_str(&dir.to_string_lossy())), ns_string!("Folder")) };
+    crate::quick::show(mtm());
+}
+
+/// A `catchword://open?path=…&line=20` link. It shows a file that is there and
+/// never makes, changes or removes one.
+pub fn open_link(url: &str) {
+    let shown = catchword::appurl::parse(url).and_then(|s| catchword::appurl::allowed(&s.path).map(|real| (real, s.line)));
+    match shown {
+        Ok((real, line)) => {
+            open(&real);
+            #[allow(deprecated)]
+            NSApplication::sharedApplication(mtm()).activateIgnoringOtherApps(true);
+            if let Some(n) = line {
+                // The window is laid out at its final width a moment after it opens.
+                crate::window::later(0.05, move || {
+                    if let Some(p) = pages().into_iter().find(|p| p.path() == real) {
+                        p.go_line(n - 1, "", catchword::pattern::How::default());
+                    }
+                });
+            }
+        }
+        Err(why) => alert("That link can’t be opened.", &why),
+    }
+}
+
 /// The folder the sidebar shows: the one that was chosen, or the front file's.
 pub fn folder() -> Option<PathBuf> {
     let chosen = settings().stringForKey(ns_string!("Folder")).map(|s| PathBuf::from(s.to_string())).filter(|p| p.is_dir());
@@ -284,12 +322,20 @@ pub fn note_recent(path: &Path) {
 
 /// An empty file without a name.
 pub fn new_file(place: Place) {
+    new_draft(place, "");
+}
+
+/// A file without a name yet, holding `text`.
+pub fn new_draft(place: Place, text: &str) {
     let dir = drafts();
     let made = std::fs::create_dir_all(&dir).and_then(|()| {
         for n in 1..10_000 {
             let p = dir.join(if n == 1 { "Untitled.md".into() } else { format!("Untitled {n}.md") });
             match std::fs::OpenOptions::new().write(true).create_new(true).open(&p) {
-                Ok(_) => return Ok(p),
+                Ok(mut f) => {
+                    std::io::Write::write_all(&mut f, text.as_bytes())?;
+                    return Ok(p);
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(e),
             }
@@ -389,6 +435,62 @@ pub fn open_drafts() {
     }
 }
 
+/// The `catchword` command inside this app.
+fn command_script() -> Option<PathBuf> {
+    if cfg!(feature = "dev")
+        && let Some(p) = std::env::var_os("CATCHWORD_CLI")
+    {
+        return Some(PathBuf::from(p));
+    }
+    catchword::cmdline::script_in(&std::env::current_exe().ok()?)
+}
+
+/// Whether the person's shell files already put `~/.local/bin` on the path.
+fn path_already(home: &Path) -> bool {
+    [".zshenv", ".zprofile", ".zshrc", ".bash_profile", ".bashrc", ".profile"].iter().any(|f| std::fs::read_to_string(home.join(f)).is_ok_and(|t| t.contains(".local/bin")))
+}
+
+/// Catchword > Install Command in Terminal… puts the command in place, or
+/// takes it away again when it is there.
+fn terminal_command() {
+    use catchword::cmdline::{State, install, remove, state, unsettled};
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else { return alert("The command can’t be installed.", "This Mac has no home folder for it.") };
+    let Some(script) = command_script() else { return alert("This copy of Catchword has no command to install.", "The command comes with the app from the download or from Homebrew.") };
+    let at = catchword::cmdline::place(&home);
+    match state(&home, &script) {
+        State::Installed => match remove(&home) {
+            Ok(_) => alert("The command is taken away.", &format!("{} is gone. Catchword.app itself is untouched.", tilde(&at))),
+            Err(e) => alert("The command can’t be taken away.", &format!("{}.", explain(&e))),
+        },
+        State::Taken => alert("Something else is in the way.", &format!("{} is not Catchword’s, so it was left as it is. Move it, and try again.", tilde(&at))),
+        _ => {
+            if let Some(why) = unsettled(&script) {
+                return alert("The command can’t be installed from here.", why);
+            }
+            match install(&home, &script) {
+                Ok(State::Taken) => alert("Something else is in the way.", &format!("{} is not Catchword’s, so it was left as it is.", tilde(&at))),
+                Ok(_) => {
+                    let hint = if path_already(&home) {
+                        "Open a new Terminal window and type: catchword notes.md".to_owned()
+                    } else {
+                        "Open a new Terminal window and type: catchword notes.md\n\nIf it says “command not found”, ~/.local/bin is not on the path yet. Add it with:\necho 'export PATH=\"$HOME/.local/bin:$PATH\"' >> ~/.zshrc".to_owned()
+                    };
+                    alert(&format!("The command is installed at {}.", tilde(&at)), &hint);
+                }
+                Err(e) => alert("The command can’t be installed.", &format!("{}.", explain(&e))),
+            }
+        }
+    }
+}
+
+/// The files a Service was given.
+fn files_on(board: &NSPasteboard) -> Vec<PathBuf> {
+    let Some(items) = board.pasteboardItems() else { return Vec::new() };
+    // SAFETY: the type name is a constant exported by AppKit.
+    let kind = unsafe { NSPasteboardTypeFileURL };
+    items.iter().filter_map(|i| i.stringForType(kind)).filter_map(|s| NSURL::URLWithString(&s)).filter_map(|u| u.path()).map(|p| PathBuf::from(p.to_string())).collect()
+}
+
 fn choose() {
     let p = NSOpenPanel::openPanel(mtm());
     p.setAllowsMultipleSelection(true);
@@ -444,9 +546,13 @@ define_class!(
 
         #[unsafe(method(application:openURLs:))]
         fn open_urls(&self, _a: &NSApplication, urls: &NSArray<NSURL>) {
-            for u in urls.iter().filter(|u| u.isFileURL()) {
-                if let Some(s) = u.path() {
-                    open(Path::new(&s.to_string()));
+            for u in urls.iter() {
+                if u.isFileURL() {
+                    if let Some(s) = u.path() {
+                        open_path(Path::new(&s.to_string()));
+                    }
+                } else if let Some(s) = u.absoluteString() {
+                    open_link(&s.to_string());
                 }
             }
         }
@@ -502,6 +608,28 @@ define_class!(
     }
 
     impl App {
+        /// Services > Open in Catchword, for files in Finder and other apps.
+        #[unsafe(method(openFiles:userData:error:))]
+        fn service_open(&self, board: &NSPasteboard, _data: &NSString, _error: *mut *mut NSString) {
+            for p in files_on(board) {
+                open_path(&p);
+            }
+        }
+
+        /// Services > New Catchword File with Selection, for text in any app.
+        #[unsafe(method(newFromText:userData:error:))]
+        fn service_text(&self, board: &NSPasteboard, _data: &NSString, _error: *mut *mut NSString) {
+            // SAFETY: the type name is a constant exported by AppKit.
+            if let Some(t) = board.stringForType(unsafe { NSPasteboardTypeString }).filter(|t| t.length() > 0) {
+                new_draft(Place::Window, &t.to_string());
+            }
+        }
+
+        #[unsafe(method(installCommand:))]
+        fn install_command(&self, _s: Option<&AnyObject>) {
+            terminal_command();
+        }
+
         #[unsafe(method(openFile:))]
         fn open_file(&self, _s: Option<&AnyObject>) {
             choose();
@@ -963,6 +1091,11 @@ define_class!(
                     on(p.as_ref().is_some_and(|p| p.view.core().web.get()));
                     p.is_some()
                 }
+                Some(a) if a == sel!(installCommand:) => {
+                    let installed = std::env::var_os("HOME").zip(command_script()).is_some_and(|(h, s)| catchword::cmdline::state(Path::new(&h), &s) == catchword::cmdline::State::Installed);
+                    i.setTitle(&NSString::from_str(if installed { "Remove Command from Terminal" } else { "Install Command in Terminal…" }));
+                    true
+                }
                 Some(a) if a == sel!(reopenClosed:) => CLOSED.with_borrow(|c| !c.is_empty()),
                 Some(a) if a == sel!(reopenEncoding:) => {
                     let p = front().filter(|p| !p.is_draft());
@@ -1032,6 +1165,7 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
     add(&m, "About Catchword", sel!(about:), "");
     line(&m);
     add(&m, "Settings…", sel!(showSettings:), ",");
+    add(&m, "Install Command in Terminal…", sel!(installCommand:), "");
     line(&m);
     add(&m, "Hide Catchword", sel!(hide:), "h");
     add(&m, "Hide Others", sel!(hideOtherApplications:), "h").setKeyEquivalentModifierMask(M::Command | M::Option);
@@ -1231,6 +1365,9 @@ pub fn run() {
     let d: Retained<App> = unsafe { msg_send![App::alloc(mtm), init] };
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
     app.setDelegate(Some(ProtocolObject::from_ref(&*d)));
+    // The provider of the Services in Info.plist: Open in Catchword, and New File with Selection.
+    // SAFETY: `d` answers the messages the Services name, and lives as long as the app.
+    unsafe { app.setServicesProvider(Some(&d)) };
     menus(&app, &d, mtm);
     app.run();
 }
