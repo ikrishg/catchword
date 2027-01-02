@@ -1613,7 +1613,8 @@ impl Page {
         self.save();
         let old = self.path();
         // What links to this file by its name is found before the name goes.
-        let fixes = if !self.is_draft() && to.parent() == old.parent() { crate::relink::plan(&old, to) } else { Vec::new() };
+        let real_dir = |p: &Path| p.parent().and_then(|d| std::fs::canonicalize(d).ok());
+        let fixes = if !self.is_draft() && real_dir(to) == real_dir(&old) { crate::relink::plan(&old, &old.with_file_name(to.file_name().unwrap_or_default())) } else { Vec::new() };
         // The watcher would take the move for someone else's.
         self.watch.borrow_mut().take();
         let r = self.doc.borrow_mut().move_to(to);
