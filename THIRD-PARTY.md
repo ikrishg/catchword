@@ -1,6 +1,6 @@
 # Third-party notices
 
-Catchword is built with these crates. Each is used under a licence that works with the GPL, version 3.
+Catchword is built with these crates. The code in each is used under a licence that works with the GPL, version 3. The fonts that come with some of them are kept whole and stay under the SIL Open Font License 1.1, which lets them be bundled with any software.
 
 - [aho-corasick](https://github.com/BurntSushi/aho-corasick) 1.1.5: Unlicense OR MIT
 - [bit-set](https://github.com/contain-rs/bit-set) 0.8.0: Apache-2.0 OR MIT
@@ -72,7 +72,7 @@ Catchword is built with these crates. Each is used under a licence that works wi
 - [pulldown-cmark-escape](https://github.com/raphlinus/pulldown-cmark) 0.11.0: MIT
 - [quote](https://github.com/dtolnay/quote) 1.0.47: MIT OR Apache-2.0
 - [ratex-font](https://github.com/erweixin/RaTeX) 0.1.16: MIT
-- [ratex-katex-fonts](https://github.com/erweixin/RaTeX) 0.1.16: MIT
+- [ratex-katex-fonts](https://github.com/erweixin/RaTeX) 0.1.16: MIT (the crate); SIL OFL 1.1 (the KaTeX fonts in it)
 - [ratex-layout](https://github.com/erweixin/RaTeX) 0.1.16: MIT
 - [ratex-lexer](https://github.com/erweixin/RaTeX) 0.1.16: MIT
 - [ratex-parser](https://github.com/erweixin/RaTeX) 0.1.16: MIT
@@ -149,6 +149,7 @@ They are used under the MIT licence they name, or the MIT part of a choice. Copy
 - objc2-metal: its contributors
 - objc2-quartz-core: its contributors
 - ratex-font: its contributors
+- ratex-katex-fonts: its contributors
 - ratex-layout: its contributors
 - ratex-lexer: its contributors
 - ratex-parser: its contributors
@@ -2289,6 +2290,12 @@ THE SOFTWARE.
 ## ratex-katex-fonts
 
 ```text
+Copyright (c) 2009-2010, Design Science, Inc. (<www.mathjax.org>)
+Copyright (c) 2014-2018 Khan Academy (<www.khanacademy.org>),
+with Reserved Font Names KaTeX_AMS, KaTeX_Caligraphic, KaTeX_Fraktur, KaTeX_Main,
+KaTeX_Math, KaTeX_SansSerif, KaTeX_Script, KaTeX_Size1, KaTeX_Size2, KaTeX_Size3,
+KaTeX_Size4 and KaTeX_Typewriter.
+
 SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
 -----------------------------------------------------------
 
