@@ -4,9 +4,9 @@
 use std::ops::Range;
 
 /// Flags for runs in lines of code.
-pub const COMMENT: u16 = 1 << 13;
-pub const STRING: u16 = 1 << 14;
-pub const WORD: u16 = 1 << 15;
+pub const COMMENT: u32 = 1 << 13;
+pub const STRING: u32 = 1 << 14;
+pub const WORD: u32 = 1 << 15;
 
 #[derive(Debug)]
 pub struct Lang {
@@ -579,8 +579,8 @@ pub enum State {
     Tag,
 }
 
-pub fn colour(l: &'static Lang, s: &str, state: &mut State) -> Vec<(Range<usize>, u16)> {
-    let mut out: Vec<(Range<usize>, u16)> = Vec::new();
+pub fn colour(l: &'static Lang, s: &str, state: &mut State) -> Vec<(Range<usize>, u32)> {
+    let mut out: Vec<(Range<usize>, u32)> = Vec::new();
     let b = s.as_bytes();
     if l.kind == Style::Diff {
         let f = match b.first() {

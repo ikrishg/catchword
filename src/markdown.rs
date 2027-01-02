@@ -9,21 +9,21 @@ use std::borrow::Cow;
 use std::ops::Range;
 use std::rc::Rc;
 
-pub const BOLD: u16 = 1;
-pub const ITALIC: u16 = 2;
-pub const STRIKE: u16 = 4;
-pub const CODE: u16 = 8;
-pub const LINK: u16 = 16;
-pub const HTML: u16 = 32;
-pub const IMAGE: u16 = 64;
-pub const HILITE: u16 = 256;
-pub const SUP: u16 = 512;
-pub const SUB: u16 = 1024;
-pub const UNDER: u16 = 2048;
+pub const BOLD: u32 = 1;
+pub const ITALIC: u32 = 2;
+pub const STRIKE: u32 = 4;
+pub const CODE: u32 = 8;
+pub const LINK: u32 = 16;
+pub const HTML: u32 = 32;
+pub const IMAGE: u32 = 64;
+pub const HILITE: u32 = 256;
+pub const SUP: u32 = 512;
+pub const SUB: u32 = 1024;
+pub const UNDER: u32 = 2048;
 /// A key on a keyboard.
-pub const KEY: u16 = 4096;
+pub const KEY: u32 = 4096;
 /// Marks that show only while the cursor is in the line.
-pub const MARK: u16 = 128;
+pub const MARK: u32 = 128;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowKind {
@@ -142,7 +142,7 @@ pub enum Marker {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Run {
     pub range: Range<usize>,
-    pub flags: u16,
+    pub flags: u32,
     pub link: Option<Rc<str>>,
 }
 
@@ -311,7 +311,7 @@ struct Raw {
     quote: u8,
     prefix: usize,
     marker: Option<(Marker, usize)>,
-    spans: Vec<(Range<usize>, u16, Option<Rc<str>>)>,
+    spans: Vec<(Range<usize>, u32, Option<Rc<str>>)>,
     objects: Vec<(Range<usize>, What)>,
     alert: u8,
     cells: Vec<(Range<usize>, Range<usize>, Option<bool>)>,
@@ -590,7 +590,7 @@ fn picture_tag(tag: &str) -> Option<Picture> {
     (!p.src.is_empty()).then_some(p)
 }
 
-fn tag_flags(name: &str) -> Option<u16> {
+fn tag_flags(name: &str) -> Option<u32> {
     Some(match name {
         "u" | "ins" => UNDER,
         "mark" => HILITE,
@@ -610,12 +610,12 @@ struct Item {
 }
 
 enum Open {
-    Link { range: Range<usize>, inner: Option<Range<usize>>, flags: u16, url: Rc<str>, auto: bool },
+    Link { range: Range<usize>, inner: Option<Range<usize>>, flags: u32, url: Rc<str>, auto: bool },
     Other,
 }
 
 /// The inline styles whose marks come in pairs around the words they style.
-const PAIRED: u16 = BOLD | ITALIC | STRIKE | HILITE | UNDER | LINK | CODE | KEY | SUP | SUB | IMAGE;
+const PAIRED: u32 = BOLD | ITALIC | STRIKE | HILITE | UNDER | LINK | CODE | KEY | SUP | SUB | IMAGE;
 
 /// The link that holds `rel`, including its marks.
 pub fn link_span(l: &Line, rel: usize) -> Option<Range<usize>> {
@@ -791,7 +791,7 @@ pub fn parse_with(text: &str, extras: Extras) -> Parsed {
         }
         i
     };
-    fn span(raw: &mut [Raw], r: Range<usize>, flags: u16, link: Option<Rc<str>>) {
+    fn span(raw: &mut [Raw], r: Range<usize>, flags: u32, link: Option<Rc<str>>) {
         if r.is_empty() {
             return;
         }
@@ -1258,7 +1258,7 @@ pub fn parse_with(text: &str, extras: Extras) -> Parsed {
         let s = &text[l.start..l.end];
         for u in bare_urls(s, l.prefix) {
             let r = l.start + u.start..l.start + u.end;
-            let taken = |x: &(Range<usize>, u16, Option<Rc<str>>)| x.1 & (CODE | LINK | HTML | IMAGE) != 0 && x.0.start < r.end && r.start < x.0.end;
+            let taken = |x: &(Range<usize>, u32, Option<Rc<str>>)| x.1 & (CODE | LINK | HTML | IMAGE) != 0 && x.0.start < r.end && r.start < x.0.end;
             if !l.spans.iter().any(taken) {
                 let to = &s[u];
                 let to = if to.starts_with("http") {
@@ -1271,8 +1271,8 @@ pub fn parse_with(text: &str, extras: Extras) -> Parsed {
                 l.spans.push((r, LINK, Some(to.into())));
             }
         }
-        let clear = |spans: &[(Range<usize>, u16, Option<Rc<str>>)], r: &Range<usize>| {
-            let within = |x: &(Range<usize>, u16, Option<Rc<str>>)| x.1 & (CODE | HTML | IMAGE | MARK) != 0 && x.0.start < r.end && r.start < x.0.end;
+        let clear = |spans: &[(Range<usize>, u32, Option<Rc<str>>)], r: &Range<usize>| {
+            let within = |x: &(Range<usize>, u32, Option<Rc<str>>)| x.1 & (CODE | HTML | IMAGE | MARK) != 0 && x.0.start < r.end && r.start < x.0.end;
             // Inside the address of a link counts as well: its marks cover it.
             !spans.iter().any(within)
         };
@@ -1303,7 +1303,7 @@ pub fn parse_with(text: &str, extras: Extras) -> Parsed {
         if extras.emoji {
             for (r, e) in emoji(s, l.prefix) {
                 let r = l.start + r.start..l.start + r.end;
-                let taken = |x: &(Range<usize>, u16, Option<Rc<str>>)| x.1 & LINK != 0 && x.2.as_ref().is_some_and(|u| u.contains(&text[r.clone()])) && x.0.start < r.end && r.start < x.0.end;
+                let taken = |x: &(Range<usize>, u32, Option<Rc<str>>)| x.1 & LINK != 0 && x.2.as_ref().is_some_and(|u| u.contains(&text[r.clone()])) && x.0.start < r.end && r.start < x.0.end;
                 if clear(&l.spans, &r) && !l.spans.iter().any(taken) {
                     let at = l.objects.partition_point(|o| o.0.start < r.start);
                     l.objects.insert(at, (r, What::Emoji(e)));
@@ -1589,10 +1589,10 @@ fn finish(text: &str, raw: Vec<Raw>, tables: Vec<Table>, headings: Vec<Heading>)
         cuts.dedup();
         let mut runs: Vec<Run> = Vec::new();
         // Spans in the order they start, so only the open ones are looked at.
-        let mut spans: Vec<&(Range<usize>, u16, Option<Rc<str>>)> = l.spans.iter().collect();
+        let mut spans: Vec<&(Range<usize>, u32, Option<Rc<str>>)> = l.spans.iter().collect();
         spans.sort_by_key(|x| x.0.start);
         let mut next = 0;
-        let mut live: Vec<&(Range<usize>, u16, Option<Rc<str>>)> = Vec::new();
+        let mut live: Vec<&(Range<usize>, u32, Option<Rc<str>>)> = Vec::new();
         for w in cuts.windows(2) {
             live.retain(|x| x.0.end > w[0]);
             while next < spans.len() && spans[next].0.start <= w[0] {
@@ -1833,7 +1833,7 @@ mod tests {
     fn code_and_scripts_keep_their_marks_until_the_cursor_is_on_them() {
         let p = parse("see `tick` and H<sub>2</sub>O and x<sup>2</sup> too");
         let l = &p.lines[0];
-        let marks: Vec<(usize, u16)> = l.runs.iter().filter(|r| r.flags & MARK != 0).map(|r| (r.range.start, r.flags & !MARK)).collect();
+        let marks: Vec<(usize, u32)> = l.runs.iter().filter(|r| r.flags & MARK != 0).map(|r| (r.range.start, r.flags & !MARK)).collect();
         assert!(marks.iter().any(|(_, s)| *s & CODE != 0));
         assert!(marks.iter().any(|(_, s)| *s & SUB != 0));
         assert!(marks.iter().any(|(_, s)| *s & SUP != 0));
@@ -1864,7 +1864,7 @@ mod tests {
     fn inline_source_shows_only_for_the_span_the_caret_is_on() {
         let p = parse("**<kbd>S</kbd>**");
         let l = &p.lines[0];
-        let marks: Vec<(usize, u16)> = l.runs.iter().filter(|r| r.flags & MARK != 0).map(|r| (r.range.start, r.flags & !MARK)).collect();
+        let marks: Vec<(usize, u32)> = l.runs.iter().filter(|r| r.flags & MARK != 0).map(|r| (r.range.start, r.flags & !MARK)).collect();
         let shown = |c| marks.iter().map(|(m, _)| pair_live(l, *m, c)).collect::<Vec<_>>();
         assert_eq!(shown(0), [true, false, false, true], "on the bold marks");
         assert!(shown(7).iter().all(|x| *x), "on the key");
