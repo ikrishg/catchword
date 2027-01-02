@@ -138,18 +138,20 @@ pub struct Extras {
     pub comments: bool,
     /// `> [!NOTE]-` and `> [!NOTE]+`: a callout that folds, shut or open.
     pub callouts: bool,
+    /// `[[Note]]`, `[[Note#Heading]]` and `[[Note|words]]`: a link to a note by its name.
+    pub wiki: bool,
 }
 
 impl Default for Extras {
     fn default() -> Extras {
-        Extras { highlight: true, scripts: false, emoji: true, math: true, numbers: false, definitions: true, abbreviations: true, notes: true, comments: true, callouts: true }
+        Extras { highlight: true, scripts: false, emoji: true, math: true, numbers: false, definitions: true, abbreviations: true, notes: true, comments: true, callouts: true, wiki: true }
     }
 }
 
 impl Extras {
     /// None of the kinds that go beyond what GitHub shows as Markdown.
     pub const PLAIN: Extras =
-        Extras { highlight: false, scripts: false, emoji: true, math: true, numbers: false, definitions: false, abbreviations: false, notes: false, comments: false, callouts: false };
+        Extras { highlight: false, scripts: false, emoji: true, math: true, numbers: false, definitions: false, abbreviations: false, notes: false, comments: false, callouts: false, wiki: false };
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -730,6 +732,20 @@ pub fn pair_live(l: &Line, rel: usize, caret: usize) -> bool {
     pair_span(l, rel).is_none_or(|r| on_span(&r, caret, l.len))
 }
 
+/// The wiki links of a text, `[[Note#Heading|words]]`: where each stands, in
+/// bytes, and the name and heading in it. Code holds none.
+pub fn wiki_links(text: &str, extras: Extras) -> Vec<(Range<usize>, String)> {
+    let extras = Extras { wiki: true, ..extras };
+    let (calm, options, _) = reading(calm_of(text, extras), extras);
+    Parser::new_ext(&calm, options)
+        .into_offset_iter()
+        .filter_map(|(e, r)| match e {
+            Event::Start(Tag::Link { link_type: LinkType::WikiLink { .. }, dest_url, .. }) => Some((r, dest_url.to_string())),
+            _ => None,
+        })
+        .collect()
+}
+
 pub fn parse(text: &str) -> Parsed {
     parse_with(text, Extras::default())
 }
@@ -744,6 +760,7 @@ pub fn options(extras: Extras) -> Options {
         | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
         | Options::ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS;
     let o = if extras.math { o | Options::ENABLE_MATH } else { o };
+    let o = if extras.wiki { o | Options::ENABLE_WIKILINKS } else { o };
     if extras.definitions { o | Options::ENABLE_DEFINITION_LIST } else { o }
 }
 
@@ -1236,7 +1253,12 @@ pub fn parse_with(text: &str, extras: Extras) -> Parsed {
                     }
                     Tag::Link { link_type, dest_url, .. } => {
                         let auto = matches!(link_type, LinkType::Autolink | LinkType::Email);
-                        let url = if link_type == LinkType::Email { format!("mailto:{dest_url}").into() } else { dest_url.as_ref().into() };
+                        let url = match link_type {
+                            LinkType::Email => format!("mailto:{dest_url}").into(),
+                            // A note by its name, marked so that it is not taken for an address.
+                            LinkType::WikiLink { .. } => crate::wiki::link(&dest_url).into(),
+                            _ => dest_url.as_ref().into(),
+                        };
                         open.push(Open::Link { range: r.clone(), inner: None, flags: LINK, url, auto });
                     }
                     Tag::Image { dest_url, .. } => {

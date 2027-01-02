@@ -3,7 +3,7 @@
 use crate::code;
 use crate::look::Look;
 use crate::markdown::*;
-use pulldown_cmark::{BlockQuoteKind, CodeBlockKind, CowStr, Event, Parser, Tag, TagEnd};
+use pulldown_cmark::{BlockQuoteKind, CodeBlockKind, CowStr, Event, LinkType, Parser, Tag, TagEnd};
 use std::collections::HashMap;
 use std::fmt::Write;
 
@@ -208,6 +208,8 @@ pub fn body(text: &str, extras: Extras, hooks: &Hooks) -> String {
     let mut heading = 0;
     let mut code: Option<(String, String)> = None;
     let mut meta = false;
+    // Inside a link that is left out, and only its words stay.
+    let mut bare_words = false;
     // The end of a callout needs another tag than the end of a quote: 0 for a quote, 1 for a callout, 2 for one that folds.
     let mut quotes: Vec<u8> = Vec::new();
     let (calm, o, _) = crate::markdown::reading(if extras.math { masked(&text) } else { std::borrow::Cow::Borrowed(&*text) }, extras);
@@ -332,6 +334,17 @@ pub fn body(text: &str, extras: Extras, hooks: &Hooks) -> String {
                     None => Event::Code(format!("$${t}$$").into()),
                 });
             }
+            // A name in double brackets needs the folder it is written in: a page has
+            // only its words, except where the name is a heading of the page itself.
+            Event::Start(Tag::Link { link_type: LinkType::WikiLink { .. }, dest_url, title, id }) => {
+                let (note, heading) = crate::wiki::split(&dest_url);
+                if note.is_empty() && !heading.is_empty() {
+                    out.push(Event::Start(Tag::Link { link_type: LinkType::Inline, dest_url: format!("#{}", slug(heading)).into(), title, id }));
+                } else {
+                    bare_words = true;
+                }
+            }
+            Event::End(TagEnd::Link) if std::mem::take(&mut bare_words) => {}
             Event::Start(Tag::TableCell) => {
                 out.push(e);
                 cell = out.len();

@@ -178,6 +178,7 @@ pub fn link_words(to: &Target, said: &str, this: &str, read: &dyn Fn(&Path) -> O
         Target::Folder(path) | Target::File(path) => (tilde(path), false),
         Target::Program(path, what) => (format!("{}, {what}. It asks before it opens.", tilde(path)), false),
         Target::Refused => ("A link of this kind is never followed.".into(), true),
+        Target::NoFolder => ("A name in double brackets leads to a note in this file’s folder. Save the file in a folder first.".into(), true),
     }
 }
 
