@@ -416,12 +416,11 @@ pub fn slide_column(width: f64, size: f64) -> (f64, f64) {
 }
 
 impl Core {
-    /// A formula as it is laid out: with its number, and references as the
-    /// numbers they refer to. The text keeps what was written.
-    fn maths(&self, t: &Rc<str>, display: bool) -> Rc<str> {
+    /// The numbers and labels of the formulas of the text in the view.
+    fn formulas(&self) -> Rc<Formulas> {
         let p = self.parsed();
         let all = crate::settings::formula_numbers();
-        let f = FORMULAS.with_borrow_mut(|c| {
+        FORMULAS.with_borrow_mut(|c| {
             if let Some((q, a, f)) = c.as_ref()
                 && Rc::ptr_eq(q, &p)
                 && *a == all
@@ -432,7 +431,13 @@ impl Core {
             let f = Rc::new(Formulas { at: b.iter().enumerate().map(|(i, s)| (Rc::as_ptr(s) as *const u8, i)).collect(), numbers });
             *c = Some((p.clone(), all, f.clone()));
             f
-        });
+        })
+    }
+
+    /// A formula as it is laid out: with its number, and references as the
+    /// numbers they refer to. The text keeps what was written.
+    fn maths(&self, t: &Rc<str>, display: bool) -> Rc<str> {
+        let f = self.formulas();
         let shown = if display { f.at.get(&(Rc::as_ptr(t) as *const u8)).and_then(|&i| f.numbers.shown[i].as_deref()) } else { None };
         let s = formulas::prepare(t, shown, &f.numbers.labels);
         if *s == **t { t.clone() } else { s.into() }
@@ -3068,6 +3073,14 @@ define_class!(
                 h.follow(&u);
                 return;
             }
+            // A reference to a formula is followed by Command-click, or by a click while reading.
+            if (e.modifierFlags().contains(NSEventModifierFlags::Command) || self.reading())
+                && let Some(u) = self.formula_ref_at(at)
+                && let Some(h) = core.host()
+            {
+                h.follow(&u);
+                return;
+            }
             if self.contents_at(at)
                 && let Some(h) = core.host()
             {
@@ -5463,6 +5476,65 @@ impl TextView {
         let d = draw::diagram(lang, t, if core.paper.get() { core.night.get() } else { theme::dark() }).ok()?;
         let (x, y) = (r.origin.x * d.size.width / r.size.width.max(1.0), r.origin.y * d.size.height / r.size.height.max(1.0));
         catchword::diagram::link_at(&d.links, x, y).map(Rc::from)
+    }
+
+    /// The link to the formula that the maths in a drawing refers to, if it
+    /// refers to one the file has.
+    fn formula_ref(&self, o: &Object) -> Option<Rc<str>> {
+        let What::Math(t, false) = &o.what else { return None };
+        let f = self.ivars().formulas();
+        formulas::refers_to(t, &f.numbers.labels).map(|l| format!("#{}", formulas::anchor(l)).into())
+    }
+
+    /// The link to the formula that the maths at a point refers to.
+    fn formula_ref_at(&self, at: NSPoint) -> Option<Rc<str>> {
+        let (_, _, o, _) = self.object_place_at(at)?;
+        self.formula_ref(&o)
+    }
+
+    /// Where each reference to a formula is drawn, with the link it follows.
+    pub fn formula_links(&self) -> Vec<(NSRect, Rc<str>)> {
+        let (o, p) = (self.textContainerOrigin(), self.ivars().parsed());
+        let mut out = Vec::new();
+        for i in 0..p.lines.len() {
+            for (n, r) in self.layout().places(&p, i) {
+                if let Some(link) = self.formula_ref(&p.lines[i].objects[n]) {
+                    out.push((NSRect::new(NSPoint::new(r.origin.x + o.x, r.origin.y + o.y), r.size), link));
+                }
+            }
+        }
+        out
+    }
+
+    /// The name and height of each formula a reference can lead to, as the
+    /// links name them.
+    pub fn formula_heights(&self) -> Vec<(String, f64)> {
+        let (o, p, core) = (self.textContainerOrigin(), self.ivars().parsed(), self.ivars());
+        let f = core.formulas();
+        let mut out = Vec::new();
+        for i in 0..p.lines.len() {
+            for (n, r) in self.layout().places(&p, i) {
+                let What::Math(t, true) = &p.lines[i].objects[n].what else { continue };
+                let Some(k) = f.at.get(&(Rc::as_ptr(t) as *const u8)) else { continue };
+                out.extend(f.numbers.labels.iter().filter(|(_, v)| v.1 == *k).map(|(l, _)| (formulas::anchor(l), r.origin.y + o.y)));
+            }
+        }
+        out
+    }
+
+    /// Where the formula named by a link such as `#eq-name` starts, in the
+    /// file, if the part in view has it.
+    pub fn formula_start(&self, name: &str) -> Option<usize> {
+        let (p, core) = (self.ivars().parsed(), self.ivars());
+        let f = core.formulas();
+        let unit = core.here.borrow().unit;
+        p.lines.iter().enumerate().find_map(|(i, l)| {
+            l.objects.iter().find_map(|o| {
+                let What::Math(t, true) = &o.what else { return None };
+                let k = f.at.get(&(Rc::as_ptr(t) as *const u8))?;
+                f.numbers.labels.iter().any(|(l, v)| v.1 == *k && formulas::anchor(l) == name).then_some(unit + p.starts[i] + o.range.start)
+            })
+        })
     }
 
     /// A picture was read. Lays the text out again if its size was not known.

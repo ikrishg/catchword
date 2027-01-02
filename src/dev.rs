@@ -470,6 +470,38 @@ fn step(cmd: &str, rest: &str) -> f64 {
                 v.mouseDown(&down(NSEventType::LeftMouseDown));
             }
         }
+        "eqlinks" => {
+            // Says each reference to a formula, and presses the one asked for, with Command (or plainly with `plain`).
+            let all = v.formula_links();
+            for (r, to) in &all {
+                println!("formula link {to} at {:.0},{:.0} size {:.0}x{:.0}", r.origin.x, r.origin.y, r.size.width, r.size.height);
+            }
+            let mut words = rest.split_whitespace();
+            let k = words.next().and_then(|k| k.parse::<usize>().ok());
+            let plain = words.next() == Some("plain");
+            if let Some((r, _)) = k.and_then(|k| all.get(k)) {
+                let at = NSPoint::new(r.origin.x + r.size.width / 2.0, r.origin.y + r.size.height / 2.0);
+                v.scrollRectToVisible(NSRect::new(NSPoint::new(at.x - 5.0, at.y - 40.0), NSSize::new(10.0, 80.0)));
+                let q = v.convertPoint_toView(at, None);
+                let down = |t| {
+                    let flags = if plain { NSEventModifierFlags::empty() } else { NSEventModifierFlags::Command };
+                    NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                        t,
+                        q,
+                        flags,
+                        NSProcessInfo::processInfo().systemUptime(),
+                        w.windowNumber(),
+                        None,
+                        0,
+                        1,
+                        1.0,
+                    )
+                    .unwrap()
+                };
+                app.postEvent_atStart(&down(NSEventType::LeftMouseUp), false);
+                v.mouseDown(&down(NSEventType::LeftMouseDown));
+            }
+        }
         "corner" => println!("corner {:?}", v.corner_at().map(|(p, size)| ((p.x.round(), p.y.round()), size))),
         "hoveron" => {
             let t = v.text();

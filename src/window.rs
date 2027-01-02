@@ -692,9 +692,12 @@ impl Host for Page {
         let seen = |p: &Path| look_with(p, resolve_alias, |d| ws.isFilePackageAtPath(&NSString::from_str(&d.to_string_lossy())));
         let to = target(link, &dir, &home, seen);
         if cfg!(feature = "dev") {
-            // A test build says where the link leads and opens nothing.
+            // A test build says where the link leads and opens nothing, but goes
+            // to a place in this file, which touches nothing outside it.
             println!("follow {link} -> {to:?}");
-            return;
+            if !matches!(to, Target::Heading(_)) {
+                return;
+            }
         }
         let open = |u: Option<Retained<NSURL>>| {
             if !u.is_some_and(|u| NSWorkspace::sharedWorkspace().openURL(&u)) {
@@ -892,6 +895,14 @@ impl Page {
     /// Goes to a heading by its name in a link, or to a footnote.
     fn go_name(&self, name: &str) {
         if let Some(at) = name.strip_prefix("fn-").and_then(|n| self.view.far_note(n)) {
+            self.view.reach(at..at);
+            self.view.choose(at, at);
+            return;
+        }
+        // A formula by the name the exports give it, before a heading that happens to be named alike.
+        if name.starts_with("eq-")
+            && let Some(at) = self.view.formula_start(name)
+        {
             self.view.reach(at..at);
             self.view.choose(at, at);
             return;
