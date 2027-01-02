@@ -638,6 +638,34 @@ fn step(cmd: &str, rest: &str) -> f64 {
             println!("text size {} own {}", v.core().size.get(), p.has_own_size());
         }
         "sizeinfo" => println!("text size {} own {} default {}", v.core().size.get(), p.has_own_size(), app::default_size()),
+        "flip" => {
+            // Clicks the switch in Settings whose title starts with the words given, as a person would.
+            fn find(v: &NSView, words: &str, found: &mut Option<Retained<NSButton>>) {
+                for s in v.subviews() {
+                    if let Some(b) = s.downcast_ref::<NSButton>()
+                        && b.bezelStyle() != NSBezelStyle::HelpButton
+                        && b.title().to_string().starts_with(words)
+                    {
+                        *found = Some(b.retain());
+                    }
+                    find(&s, words, found);
+                }
+            }
+            let Some(sw) = app.windows().iter().find(|w| w.title().to_string() == "Settings") else {
+                println!("no settings window");
+                return 0.02;
+            };
+            let mut b = None;
+            find(&sw.contentView().unwrap(), rest, &mut b);
+            match b {
+                Some(b) => {
+                    // SAFETY: a click with no sender.
+                    unsafe { b.performClick(None) };
+                    println!("clicked {:?}, now on={}", b.title(), b.state() == NSControlStateValueOn);
+                }
+                None => println!("no switch {rest}"),
+            }
+        }
         "choose" => {
             // Chooses an item of a popup in Settings, as a click on it would: `choose Width of the text|Wide`.
             let Some((label, item)) = rest.split_once('|') else { return 0.02 };
