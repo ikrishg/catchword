@@ -386,7 +386,8 @@ mod tests {
         ];
         let s = scope_of(&["Me.md", "a.md", "b.md", "sub/c.md"]);
         let read = texts(&all);
-        let got: Vec<(String, usize)> = backlinks(Path::new("/w/Me.md"), &s, Path::new("/home/x"), &read).into_iter().map(|b| (b.file.strip_prefix("/w").unwrap().display().to_string(), b.line)).collect();
+        let got: Vec<(String, usize)> =
+            backlinks(Path::new("/w/Me.md"), &s, Path::new("/home/x"), &read).into_iter().map(|b| (b.file.strip_prefix("/w").unwrap().display().to_string(), b.line)).collect();
         assert_eq!(got, [("a.md".to_owned(), 3), ("sub/c.md".to_owned(), 1)]);
         // The words shown are those around the link, not the start of a long line.
         let long = "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do [[Me]] eiusmod tempor incididunt ut labore et dolore magna aliqua";
