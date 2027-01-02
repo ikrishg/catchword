@@ -6485,6 +6485,10 @@ impl TextView {
     pub fn go_to(&self, h: usize) {
         if let Some(h) = self.head(h) {
             self.go_unit(h.at, self.ivars().size.get());
+            // A heading inside a fold opens, and the page goes to it again.
+            if self.open_unit(h.at) {
+                self.go_unit(h.at, self.ivars().size.get());
+            }
         }
     }
 
