@@ -43,6 +43,8 @@ pub trait Host {
     fn paste_picture(&self, png: Vec<u8>);
     fn allow_web(&self);
     fn picture_menu(&self, file: Option<std::path::PathBuf>, line: usize, object: usize) -> Retained<NSMenu>;
+    /// The menu of a diagram: it can be saved as a picture.
+    fn diagram_menu(&self, lang: Rc<str>, src: Rc<str>) -> Retained<NSMenu>;
     /// The page moved without the text changing.
     fn changed_view(&self) {}
     /// A tick may change the file: it is writable and not kept read only.
@@ -5439,6 +5441,9 @@ impl TextView {
     fn own_menu(&self, e: &NSEvent) -> Option<Retained<NSMenu>> {
         let core = self.ivars();
         let (i, n, o) = self.object_at(self.convertPoint_fromView(e.locationInWindow(), None))?;
+        if let What::Diagram(lang, src) = &o.what {
+            return Some(core.host()?.diagram_menu(lang.clone(), src.clone()));
+        }
         let What::Picture(p) = &o.what else { return None };
         let root = front_matter(&core.opening(), "typora-root-url");
         let file = match pictures::place(&p.src, &core.folder.borrow(), root.as_deref()) {
