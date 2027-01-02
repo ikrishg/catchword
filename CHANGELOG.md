@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A table heading that stays at the top of the view no longer cuts through the row under it: the row shows whole, or not at all until it has passed. The heading still leaves with the table, and keeps the line under it while it stays (#168)
 - After a heading click sorts a table in the view, typing in that heading keeps the order shown. The file is not changed until Table > Sort Rows by Column (#167)
 - With line numbers on, a wrapped code line keeps its number on the first row, and each continuation is marked so it does not look like a missing number. The numbers are still drawn only, so they are never copied (#177)
 - When a slide is split, a heading stays with the first piece of the block under it. Each piece of a split code fence is still a code block, and the words after that fence stay ordinary text (#227)
