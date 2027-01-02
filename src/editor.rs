@@ -1623,6 +1623,16 @@ fn stick_head(head_top: f64, head_h: f64, table_bottom: f64, view_top: f64) -> O
     (y + head_h > view_top + 0.5).then_some(y)
 }
 
+/// Where the stuck heading's ground ends. It ends at `bottom`, but when that
+/// edge would cut through the words of a body row, or leave them touching it
+/// (`row` is its top and bottom, `pad` the room above and below its words),
+/// the ground goes on to the line under that row, so a row shows whole, with
+/// some air under the heading, or not at all.
+fn clear_of_cut(bottom: f64, row: (f64, f64), pad: f64) -> f64 {
+    const AIR: f64 = 3.0;
+    if bottom > row.0 + pad - AIR && bottom < row.1 - pad { row.1 - 1.0 } else { bottom }
+}
+
 /// How far each body row sits from the first body row, in the order `order`
 /// shows them. `order[k]` is the file index of the row at visual place `k`.
 fn body_lifts(heights: &[f64], order: &[usize]) -> Vec<f64> {
@@ -4028,6 +4038,33 @@ impl TextView {
         }
     }
 
+    /// How tall the ground of a stuck heading is, standing at `y`: the heading
+    /// and the rule under it, and further down, to the line under the body
+    /// row that edge would cut through. Never past the end of the table.
+    fn stuck_ground(&self, g: &Geo, p: &Parsed, (head_top, head_h, table_bottom): (f64, f64, f64), y: f64) -> f64 {
+        let (lm, o, pad) = (self.layout(), self.textContainerOrigin(), self.ivars().pad());
+        let bottom = (y + head_h + 1.0).min(table_bottom);
+        let first = g.lines.start + 2;
+        if g.lines.end > p.lines.len() || g.lines.end <= first {
+            return bottom - y;
+        }
+        let row = if g.sorted() && g.tall.len() == g.lines.end - first && g.lift.len() == g.tall.len() {
+            // Rows stand where the view sort put them.
+            let base = head_top + if g.gap > 0.0 { g.gap } else { head_h };
+            g.tall.iter().zip(&g.lift).map(|(h, lift)| (base + lift, base + lift + h)).find(|r| r.0 <= bottom && bottom < r.1)
+        } else {
+            // The last body row that starts at or above the edge.
+            let (mut lo, mut hi) = (first, g.lines.end);
+            while lo < hi {
+                let mid = (lo + hi) / 2;
+                if lm.frag(p.starts[mid]).origin.y + o.y <= bottom { lo = mid + 1 } else { hi = mid }
+            }
+            let i = lo.checked_sub(1).filter(|i| *i >= first);
+            i.map(|i| (lm.frag(p.starts[i]).origin.y + o.y, lm.row_bottom(p.starts[i], &p.lines[i], pad) + o.y))
+        };
+        row.map_or(bottom, |r| clear_of_cut(bottom, r, pad)) - y
+    }
+
     /// The heading row of a long table, drawn at the top of the view.
     fn draw_stuck(&self) {
         let core = self.ivars();
@@ -4044,6 +4081,7 @@ impl TextView {
             let Some((head_top, head_h, table_bottom)) = self.table_ys(g, &p) else { continue };
             let Some(y) = stick_head(head_top, head_h, table_bottom, vis.origin.y) else { continue };
             let dy = y - head_top;
+            let ground = self.stuck_ground(g, &p, (head_top, head_h, table_bottom), y);
             let last = g.lines.start;
             let a = p.starts[last];
             let z = a + p.lines[last].full;
@@ -4054,9 +4092,9 @@ impl TextView {
                 (g.x.iter().copied().fold(f64::MAX, f64::min), g.x.iter().zip(&g.w).map(|(x, w)| x + w).fold(0.0, f64::max) - g.x.iter().copied().fold(f64::MAX, f64::min))
             };
             NSGraphicsContext::saveGraphicsState_class();
-            NSBezierPath::clipRect(NSRect::new(NSPoint::new(x + o.x, y), NSSize::new(w.max(8.0), head_h)));
+            NSBezierPath::clipRect(NSRect::new(NSPoint::new(x + o.x, y), NSSize::new(w.max(8.0), ground)));
             c.paper.setFill();
-            fill(NSRect::new(NSPoint::new(x + o.x, y), NSSize::new(w.max(8.0), head_h + 2.0)));
+            fill(NSRect::new(NSPoint::new(x + o.x, y), NSSize::new(w.max(8.0), ground + 2.0)));
             lm.drawBackgroundForGlyphRange_atPoint(range, NSPoint::new(o.x, o.y + dy));
             lm.drawGlyphsForGlyphRange_atPoint(range, NSPoint::new(o.x, o.y + dy));
             NSGraphicsContext::restoreGraphicsState_class();
@@ -4075,8 +4113,9 @@ impl TextView {
         for (n, g) in core.tables.borrow().iter().enumerate() {
             let ys = self.table_ys(g, &p);
             let stuck = ys.and_then(|(top, h, bot)| stick_head(top, h, bot, vis.origin.y));
+            let ground = ys.zip(stuck).map(|(ys, y)| self.stuck_ground(g, &p, ys, y).round());
             out.push_str(&format!(
-                "\ntable {n} lines={}..{} shift={:.1} wide={:.1} view={:.1} scrolls={} sort={:?} order={:?} head={:?} stuck={:?}",
+                "\ntable {n} lines={}..{} shift={:.1} wide={:.1} view={:.1} scrolls={} sort={:?} order={:?} head={:?} stuck={:?} ground={ground:?}",
                 g.lines.start,
                 g.lines.end,
                 g.shift,
@@ -6362,8 +6401,8 @@ fn reading_menu(m: &NSMenu) {
 #[cfg(test)]
 mod tests {
     use super::{
-        READABLE, bare_end, blank_height, body_lifts, carry, cell_at, clamp_shift, code_room, code_view, continued, copy_button, copy_reserve, fit, on_copy, reading_step, reveal, right_click,
-        slide_column, snap, spread, stick_head,
+        READABLE, bare_end, blank_height, body_lifts, carry, cell_at, clamp_shift, clear_of_cut, code_room, code_view, continued, copy_button, copy_reserve, fit, on_copy, reading_step, reveal,
+        right_click, slide_column, snap, spread, stick_head,
     };
 
     #[test]
@@ -6499,6 +6538,23 @@ mod tests {
         // Gone.
         assert_eq!(stick_head(100.0, 24.0, 140.0, 140.0), None);
         assert_eq!(stick_head(100.0, 24.0, 130.0, 140.0), None);
+    }
+
+    #[test]
+    fn a_stuck_heading_never_ends_inside_the_words_of_a_row() {
+        // A row 100..138 with 7 above and below its words.
+        let row = (100.0, 138.0);
+        // Above the row, or in the room over its words: nothing to clear.
+        assert_eq!(clear_of_cut(90.0, row, 7.0), 90.0);
+        assert_eq!(clear_of_cut(104.0, row, 7.0), 104.0);
+        // Touching the words, or through them: the ground goes on to the
+        // line under the row.
+        assert_eq!(clear_of_cut(105.0, row, 7.0), 137.0);
+        assert_eq!(clear_of_cut(120.0, row, 7.0), 137.0);
+        assert_eq!(clear_of_cut(130.5, row, 7.0), 137.0);
+        // In the room under the words, or past the row: as it was.
+        assert_eq!(clear_of_cut(131.0, row, 7.0), 131.0);
+        assert_eq!(clear_of_cut(150.0, row, 7.0), 150.0);
     }
 
     #[test]
