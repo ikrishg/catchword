@@ -1338,6 +1338,7 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
     add(&cm, "Plain Text", sel!(copyWords:), "");
     add(&cm, "Code Block", sel!(copyCode:), "");
     add(&cm, "Table as CSV", sel!(copyCSV:), "");
+    add(&cm, "Link to Heading", sel!(copyHeadingLink:), "");
     m.addItem(&ci);
     add(&m, "Paste as Plain Text", sel!(pastePlain:), "V");
     line(&m);
@@ -1380,6 +1381,7 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
     add(&fm, "Next Pattern Match", sel!(findPatternNext:), "g").setKeyEquivalentModifierMask(M::Command | M::Control | M::Option);
     line(&fm);
     add(&fm, "Search in Folder…", sel!(sideSearch:), "F");
+    add(&fm, "Broken Links…", sel!(brokenLinks:), "");
     m.addItem(&fi);
     let (si, sm) = menu("Spelling");
     add(&sm, "Check Spelling While Typing", sel!(toggleContinuousSpellChecking:), "");

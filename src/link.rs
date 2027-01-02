@@ -229,6 +229,61 @@ pub fn target(link: &str, dir: &Path, home: &Path, look: impl Fn(&Path) -> Optio
     }
 }
 
+/// A link in a file that leads nowhere.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Broken {
+    /// Where its words start, counted in UTF-16 units from the start of the text.
+    pub at: usize,
+    /// The line it is on, counting from 1.
+    pub line: usize,
+    pub words: String,
+    pub link: String,
+    pub why: String,
+}
+
+/// The links of a Markdown text that lead nowhere: to a heading, note or file
+/// that is not there, or to a heading that is not in the file it names, or of a
+/// kind that is never followed. Addresses on the web are not looked at, since
+/// that would fetch them. `look` says what is on disk and `read` gives the
+/// text of a Markdown file.
+pub fn broken(text: &str, dir: &Path, home: &Path, look: &dyn Fn(&Path) -> Option<Seen>, read: &dyn Fn(&Path) -> Option<String>) -> Vec<Broken> {
+    use crate::markdown::{Marker, parse};
+    let p = parse(text);
+    let u: Vec<u16> = text.encode_utf16().collect();
+    let slugs = crate::html::slugs(&p.headings);
+    let notes: Vec<&str> = p.lines.iter().filter_map(|l| if let Some(Marker::Note(n)) = &l.marker { Some(n.as_str()) } else { None }).collect();
+    let mut others: std::collections::HashMap<PathBuf, Vec<String>> = std::collections::HashMap::new();
+    let mut out = Vec::new();
+    for (i, l) in p.lines.iter().enumerate() {
+        for r in &l.runs {
+            let Some(link) = r.link.as_deref().filter(|_| r.flags & crate::markdown::MARK == 0) else { continue };
+            let why = match target(link, dir, home, look) {
+                Target::Heading(n) if n.is_empty() || n.starts_with("eq-") => None,
+                Target::Heading(n) => match n.strip_prefix("fn-") {
+                    Some(note) => (!notes.contains(&note)).then(|| "No footnote has that name".to_owned()),
+                    None => (!slugs.contains(&n.to_lowercase())).then(|| "No heading has that name".to_owned()),
+                },
+                Target::NewMarkdown(path) | Target::Missing(path) => Some(format!("{} isn’t there", path.file_name().unwrap_or_default().to_string_lossy())),
+                Target::Markdown(path, name) if !name.is_empty() && !name.starts_with("eq-") && !name.starts_with("fn-") => {
+                    let names = others.entry(path.clone()).or_insert_with(|| {
+                        let t = read(&path).unwrap_or_default();
+                        crate::html::slugs(&parse(&t).headings)
+                    });
+                    (!names.contains(&name.to_lowercase())).then(|| format!("{} has no heading of that name", path.file_name().unwrap_or_default().to_string_lossy()))
+                }
+                Target::Refused => Some("A link of this kind is never followed".to_owned()),
+                _ => None,
+            };
+            if let Some(why) = why {
+                let at = p.starts[i] + r.range.start;
+                let words = String::from_utf16_lossy(&u[at.min(u.len())..(p.starts[i] + r.range.end).min(u.len())]);
+                out.push(Broken { at, line: i + 1, words, link: link.to_owned(), why });
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -338,5 +393,28 @@ mod tests {
         assert_eq!(percent_decode("100%"), "100%");
         assert_eq!(percent_decode("%zz%4"), "%zz%4");
         assert_eq!(percent_decode("%C3%A9"), "é");
+    }
+
+    #[test]
+    fn links_that_lead_nowhere_are_listed() {
+        let w = place("broken");
+        let text = "# One\n\nGood [a](#one) and [b](other.md) and [c](https://example.com) and [d](#fn-n)[^n].\n\nBad [e](#nope), [f](gone.pdf), [g](other.md#zzz), [h](javascript:x), [i](#fn-zz).\n\n[^n]: A note.\n";
+        let read = |p: &Path| fs::read_to_string(p).ok();
+        let b = broken(text, &w, Path::new("/Users/me"), &look, &read);
+        let words: Vec<(&str, &str)> = b.iter().map(|b| (b.words.as_str(), b.why.as_str())).collect();
+        assert_eq!(
+            words,
+            [
+                ("e", "No heading has that name"),
+                ("f", "gone.pdf isn’t there"),
+                ("g", "other.md has no heading of that name"),
+                ("h", "A link of this kind is never followed"),
+                ("i", "No footnote has that name")
+            ]
+        );
+        assert!(b.iter().all(|b| b.line == 5));
+        // Where each starts: the words, in the text.
+        let u: Vec<u16> = text.encode_utf16().collect();
+        assert_eq!(String::from_utf16_lossy(&u[b[0].at..b[0].at + 1]), "e");
     }
 }

@@ -198,6 +198,8 @@ struct Peek {
 enum Peeked {
     Note(String),
     Maths(Rc<str>, bool),
+    /// Where a link leads, and whether that is a warning.
+    Link(String, bool),
 }
 
 /// The text and its reading before a change, where the change was and where it is now.
@@ -260,6 +262,8 @@ pub struct Core {
     sizing: Cell<Option<(usize, usize)>>,
     /// What is shown beside the text: a footnote's words or the formula being written.
     peek: RefCell<Option<Peek>>,
+    /// The preview asked for last for a link, with what it was asked for.
+    link_shown: RefCell<Option<((usize, usize), Option<Peek>)>>,
     /// Where the corner of the table with the cursor was last drawn.
     corner: Cell<Option<NSRect>>,
     tick: Cell<Option<(usize, Instant)>>,
@@ -3282,12 +3286,17 @@ define_class!(
                 // The text view would select the word under the pointer, which beside
                 // a line is the line break; the cursor goes to the click instead.
                 let keep = self.right_click_select(e);
+                // The heading right-clicked, not the one the caret was in.
+                let head = self.on_heading().then(|| self.heading_link()).flatten();
                 let m: Option<Retained<NSMenu>> = unsafe { msg_send![super(self), menuForEvent: e] };
                 if let Some(r) = keep {
                     self.setSelectedRange(r);
                 }
                 if let Some(m) = m.as_ref().filter(|_| self.in_table() && self.isEditable()) {
                     table_menu(m);
+                }
+                if let (Some(m), Some(h)) = (m.as_ref(), head) {
+                    heading_menu(m, &h);
                 }
                 // Read Only and Reading Mode are not editable: Cut, Paste and other edits stay off the menu. Copy stays.
                 if let Some(m) = m.as_ref().filter(|_| !self.isEditable() || self.reading()) {
@@ -3303,7 +3312,7 @@ define_class!(
             let hover = self.char_at(at).and_then(|ch| {
                 let p = self.ivars().parsed();
                 let i = p.line_at(ch);
-                self.note_peek(&p, i, ch - p.starts[i], true)
+                self.note_peek(&p, i, ch - p.starts[i], true).or_else(|| self.link_peek(&p, i, ch - p.starts[i]))
             });
             if hover.is_some() || self.ivars().peek.borrow().as_ref().is_some_and(|k| k.pointer) {
                 self.set_peek(hover.or_else(|| self.wanted_peek()));
@@ -3497,6 +3506,19 @@ define_class!(
             self.copy_as(Copy::Code);
         }
 
+        /// Copy As > Link to Heading: `#name`, as a link to the heading is written.
+        #[unsafe(method(copyHeadingLink:))]
+        fn copy_heading_link(&self, s: Option<&AnyObject>) {
+            // From the right-click menu it is the heading clicked; from Edit, the caret's.
+            let clicked = s.and_then(|s| s.downcast_ref::<NSMenuItem>()).and_then(|i| i.representedObject()).and_then(|o| o.downcast::<NSString>().ok()).map(|s| s.to_string());
+            if let Some(l) = clicked.or_else(|| self.heading_link()) {
+                let b = crate::commands::board();
+                b.clearContents();
+                // SAFETY: the type name is a constant exported by AppKit.
+                b.setString_forType(&NSString::from_str(&l), unsafe { NSPasteboardTypeString });
+            }
+        }
+
         #[unsafe(method(copyCSV:))]
         fn copy_csv(&self, _s: Option<&AnyObject>) {
             self.copy_as(Copy::Csv);
@@ -3526,6 +3548,7 @@ define_class!(
                 Some(a) if a == sel!(performTextFinderAction:) => true,
                 Some(a) if a == sel!(copyCode:) => self.code_here().is_some(),
                 Some(a) if a == sel!(copyCSV:) => self.in_table(),
+                Some(a) if a == sel!(copyHeadingLink:) => self.heading_link().is_some(),
                 Some(a) if [sel!(makeLink:), sel!(newTable:), sel!(frontMatter:), sel!(pastePlain:), sel!(expandSnippet:)].contains(&a) => self.isEditable(),
                 Some(a) if a == sel!(tickLine:) => self.isEditable() || (self.reading() && crate::settings::on("ReadTick")),
                 Some(a) if [sel!(selectStyled:), sel!(findPattern:), sel!(findPatternNext:)].contains(&a) => true,
@@ -5713,6 +5736,7 @@ impl TextView {
         let Some(k) = self.ivars().peek.borrow().clone() else { return "no preview".into() };
         let what = match &k.what {
             Peeked::Note(w) => format!("note {w:?}"),
+            Peeked::Link(w, warn) => format!("link {w:?} warn={warn}"),
             Peeked::Maths(t, d) => draw::formula(&self.ivars().maths(t, *d), *d).map_or_else(|e| peek::mistake(&e), |_| format!("maths {t:?}")),
         };
         format!("{what} keep={:?} pointer={}", k.keep, k.pointer)
@@ -5765,6 +5789,73 @@ impl TextView {
         Some(Peek { what: Peeked::Note(words), keep, x: self.left_of(at), pointer })
     }
 
+    /// Where the link under the pointer leads, in words beside it. Nothing is
+    /// fetched: a web address is shown as it is written, and the start of a
+    /// heading or a file is read from this Mac.
+    fn link_peek(&self, p: &Parsed, i: usize, rel: usize) -> Option<Peek> {
+        use catchword::link::{Target, look, target};
+        let core = self.ivars();
+        let l = p.lines.get(i)?;
+        let run = l.runs.iter().find(|r| r.range.contains(&rel) && r.flags & IMAGE == 0)?;
+        let link = run.link.clone()?;
+        // The words are the run that is not a mark, wherever the pointer is on the link.
+        let words = l.runs.iter().find(|r| r.flags & MARK == 0 && r.link.as_ref().is_some_and(|k| Rc::ptr_eq(k, &link))).map_or(run.range.clone(), |r| r.range.clone());
+        let said: String = String::from_utf16_lossy(&self.text().encode_utf16().skip(p.starts[i] + words.start).take(words.len()).collect::<Vec<_>>());
+        let at = p.starts[i] + run.range.start;
+        // The same link is asked about again at every move of the pointer.
+        let key = (at, Rc::as_ptr(&core.parsed()) as usize);
+        if let Some((k, shown)) = &*core.link_shown.borrow()
+            && *k == key
+        {
+            return shown.clone();
+        }
+        let dir = core.folder.borrow().clone();
+        let home = std::path::PathBuf::from(NSHomeDirectory().to_string());
+        let to = target(&link, &dir, &home, look);
+        let tilde = |p: &std::path::Path| {
+            let h = home.to_string_lossy();
+            let s = p.to_string_lossy();
+            s.strip_prefix(&*h).map_or_else(|| s.to_string(), |r| format!("~{r}"))
+        };
+        // Only the start of a file is read, and a very long file shows no more than its heading.
+        let read = |f: &std::path::Path| {
+            use std::io::Read;
+            let mut b = Vec::new();
+            std::fs::File::open(f).ok()?.take(256 * 1024).read_to_end(&mut b).ok()?;
+            Some(String::from_utf8_lossy(&b).into_owned())
+        };
+        let (words, warn) = match &to {
+            Target::Heading(n) if self.is_long() && !n.is_empty() && !n.starts_with("eq-") => {
+                let k = self.slugs().iter().position(|s| *s == n.to_lowercase());
+                match k.and_then(|k| self.head(k)) {
+                    Some(h) => (h.text, false),
+                    None => ("No heading has that name.".to_owned(), true),
+                }
+            }
+            _ => {
+                let this = self.text().to_string();
+                peek::link_words(&to, &said, &this, &read, &tilde)
+            }
+        };
+        let shown = self.span_of(at..p.starts[i] + run.range.end).map(|keep| Peek { what: Peeked::Link(words, warn), keep, x: self.left_of(at), pointer: true });
+        core.link_shown.replace(Some((key, shown.clone())));
+        shown
+    }
+
+    /// The link to the heading the caret is in, or under: `#` and its name, as
+    /// a link to it is written in this file and in others.
+    pub fn heading_link(&self) -> Option<String> {
+        let at: Vec<usize> = self.heads().iter().map(|h| h.at).collect();
+        let k = peek::section_of(&at, self.ivars().here.borrow().unit + self.sel().location)?;
+        Some(format!("#{}", self.slugs().get(k)?))
+    }
+
+    /// Whether the caret is on a line that is a heading.
+    fn on_heading(&self) -> bool {
+        let p = self.ivars().parsed();
+        p.lines.get(p.line_at(self.sel().location)).is_some_and(|l| matches!(l.kind, Kind::Heading(_)))
+    }
+
     /// The top and bottom of the lines a stretch of characters is laid out on.
     fn span_of(&self, r: Range<usize>) -> Option<(f64, f64)> {
         let rs = self.rects(r);
@@ -5788,6 +5879,7 @@ impl TextView {
         let spoken = |k: &Option<Peek>| {
             k.as_ref().filter(|k| !k.pointer).and_then(|k| match &k.what {
                 Peeked::Note(w) => Some(format!("Footnote: {w}")),
+                Peeked::Link(..) => None,
                 Peeked::Maths(t, d) => draw::formula(&core.maths(t, *d), *d).err().map(|e| peek::mistake(&e)),
             })
         };
@@ -5827,6 +5919,10 @@ impl TextView {
             Peeked::Note(t) => {
                 let w = lines(t);
                 (None, w.clone(), c.ink.clone(), self.words_size(&w, &f, line_h))
+            }
+            Peeked::Link(t, warn) => {
+                let w = lines(t);
+                (None, w.clone(), if *warn { c.red.clone() } else { c.ink.clone() }, self.words_size(&w, &f, line_h))
             }
         };
         let (w, h) = ((size.width + pad * 2.0).ceil(), (size.height + pad * 2.0).ceil());
@@ -6729,6 +6825,18 @@ fn tidy_menu(m: &NSMenu) {
             m.removeItemAtIndex(i);
         }
     }
+}
+
+/// The command for a heading, in the menu under the pointer.
+fn heading_menu(m: &NSMenu, link: &str) {
+    let mtm = objc2::MainThreadOnly::mtm(m);
+    // SAFETY: the text view implements the action.
+    let i = unsafe { m.insertItemWithTitle_action_keyEquivalent_atIndex(ns_string!("Copy Link to Heading"), Some(sel!(copyHeadingLink:)), ns_string!(""), 0) };
+    // SAFETY: no target means the text view in the responder chain.
+    unsafe { i.setTarget(None) };
+    // SAFETY: the item holds the string for as long as the menu lives.
+    unsafe { i.setRepresentedObject(Some(&NSString::from_str(link))) };
+    m.insertItem_atIndex(&NSMenuItem::separatorItem(mtm), 1);
 }
 
 /// While reading, the context menu keeps Copy and commands that do not change the file.
