@@ -25,6 +25,7 @@ There is no download yet. The first signed release is on its way; until then, [b
 - **Saves by itself**, about half a second after a change. A new file has no name until you want one.
 - **Shares the file.** If another program changes it, both sides are kept. If you both changed the same line, it asks.
 - **Stays out of the way.** Each file has its own window. The outline and focus mode are in the menus until you want them. The word count stays at the foot.
+- **Remembers your place.** A file opens where you left it, even if another program edited it, and Control-Command-[ and ] go back and forward after following links. Settings can turn the first off.
 - **Shares** the file, a PDF of it or the selected text through the Mac's share menu: File > Share, or the button in the title bar.
 - **Opens from anywhere.** `catchword notes.md:20` from Terminal (Catchword > Install Command in Terminal…, only if you ask), `catchword://open?path=…` links that can show a file and never change one, and Services in Finder and other apps.
 - **Shows in Finder.** Space on a Markdown file shows the finished page, and its icon shows the first lines.
@@ -53,6 +54,7 @@ It makes no network calls, with two exceptions: a Markdown file you ask it to op
 | Fold, unfold | <kbd>⌥</kbd> <kbd>⌘</kbd> <kbd>←</kbd> <kbd>→</kbd> |
 | Fold all, unfold all | <kbd>⇧</kbd> <kbd>⌥</kbd> <kbd>⌘</kbd> <kbd>←</kbd> <kbd>→</kbd> |
 | Outline | <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>1</kbd> |
+| Back, Forward after a link | <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>[</kbd> <kbd>]</kbd> |
 | Focus | <kbd>F8</kbd> |
 | Reading Mode | <kbd>⌘</kbd> <kbd>R</kbd> |
 | Move while reading | <kbd>Space</kbd>, <kbd>⇧</kbd> <kbd>Space</kbd>, the arrows, <kbd>J</kbd> and <kbd>K</kbd> |
