@@ -1371,16 +1371,23 @@ fn step(cmd: &str, rest: &str) -> f64 {
         // `takeback` are the other three commands of the View menu; `changeinfo`
         // says what they did, and what an undo or redo would be.
         "changes" => {
+            let t = Instant::now();
             match rest.split_once(' ') {
                 Some(("file", f)) => p.compare_with_file(Path::new(f), "the file"),
                 Some(("kept", f)) => p.compare_with_file(Path::new(f), "the kept version"),
                 _ => p.show_changes(rest),
             }
-            println!("changes {rest}");
+            println!("changes {rest} in {:.0?}", t.elapsed());
         }
-        "nextchange" => p.go_change(true),
-        "prevchange" => p.go_change(false),
-        "takeback" => p.take_back_change(),
+        "nextchange" | "prevchange" | "takeback" => {
+            let t = Instant::now();
+            match cmd {
+                "nextchange" => p.go_change(true),
+                "prevchange" => p.go_change(false),
+                _ => p.take_back_change(),
+            }
+            println!("{cmd} in {:.0?}", t.elapsed());
+        }
         "changeinfo" => {
             let list = v.core().changes.borrow().clone();
             let depth = v.steps();
