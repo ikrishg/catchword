@@ -453,6 +453,16 @@ mod tests {
     }
 
     #[test]
+    fn a_wiki_link_is_its_words_and_a_link_only_to_a_heading_of_the_page() {
+        let out = h("# One\n\nSee [[Note]], [[Note#Big Part]], [[Note|my words]] and [[#One]] or [[#A Second One|the top]].\n\n`[[code]]`\n\n## A Second One\n");
+        assert!(out.contains("See Note, Note#Big Part, my words and <a href=\"#one\">#One</a> or <a href=\"#a-second-one\">the top</a>."), "{out}");
+        assert!(out.contains("<code>[[code]]</code>") && !out.contains("href=\"Note"), "{out}");
+        // Off, the brackets are plain words again.
+        let off = body("[[Note]]\n", Extras { wiki: false, ..Extras::default() }, &PLAIN);
+        assert!(off.contains("[[Note]]"), "{off}");
+    }
+
+    #[test]
     fn a_block_below_the_top_is_not_front_matter_in_the_export() {
         let out = h("# One\n\ntext\n\n---\ntitle: a\n---\n\n# Two\n");
         assert!(out.contains("<h1 id=\"two\">Two</h1>"), "{out}");
