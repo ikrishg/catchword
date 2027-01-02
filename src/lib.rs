@@ -1,6 +1,7 @@
 //! Catchword's reading and saving, with no Mac window code in it.
 pub mod appurl;
 pub mod book;
+pub mod changes;
 pub mod cmdline;
 pub mod code;
 pub mod diagram;
