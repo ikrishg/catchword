@@ -33,5 +33,7 @@ fi
 sed "s/@VERSION@/$version/g" packaging/Info.plist >"$app/Contents/Info.plist"
 plutil -lint -s "$app/Contents/Info.plist"
 cp packaging/Catchword.icns LICENSE THIRD-PARTY.md "$app/Contents/Resources/"
+cp packaging/catchword "$app/Contents/Resources/catchword"
+chmod 755 "$app/Contents/Resources/catchword"
 codesign --force --sign - "$app"
 echo "Built $PWD/$app, version $version"

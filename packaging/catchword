@@ -1,0 +1,191 @@
+#!/bin/sh
+# catchword: open files in Catchword from a terminal.
+#
+#   catchword                   opens Catchword, or brings it forward
+#   catchword notes.md          opens a file; one that is not there yet is made, empty
+#   catchword notes.md:20       opens it at line 20
+#   catchword a.md b.md         opens each in a window of its own
+#   catchword .                 chooses that folder, as File > Open Folder does, and shows Open Quickly
+#   some-command | catchword    opens what is piped in as a new file with no name
+#
+# It is part of the app: Catchword > Install Command in Terminal… links it into
+# ~/.local/bin. Nothing here changes a file except making a new empty one.
+set -eu
+
+# Follow links up to the file itself, so the app is found wherever it sits.
+self=$0
+while [ -h "$self" ]; do
+	dir=$(cd "$(dirname "$self")" && pwd -P)
+	target=$(readlink "$self")
+	case $target in /*) self=$target ;; *) self=$dir/$target ;; esac
+done
+app=$(cd "$(dirname "$self")/../.." && pwd -P)
+if [ ! -x "$app/Contents/MacOS/catchword" ]; then
+	echo "catchword: the app is not where this command was linked from. Run Catchword > Install Command in Terminal… again." >&2
+	exit 1
+fi
+# `CATCHWORD_OPEN` stands in for `open` when this script is tested.
+opener=${CATCHWORD_OPEN:-open}
+
+usage() {
+	sed -n '2,10p' "$self" | sed 's/^# \{0,1\}//'
+}
+
+# A name as %XX pieces, for a catchword:// link.
+encode() {
+	LC_ALL=C awk -v s="$1" 'BEGIN {
+		for (i = 1; i < 256; i++) code[sprintf("%c", i)] = i
+		n = length(s)
+		for (i = 1; i <= n; i++) {
+			c = substr(s, i, 1)
+			if (c ~ /[A-Za-z0-9._~\/-]/) printf "%s", c
+			else printf "%%%02X", code[c]
+		}
+	}'
+}
+
+# The whole path of a file or folder, which need not be there yet.
+whole() {
+	case $1 in
+	/*) p=$1 ;;
+	*) p=$PWD/$1 ;;
+	esac
+	d=$(dirname "$p")
+	b=$(basename "$p")
+	if [ -d "$p" ]; then
+		(cd "$p" && pwd -P)
+	elif [ -d "$d" ]; then
+		echo "$(cd "$d" && pwd -P)/$b"
+	else
+		return 1
+	fi
+}
+
+argc=$#
+files=
+lines=
+folder=
+piped=
+fail=0
+
+while [ $# -gt 0 ]; do
+	arg=$1
+	shift
+	case $arg in
+	-h | --help)
+		usage
+		exit 0
+		;;
+	-v | --version)
+		sed -n 's/.*<key>CFBundleShortVersionString<\/key><string>\(.*\)<\/string>.*/\1/p' "$app/Contents/Info.plist"
+		exit 0
+		;;
+	--)
+		break
+		;;
+	-)
+		piped=yes
+		continue
+		;;
+	-?*)
+		echo "catchword: unknown option $arg" >&2
+		exit 2
+		;;
+	esac
+	line=
+	if [ ! -e "$arg" ]; then
+		# name:20 is line 20 of name, and name:20:5 adds a column, which is not used.
+		k=0
+		while [ $k -lt 2 ]; do
+			case $arg in *:*) ;; *) break ;; esac
+			n=${arg##*:}
+			rest=${arg%:*}
+			case $n in '' | *[!0-9]*) break ;; esac
+			[ ${#n} -lt 10 ] && [ -n "$rest" ] || break
+			arg=$rest
+			line=$n
+			k=$((k + 1))
+		done
+	fi
+	if ! path=$(whole "$arg"); then
+		echo "catchword: there is no folder for $arg" >&2
+		fail=1
+		continue
+	fi
+	if [ -d "$path" ]; then
+		folder=$path
+		continue
+	fi
+	if [ ! -e "$path" ]; then
+		if ! (set -C && : >"$path") 2>/dev/null; then
+			echo "catchword: $arg could not be made" >&2
+			fail=1
+			continue
+		fi
+	fi
+	if [ -n "$line" ] && [ "$line" -gt 0 ] 2>/dev/null; then
+		lines="$lines
+$path	$line"
+	else
+		files="$files
+$path"
+	fi
+done
+
+# With nothing else to open, text that is piped in becomes a file with no name.
+if [ -z "$files$lines$folder" ] && [ $fail -eq 0 ] && { [ -n "$piped" ] || { [ $argc -eq 0 ] && [ ! -t 0 ]; }; }; then
+	drafts=${CATCHWORD_DRAFTS:-$HOME/Library/Application Support/Catchword/Drafts}
+	mkdir -p "$drafts"
+	n=1
+	while :; do
+		if [ $n -eq 1 ]; then name="Untitled.md"; else name="Untitled $n.md"; fi
+		if (set -C && : >"$drafts/$name") 2>/dev/null; then break; fi
+		n=$((n + 1))
+		if [ $n -gt 9999 ]; then
+			echo "catchword: too many untitled files" >&2
+			exit 1
+		fi
+	done
+	cat >>"$drafts/$name"
+	if [ -s "$drafts/$name" ]; then
+		files="
+$drafts/$name"
+	else
+		rm -f "$drafts/$name"
+	fi
+fi
+
+if [ -z "$files$lines$folder" ]; then
+	# Nothing to open: the app itself, but only if it was not given something it could not make.
+	[ $fail -eq 0 ] && "$opener" -a "$app"
+	exit $fail
+fi
+
+if [ -n "$files" ]; then
+	oldifs=$IFS
+	IFS='
+'
+	# shellcheck disable=SC2086
+	set -- $files
+	IFS=$oldifs
+	"$opener" -a "$app" "$@" || fail=1
+fi
+if [ -n "$lines" ]; then
+	oldifs=$IFS
+	IFS='
+'
+	for entry in $lines; do
+		[ -n "$entry" ] || continue
+		IFS=$oldifs
+		p=${entry%	*}
+		l=${entry##*	}
+		"$opener" -a "$app" "catchword://open?path=$(encode "$p")&line=$l" || fail=1
+		IFS='
+'
+	done
+	IFS=$oldifs
+fi
+if [ -n "$folder" ]; then
+	"$opener" -a "$app" "$folder" || fail=1
+fi
+exit $fail

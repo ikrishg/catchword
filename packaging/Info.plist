@@ -40,6 +40,37 @@
 			</array>
 		</dict>
 	</array>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key><string>Catchword link</string>
+			<key>CFBundleTypeRole</key><string>Viewer</string>
+			<key>CFBundleURLSchemes</key>
+			<array><string>catchword</string></array>
+		</dict>
+	</array>
+	<key>NSServices</key>
+	<array>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict><key>default</key><string>Open in Catchword</string></dict>
+			<key>NSMessage</key><string>openFiles</string>
+			<key>NSPortName</key><string>Catchword</string>
+			<key>NSSendFileTypes</key>
+			<array>
+				<string>net.daringfireball.markdown</string>
+				<string>public.plain-text</string>
+			</array>
+		</dict>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict><key>default</key><string>New Catchword File with Selection</string></dict>
+			<key>NSMessage</key><string>newFromText</string>
+			<key>NSPortName</key><string>Catchword</string>
+			<key>NSSendTypes</key>
+			<array><string>NSStringPboardType</string></array>
+		</dict>
+	</array>
 	<key>UTImportedTypeDeclarations</key>
 	<array>
 		<dict>
