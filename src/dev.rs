@@ -1366,6 +1366,11 @@ fn step(cmd: &str, rest: &str) -> f64 {
                 None => println!("pattern find {:?}, chosen {:?}", crate::seek::find(v, &q, how, false), v.chosen()),
             }
         }
+        // `changes opened|git|off` marks what differs, as View > Show Changes does.
+        "changes" => {
+            p.show_changes(rest);
+            println!("changes {rest}");
+        }
         "dump" => std::fs::write(rest, v.whole().whole()).unwrap(),
         "text" => println!("{:?}", v.whole().whole()),
         "encoding" => {
