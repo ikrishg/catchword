@@ -221,6 +221,7 @@ impl TextView {
             Some(fold::What::Item) => "list item".into(),
             Some(fold::What::Code) => "code block".into(),
             Some(fold::What::Callout) => "callout".into(),
+            Some(fold::What::Details) => "details".into(),
             None => String::new(),
         };
         format!("{kind}, {words}")

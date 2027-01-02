@@ -29,6 +29,8 @@ use std::time::Instant;
 
 #[path = "folds.rs"]
 pub mod folds;
+#[path = "media.rs"]
+pub mod media;
 
 /// What the window needs to hear about.
 pub trait Host {
@@ -322,6 +324,8 @@ pub struct Core {
     hover_fold: Cell<Option<usize>>,
     /// A fold let go of its line after a change: what it hid must be laid out again.
     fold_lost: Cell<bool>,
+    /// Video and sound playing in the page. See media.rs.
+    players: RefCell<Vec<media::Player>>,
 }
 
 /// Something drawn in the text, at its size on the page.
@@ -339,6 +343,8 @@ enum Show {
     Diagram(Rc<draw::Diagram>),
     /// Words in place of a picture that is not there (yet).
     Words(String),
+    /// A video or a sound, before it is played: what it is called, and whether it is a video.
+    Media(String, bool),
 }
 
 /// A character of a table cell that shows, as the layout places it: the top
@@ -594,6 +600,7 @@ impl Core {
     /// `count` lines from `old` on are now those from `new` on.
     pub fn shifted(&self, old: usize, new: usize, count: usize, all: usize) {
         self.row.take();
+        media::stop_all(self);
         let tables: Vec<Geo> = self
             .tables
             .borrow()
@@ -734,6 +741,20 @@ impl Core {
                 };
             }
             What::Break => return Drawn { size: NSSize::ZERO, drop: 0.0, what: Show::Words(String::new()) },
+            // A page inside the page is never loaded: it is a link to that page.
+            What::Embed(u) => return words(format!("Web page: {} ↗", pictures::site(u))),
+            What::Media(m) => {
+                let name = m.src.rsplit('/').next().unwrap_or(&m.src);
+                let name = pictures::percent_decode(name);
+                return match media::place(self, m) {
+                    Err(why) => words(why),
+                    Ok(_) if m.video => {
+                        let w = room.min(s * 30.0).floor();
+                        Drawn { size: NSSize::new(w, (w * 9.0 / 16.0).round()), drop: 0.0, what: Show::Media(name, true) }
+                    }
+                    Ok(_) => Drawn { size: NSSize::new(room.min(s * 24.0).floor(), (s * 2.6).round()), drop: (s * 0.6).round(), what: Show::Media(name, false) },
+                };
+            }
         };
         let root = front_matter(&self.opening(), "typora-root-url");
         let at = pictures::place(&p.src, &self.folder.borrow(), root.as_deref());
@@ -816,20 +837,27 @@ impl Core {
             Kind::Fence { .. } if !active => look(0.4, MONO, 0.6, 0.0, 0.0),
             Kind::Code { .. } | Kind::Fence { .. } => look(0.82, MONO, 1.4, 0.0, 0.0),
             Kind::Meta => look(0.9, TEXT, 1.6, 0.0, 0.0),
+            Kind::Html if l.shown == Shown::Bare && !active => sliver,
+            Kind::Html if l.shown != Shown::No => look(1.0, TEXT, 1.58, 0.0, 0.0),
             Kind::Html => look(0.82, MONO, 1.45, 0.0, 0.0),
             _ if l.depth > 0 => look(1.0, TEXT, 1.53, 0.0, 0.36),
             _ => look(1.0, TEXT, 1.58, 0.0, 0.0),
         }
     }
 
-    fn paragraph(&self, k: &Look, way: NSWritingDirection) -> Retained<NSParagraphStyle> {
-        let key = (k.height as u32) << 2 | (way.0 & 3) as u32;
+    fn paragraph(&self, k: &Look, align: Align, way: NSWritingDirection) -> Retained<NSParagraphStyle> {
+        let key = (k.height as u32) << 4 | (align as u32) << 2 | (way.0 & 3) as u32;
         if let Some(p) = self.styles.borrow().get(&key) {
             return p.clone();
         }
         let p = NSMutableParagraphStyle::new();
         p.setBaseWritingDirection(way);
         p.setMinimumLineHeight(k.height);
+        match align {
+            Align::Center => p.setAlignment(NSTextAlignment::Center),
+            Align::Right => p.setAlignment(NSTextAlignment::Right),
+            Align::Left => {}
+        }
         if k.height < k.size * 1.1 {
             p.setMaximumLineHeight(k.height);
         }
@@ -899,10 +927,12 @@ impl Core {
         let k = self.look(l, active);
         let done = matches!(l.marker, Some(Marker::Task { done: true, .. })) || l.cells.iter().any(|c| c.task == Some(true));
         let source = self.source.get() && !self.reading.get();
-        let ink = if !source && (done || matches!(l.kind, Kind::Html | Kind::Row(RowKind::Header)) || l.quote > 0 && l.alert == 0) { &c.soft } else { &c.ink };
+        let html = l.kind == Kind::Html && l.shown == Shown::No;
+        let ink = if !source && (done || html || l.kind == Kind::Row(RowKind::Header) || l.quote > 0 && l.alert == 0) { &c.soft } else { &c.ink };
         let f = font(k.size, k.face);
         let para = self.paragraph(
             &k,
+            if source { Align::Left } else { l.align },
             match l.kind {
                 _ if self.source.get() && !self.reading.get() => NSWritingDirection::Natural,
                 // Every cell goes its own way.
@@ -1065,6 +1095,7 @@ impl Core {
                 hide(l.prefix..(l.prefix + 1).min(l.len), SLIVER);
             }
             Kind::Underline | Kind::Fence { .. } if !active => hide(l.prefix..l.len, NOTHING),
+            Kind::Html if l.shown == Shown::Bare && !active => hide(l.prefix..l.len, NOTHING),
             Kind::Rule | Kind::Underline | Kind::Fence { .. } | Kind::Alert(_) => set(kcolor, &c.soft, &(0..l.len)),
             Kind::Row(RowKind::Delimiter) => hide(l.prefix..l.len, NOTHING),
             Kind::Row(_) => {
@@ -1947,6 +1978,8 @@ fn speak_parsed(p: &Parsed, text: &str, r: Range<usize>, source: bool) -> String
                     What::Math(t, _) => out.extend(format!("maths: {t}").encode_utf16()),
                     What::Diagram(_, t) => out.extend(format!("diagram: {t}").encode_utf16()),
                     What::Break => {}
+                    What::Embed(u) => out.extend(format!("web page: {u}").encode_utf16()),
+                    What::Media(m) => out.extend(format!("{}: {}", if m.video { "video" } else { "sound" }, m.src).encode_utf16()),
                 }
             }
         } else if how == BREAK {
@@ -2321,6 +2354,7 @@ impl Layout {
                 unsafe { d.image.drawInRect_fromRect_operation_fraction_respectFlipped_hints(r, NSRect::ZERO, NSCompositingOperation::SourceOver, 1.0, true, None) };
             }
             Show::Maths(f, k) => f.draw(r.origin, *k, ink),
+            Show::Media(name, video) => media::draw(r, name, *video, s),
             Show::Words(t) if t.is_empty() => {}
             Show::Words(t) => {
                 let h = r.size.height;
@@ -2641,6 +2675,9 @@ impl Layout {
                 let o2 = NSRect::new(NSPoint::new(r.origin.x + o.x, r.origin.y + o.y), r.size);
                 let ink = if l.quote > 0 && l.alert == 0 { &c.soft } else { &c.ink };
                 self.draw_object(&core.drawn(l, &l.objects[n], core.room(i, l, l.objects[n].range.start)), o2, ink);
+                if matches!(l.objects[n].what, What::Media(_)) {
+                    media::keep(core, at + l.objects[n].range.start, o2);
+                }
             }
             for (ch, done, r) in self.boxes(&p, i) {
                 self.checkbox(ch, done, NSRect::new(NSPoint::new(r.origin.x + o.x, r.origin.y + o.y), r.size));
@@ -3293,6 +3330,12 @@ define_class!(
                 && let Some(h) = core.host()
             {
                 h.contents();
+                return;
+            }
+            if let Some((i, n, o)) = self.object_at(at)
+                && let What::Media(m) = &o.what
+            {
+                self.play(i, n, m);
                 return;
             }
             if let Some((_, _, o)) = self.object_at(at)
@@ -4641,7 +4684,7 @@ impl TextView {
         let Some(i) = bare_end(&p.lines, st.length(), self.sel()) else { return };
         let k = core.look(&p.lines[i], true);
         let way = if core.source.get() { NSWritingDirection::Natural } else { NSWritingDirection::LeftToRight };
-        let (f, ink, para) = (font(k.size, k.face), colors().ink.clone(), core.paragraph(&k, way));
+        let (f, ink, para) = (font(k.size, k.face), colors().ink.clone(), core.paragraph(&k, Align::Left, way));
         // SAFETY: each key is given a value of the class AppKit documents for it.
         let want = unsafe {
             NSDictionary::<NSAttributedStringKey, AnyObject>::from_slices(&[NSFontAttributeName, NSForegroundColorAttributeName, NSParagraphStyleAttributeName], &[&***f, &***ink, &***para])
@@ -5271,6 +5314,8 @@ impl TextView {
                         What::Math(t, _) => out.extend(format!("maths: {t}").encode_utf16()),
                         What::Diagram(_, t) => out.extend(format!("diagram: {t}").encode_utf16()),
                         What::Break => {}
+                        What::Embed(u) => out.extend(format!("web page: {u}").encode_utf16()),
+                        What::Media(m) => out.extend(format!("{}: {}", if m.video { "video" } else { "sound" }, m.src).encode_utf16()),
                     }
                 }
             } else if how == BREAK {
