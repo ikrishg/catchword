@@ -86,6 +86,8 @@ pub struct Page {
     kept: Cell<Option<u64>>,
     /// The picture whose menu is open: its file, line and number there.
     chosen: RefCell<Option<(Option<PathBuf>, usize, usize)>>,
+    /// The diagram whose menu is open: its kind and source.
+    pub(crate) diagram: RefCell<Option<(Rc<str>, Rc<str>)>>,
     /// A new file the person did not want.
     dropped: Cell<bool>,
     /// Never used again for another window.
@@ -212,6 +214,13 @@ define_class!(
         fn copy_picture(&self, _s: Option<&AnyObject>) {
             if let Some(p) = self.page() {
                 p.picked(1);
+            }
+        }
+
+        #[unsafe(method(saveDiagram:))]
+        fn save_diagram(&self, s: &NSMenuItem) {
+            if let Some(p) = self.page() {
+                p.save_diagram(s.tag() == 1);
             }
         }
 
@@ -814,6 +823,20 @@ impl Host for Page {
         m
     }
 
+    fn diagram_menu(&self, lang: Rc<str>, src: Rc<str>) -> Retained<NSMenu> {
+        self.diagram.replace(Some((lang, src)));
+        let m = NSMenu::new(self.view.mtm());
+        for (title, tag) in [("Save Diagram as SVG…", 0), ("Save Diagram as PNG…", 1)] {
+            // SAFETY: the delegate implements the action and lives as long as the window.
+            unsafe {
+                let i = m.addItemWithTitle_action_keyEquivalent(&NSString::from_str(title), Some(sel!(saveDiagram:)), ns_string!(""));
+                i.setTarget(self.delegate.borrow().as_deref().map(|d| d as &AnyObject));
+                i.setTag(tag);
+            }
+        }
+        m
+    }
+
     fn may_tick(&self) -> bool {
         !self.readonly.get() && self.doc.borrow_mut().check_lock().is_none()
     }
@@ -1162,6 +1185,7 @@ impl Page {
                 kept: Cell::new(None),
                 dropped: Cell::new(false),
                 chosen: RefCell::default(),
+                diagram: RefCell::default(),
                 me: me.clone(),
             }
         });

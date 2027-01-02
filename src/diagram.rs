@@ -461,6 +461,15 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_diagram_is_a_whole_svg_file_with_a_size_of_its_own() {
+        let (s, w, h) = svg("mermaid", "flowchart LR\n  A --> B", &Look::default(), false).unwrap();
+        // Other programs read it from a file: a namespace, a size in points and nothing they cannot follow.
+        assert!(s.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\""), "{}", &s[..60]);
+        assert!(s.contains(&format!("width=\"{w}\" height=\"{h}\"")) && s.contains("viewBox="));
+        assert!(!s.contains("width=\"100%\"") && !s.contains("<script") && !s.contains("var("));
+    }
+
+    #[test]
     fn reads_flowchart_js() {
         let src = "st=>start: Start|past:>http://example.com[blank]\nop=>operation: Say \"hi\"\nsub=>subroutine: Sub\ncond=>condition: Yes or no?\nio=>inputoutput: Read\npara=>parallel: Both\ne=>end: End\n\nst->op(right)->cond\ncond(yes, right)->io->e\ncond(no)->sub(left)->op\npara(path1, bottom)->e";
         assert_eq!(
