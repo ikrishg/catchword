@@ -140,6 +140,12 @@ pub fn fetched() -> PathBuf {
     support().join("Fetched")
 }
 
+/// The window's copy of the Markdown Sample lives here. It is written afresh
+/// each time Help opens it, so it is never the page that came with the app.
+pub fn help_folder() -> PathBuf {
+    support().join("Help")
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum Place {
     /// A window of its own.
@@ -197,7 +203,7 @@ pub fn open_at(path: &Path, place: Place) {
                     p.restore_place();
                 }
             });
-            if !p.is_draft() {
+            if !p.is_draft() && !is_help(path) {
                 note_recent(path);
             }
             remember();
@@ -427,7 +433,7 @@ pub fn settings_changed() {
 
 pub fn closed(p: &Rc<Page>) {
     PAGES.with_borrow_mut(|v| v.retain(|o| !Rc::ptr_eq(o, p)));
-    if !p.is_draft() {
+    if !p.is_draft() && !is_help(&p.path()) {
         CLOSED.with_borrow_mut(|v| v.push(p.path()));
     }
     if !QUITTING.get() {
@@ -454,7 +460,8 @@ pub fn remember() {
 pub fn restore() {
     let files: Vec<PathBuf> = settings().stringArrayForKey(ns_string!("Open")).map(|a| a.iter().map(|s| PathBuf::from(s.to_string())).collect()).unwrap_or_default();
     let kept = fetched();
-    for p in files.into_iter().filter(|p| p.is_file()) {
+    // The Markdown Sample is a copy for the moment; Help makes a new one.
+    for p in files.into_iter().filter(|p| p.is_file() && !is_help(p)) {
         open_at(&p, Place::Window);
         // A file from the web comes back for reading, as it first opened.
         if catchword::remote::is_inside(&kept, &p) {
@@ -468,6 +475,58 @@ pub fn read_only(path: &Path) {
     let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
     if let Some(page) = pages().into_iter().find(|page| page.path() == real) {
         page.set_reading(true);
+    }
+}
+
+/// Whether `path` is the window's copy of the Markdown Sample.
+fn is_help(path: &Path) -> bool {
+    catchword::remote::is_inside(&help_folder(), path)
+}
+
+/// The Markdown Sample: the file in the app's Resources, or the same page as it
+/// was when the program was built, when there is none (`cargo run`).
+fn sample_text() -> String {
+    let bundled = NSBundle::mainBundle().resourcePath().map(|r| PathBuf::from(r.to_string()).join(catchword::help::NAME));
+    bundled.and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_else(|| catchword::help::SAMPLE.to_owned())
+}
+
+/// Help > Markdown Sample, or one of its sections: a copy of the page, new
+/// each time it is not already open, for reading. Nothing written to it can
+/// reach the page that came with the app.
+pub fn open_sample(section: Option<&str>) {
+    let text = sample_text();
+    let copy = help_folder().join(catchword::help::NAME);
+    let real = std::fs::canonicalize(&copy).unwrap_or_else(|_| copy.clone());
+    let fresh = !pages().iter().any(|p| p.path() == real);
+    if fresh {
+        let made = std::fs::create_dir_all(help_folder()).and_then(|()| {
+            let _ = std::fs::remove_file(&copy);
+            std::fs::write(&copy, &text)
+        });
+        if let Err(e) = made {
+            alert("The Markdown Sample can’t be opened.", &format!("{}.", explain(&e)));
+            return;
+        }
+        open(&copy);
+    }
+    let real = std::fs::canonicalize(&copy).unwrap_or(copy);
+    let Some(page) = pages().into_iter().find(|p| p.path() == real) else { return };
+    page.window.makeKeyAndOrderFront(None);
+    if fresh {
+        page.set_read_only(true);
+    }
+    if let Some(line) = section.and_then(|s| catchword::help::line_of(&text, s)) {
+        let go = move || {
+            if let Some(page) = pages().into_iter().find(|p| p.path() == real) {
+                page.go_line(line, "", catchword::pattern::How::default());
+            }
+        };
+        if fresh {
+            // After the window has found the place it was left at.
+            crate::window::later(0.15, go);
+        } else {
+            go();
+        }
     }
 }
 
@@ -875,6 +934,12 @@ define_class!(
         #[unsafe(method(showSettings:))]
         fn show_settings(&self, _s: Option<&AnyObject>) {
             crate::settings::show(self.mtm());
+        }
+
+        #[unsafe(method(showSample:))]
+        fn show_sample(&self, i: &NSMenuItem) {
+            let section = i.representedObject().and_then(|o| o.downcast::<NSString>().ok()).map(|s| s.to_string());
+            open_sample(section.as_deref());
         }
 
         #[unsafe(method(exportFile:))]
@@ -1566,6 +1631,28 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
     add(&m, "Bring All to Front", sel!(arrangeInFront:), "");
     bar.addItem(&i);
     app.setWindowsMenu(Some(&m));
+
+    // Help: the sample page, and the kinds of Markdown it shows one by one. The
+    // Mac's search field in this menu finds them, and every other menu item.
+    let (i, m) = menu("Help");
+    add(&m, "Markdown Sample", sel!(showSample:), "?").setKeyEquivalentModifierMask(M::Command);
+    line(&m);
+    let sections = catchword::help::sections(catchword::help::SAMPLE);
+    let section = |m: &NSMenu, title: &str, shown: &str| {
+        let i = add(m, shown, sel!(showSample:), "");
+        // SAFETY: a string, as `showSample:` expects.
+        unsafe { i.setRepresentedObject(Some(&NSString::from_str(title))) };
+    };
+    for (title, shown) in catchword::help::FIRST {
+        section(&m, title, shown);
+    }
+    let (ai, am) = menu("All Kinds of Markdown");
+    for s in sections.iter().filter(|s| !catchword::help::FIRST.iter().any(|f| f.0 == s.title)) {
+        section(&am, &s.title, &s.title);
+    }
+    m.addItem(&ai);
+    bar.addItem(&i);
+    app.setHelpMenu(Some(&m));
     app.setMainMenu(Some(&bar));
 }
 

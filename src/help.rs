@@ -44,6 +44,10 @@ pub fn line_of(text: &str, title: &str) -> Option<usize> {
     sections(text).into_iter().find(|s| s.title == title).map(|s| s.line)
 }
 
+/// The sections Help lists first, each with the name its menu item has: what a
+/// person looks for most. The rest are under “All Kinds of Markdown”.
+pub const FIRST: &[(&str, &str)] = &[("Links", "Links"), ("Footnotes", "Footnotes"), ("Emoji", "Emoji"), ("Markdown view", "Markdown View")];
+
 /// Which section shows each row of `docs/features.md` that is a kind of
 /// Markdown, or something written in it. Add a line here when the feature
 /// list gets a row for a new kind, and a `##` section to the page; the Help
@@ -163,6 +167,13 @@ mod tests {
             let body = lines[sec.line + 1..end].iter().filter(|l| !l.trim().is_empty()).count();
             assert!(body >= 1, "“{}” is empty", sec.title);
             assert_eq!(line_of(SAMPLE, &sec.title), Some(sec.line));
+        }
+    }
+
+    #[test]
+    fn the_first_help_items_are_sections_of_the_page() {
+        for (title, _) in FIRST {
+            assert!(line_of(SAMPLE, title).is_some(), "{title}");
         }
     }
 
