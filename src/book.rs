@@ -858,6 +858,11 @@ impl Book {
         self.each().flat_map(|(at, f)| f.headings.iter().map(move |(u, level, text)| Head { at: at + u, level: *level, text: self.said(text) })).collect()
     }
 
+    /// Where each heading starts and how high it is, without its words.
+    pub fn head_places(&self) -> Vec<(usize, u8)> {
+        self.each().flat_map(|(at, f)| f.headings.iter().map(move |(u, level, _)| (at + u, *level))).collect()
+    }
+
     /// How many headings start before a unit.
     pub fn heads_before(&self, unit: usize) -> usize {
         let (mut n, mut at) = (0, 0);

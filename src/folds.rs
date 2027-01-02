@@ -26,6 +26,20 @@ pub struct Shut {
     lines: Rc<Vec<Range<usize>>>,
 }
 
+/// Each closed heading of a long text, by where it starts, and where its
+/// section ends (`usize::MAX` at the end of the text). `folds` is in order.
+pub fn closed_sections(b: &Book, folds: &[usize]) -> Vec<(usize, usize)> {
+    let heads = b.head_places();
+    let ends = fold::section_ends(&heads.iter().map(|h| h.1).collect::<Vec<_>>());
+    folds
+        .iter()
+        .filter_map(|&a| {
+            let n = heads.binary_search_by_key(&a, |h| h.0).ok()?;
+            Some((a, heads.get(ends[n]).map_or(usize::MAX, |h| h.0)))
+        })
+        .collect()
+}
+
 impl Core {
     /// The lines of the part in view that folds hide.
     pub(super) fn shut(&self) -> Rc<Vec<Range<usize>>> {
@@ -59,6 +73,8 @@ impl Core {
                 if fold::what(&p, i).is_some() {
                     heads.push(i);
                     kept.push(unit + p.starts[i]);
+                } else {
+                    self.fold_lost.set(true);
                 }
             }
             kept.sort_unstable();
@@ -70,11 +86,7 @@ impl Core {
         if !before.is_empty()
             && let Some(b) = &*self.book.borrow()
         {
-            let heads = b.heads();
-            for a in before {
-                let Some(n) = heads.iter().position(|h| h.at == a) else { continue };
-                let level = heads[n].level;
-                let end = heads[n + 1..].iter().find(|h| h.level <= level).map_or(usize::MAX, |h| h.at);
+            for (_, end) in closed_sections(b, &before) {
                 if end > unit && !p.lines.is_empty() {
                     let mut to = if end - unit >= len { p.lines.len() } else { p.line_at(end - unit) };
                     while to > 0 && p.lines[to - 1].kind == Kind::Blank {
@@ -115,7 +127,9 @@ impl Core {
         if self.folds.borrow().is_empty() || old == new && old == 0 {
             return;
         }
-        fold::shift(&mut self.folds.borrow_mut(), at, old, new);
+        if fold::shift(&mut self.folds.borrow_mut(), at, old, new) {
+            self.fold_lost.set(true);
+        }
         self.fold_gen.set(self.fold_gen.get() + 1);
     }
 }
@@ -131,7 +145,7 @@ impl TextView {
         match tag {
             HERE => {
                 // The closest open line that holds the cursor; one already closed stays.
-                let open = |h: usize| !core.folds.borrow().contains(&(unit + p.starts[h]));
+                let open = |h: usize| core.folds.borrow().binary_search(&(unit + p.starts[h])).is_err();
                 let mut at = fold::holder(&p, line);
                 while let Some(h) = at.filter(|h| !open(*h)) {
                     at = h.checked_sub(1).and_then(|u| fold::holder(&p, u));
@@ -144,8 +158,13 @@ impl TextView {
                 self.announce(&format!("Folded {}", said(h)));
             }
             OPEN_HERE => {
-                let on: Vec<usize> = (0..=line).filter(|&h| core.folds.borrow().contains(&(unit + p.starts[h])) && fold::reach(&p, h).is_some_and(|r| h == line || r.contains(&line))).collect();
-                let Some(&h) = on.last() else {
+                // The closest closed line at or above the cursor that holds it.
+                let near = {
+                    let f = core.folds.borrow();
+                    let (a, z) = (f.partition_point(|x| *x < unit), f.partition_point(|x| *x <= unit + p.starts[line]));
+                    f[a..z].iter().rev().map(|x| p.line_at(x - unit)).find(|&h| fold::reach(&p, h).is_some_and(|r| h == line || r.contains(&line)))
+                };
+                let Some(h) = near else {
                     self.announce("Nothing here is folded");
                     return;
                 };
@@ -155,7 +174,7 @@ impl TextView {
             ALL | LEVEL.. => {
                 let least = if tag == ALL { 1 } else { (tag - LEVEL).clamp(1, 6) as u8 };
                 let heads: Vec<usize> = match &*core.book.borrow() {
-                    Some(b) => b.heads().into_iter().filter(|h| h.level >= least).map(|h| h.at).collect(),
+                    Some(b) => b.head_places().into_iter().filter(|h| h.1 >= least).map(|h| h.0).collect(),
                     None => (0..p.lines.len()).filter(|&i| matches!(p.lines[i].kind, Kind::Heading(n) if n >= least) && fold::reach(&p, i).is_some()).map(|i| p.starts[i]).collect(),
                 };
                 let n = heads.len();
@@ -200,8 +219,12 @@ impl TextView {
         core.folds.borrow_mut().sort_unstable();
         core.folds.borrow_mut().dedup();
         core.fold_gen.set(core.fold_gen.get() + 1);
+        if self.is_long() {
+            // The part is chosen again, so a closed heading is in it with what follows.
+            self.refit();
+        }
         let now = core.shut();
-        if *before == *now {
+        if *before == *now && !self.is_long() {
             self.setNeedsDisplay(true);
             return;
         }
@@ -210,18 +233,21 @@ impl TextView {
         let sel = self.sel();
         let line = p.line_at(sel.location);
         if let Some(r) = now.iter().find(|r| r.contains(&line)) {
-            let h = r.start - 1;
-            let end = p.starts[h] + p.lines[h].len;
-            let held = core.shifting.replace(true);
-            self.setSelectedRange(NSRange::new(end, 0));
-            core.shifting.set(held);
-            core.wide.set(None);
-            self.moved_cursor();
+            // The closed line may be above the part in view: then after the hidden lines.
+            let to = match r.start.checked_sub(1) {
+                Some(h) => Some(p.starts[h] + p.lines[h].len),
+                None => p.starts.get(r.end).copied(),
+            };
+            if let Some(to) = to {
+                let held = core.shifting.replace(true);
+                self.setSelectedRange(NSRange::new(to, 0));
+                core.shifting.set(held);
+                core.wide.set(None);
+                self.moved_cursor();
+            }
         }
-        self.refold(&p, &before, &now);
-        if self.is_long() {
-            self.outgrow();
-            self.follow_page();
+        if !self.is_long() {
+            self.refold(&p, &before, &now);
         }
     }
 
@@ -245,10 +271,21 @@ impl TextView {
         self.redraw();
     }
 
-    /// The selection has moved: a fold that hides it opens. A selection that
-    /// only runs over a fold leaves it closed.
+    /// The selection has moved: a fold that hides either end of it opens. A
+    /// selection from outside a fold to outside it leaves it closed.
     pub(super) fn open_chosen(&self) {
         let core = self.ivars();
+        if core.fold_lost.take() {
+            // A change let go of a fold: what it hid is drawn again.
+            let n = self.storage().length();
+            // SAFETY: the range lies in the storage; a null range pointer is allowed.
+            unsafe {
+                self.layout().invalidateGlyphsForCharacterRange_changeInLength_actualCharacterRange(NSRange::new(0, n), 0, std::ptr::null_mut());
+                self.layout().invalidateLayoutForCharacterRange_actualCharacterRange(NSRange::new(0, n), std::ptr::null_mut());
+            }
+            core.row.take();
+            self.redraw();
+        }
         if core.folds.borrow().is_empty() || core.shifting.get() {
             return;
         }
@@ -274,32 +311,57 @@ impl TextView {
         self.open_lines(&p, &shut, i, i)
     }
 
+    /// The folds whose closed line is in the hidden stretch `r` of the part in
+    /// view, or just above it, or above the part when `r` starts it.
+    fn closing(&self, p: &Parsed, r: &Range<usize>) -> Vec<usize> {
+        let unit = self.ivars().here.borrow().unit;
+        let from = match r.start.checked_sub(1) {
+            Some(h) => unit + p.starts[h],
+            None => 0,
+        };
+        let to = p.starts.get(r.end).map_or(usize::MAX, |s| unit + s);
+        self.ivars().folds.borrow().iter().copied().filter(|f| (from..to).contains(f)).collect()
+    }
+
     fn open_lines(&self, p: &Parsed, shut: &[Range<usize>], a: usize, z: usize) -> bool {
-        let core = self.ivars();
-        let inside = |i: usize| shut.iter().position(|r| r.contains(&i));
-        let (Some(n), true) = (inside(a), inside(a) == inside(z)) else { return false };
-        let r = shut[n].clone();
-        let unit = core.here.borrow().unit;
-        // Every fold that hides the selection opens; those beside it stay.
-        let hiding: Vec<usize> = core
-            .folds
-            .borrow()
-            .iter()
-            .copied()
-            .filter(|&f| {
-                if f < unit {
-                    return r.start == 0;
-                }
-                let h = p.line_at(f - unit);
-                fold::reach(p, h).is_some_and(|x| x.contains(&a) && x.contains(&z))
-            })
-            .collect();
+        let mut hiding: Vec<usize> = Vec::new();
+        for i in [a, z] {
+            if let Some(r) = shut.iter().find(|r| r.contains(&i)) {
+                hiding.extend(self.closing(p, r));
+            }
+        }
         if hiding.is_empty() {
             return false;
         }
         self.set_folds(|f| f.retain(|x| !hiding.contains(x)));
         self.announce("Unfolded");
         true
+    }
+
+    /// A change of `r` in the view is about to be made. If it reaches text a
+    /// fold hides, the fold opens first, so nothing hidden is changed unseen.
+    pub(super) fn open_for_edit(&self, r: NSRange) {
+        let core = self.ivars();
+        if core.folds.borrow().is_empty() {
+            return;
+        }
+        let (p, shut) = (core.parsed(), core.shut());
+        let n = self.storage().length();
+        let edit = r.location..r.location + r.length;
+        let mut hiding: Vec<usize> = Vec::new();
+        for b in shut.iter() {
+            let head = b.start.checked_sub(1).map_or(0, |h| p.starts[h]);
+            let span = p.starts[b.start].saturating_sub(1)..p.starts.get(b.end).copied().unwrap_or(n);
+            // A part that starts in hidden lines has no closed line to keep.
+            let reaches = if b.start == 0 { edit.start < span.end && (edit.end > 0 || edit.is_empty()) } else { fold::edit_reaches(head, span, edit.clone()) };
+            if reaches {
+                hiding.extend(self.closing(&p, b));
+            }
+        }
+        if !hiding.is_empty() {
+            self.set_folds(|f| f.retain(|x| !hiding.contains(x)));
+            self.announce("Unfolded to change it");
+        }
     }
 
     /// Where a step of the cursor goes when it would land in hidden lines:
@@ -324,7 +386,12 @@ impl TextView {
         let p = core.parsed();
         let unit = core.here.borrow().unit;
         let mut out: Vec<(usize, bool)> = Vec::new();
-        for &f in core.folds.borrow().iter().filter(|f| **f >= unit) {
+        // Only what is on screen: a line off it has no mark to draw.
+        let seen = self.in_view();
+        let (from, to) = (seen.start.max(unit), seen.end + 1);
+        let folds = core.folds.borrow();
+        let (a, z) = (folds.partition_point(|x| *x < from), folds.partition_point(|x| *x <= to));
+        for &f in &folds[a..z] {
             let i = p.line_at(f - unit);
             if i < p.lines.len() && p.starts[i] + unit == f && fold::reach(&p, i).is_some() && !core.is_shut(i) {
                 out.push((i, true));
