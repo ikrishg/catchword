@@ -251,6 +251,15 @@ define_class!(
             }
         }
 
+        #[unsafe(method(goBroken:))]
+        fn go_broken(&self, s: Option<&AnyObject>) {
+            let Some(b) = s.and_then(|s| s.downcast_ref::<NSButton>()) else { return };
+            if let Some(p) = self.page() {
+                p.hide_outline();
+                p.go_place(b.tag() as usize);
+            }
+        }
+
         #[unsafe(method(takeMark:))]
         fn take_mark(&self, s: Option<&AnyObject>) {
             let Some(b) = s.and_then(|s| s.downcast_ref::<NSButton>()) else { return };
@@ -2663,6 +2672,83 @@ impl Page {
             }
             x.setFrame(NSRect::new(NSPoint::new(wide - 28.0, y), NSSize::new(22.0, row)));
             doc.addSubview(&x);
+        }
+        let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), NSRect::new(NSPoint::ZERO, NSSize::new(wide, tall)));
+        scroll.setHasVerticalScroller(true);
+        scroll.setAutohidesScrollers(true);
+        scroll.setBorderType(NSBorderType::NoBorder);
+        scroll.setDrawsBackground(true);
+        scroll.setBackgroundColor(&c.wash);
+        scroll.setDocumentView(Some(&doc));
+        let Some(all) = self.window.contentView() else { return };
+        let b = all.bounds();
+        scroll.setFrame(NSRect::new(NSPoint::new((b.size.width - wide - 10.0).max(8.0), (b.size.height - tall - 8.0).max(8.0)), NSSize::new(wide, tall)));
+        all.addSubview(&scroll);
+        self.popover.replace(Some(scroll.into_super()));
+    }
+
+    /// Goes to a place in the text, counted in units from its start, and selects a word there.
+    pub fn go_place(&self, at: usize) {
+        self.view.go_unit(at, self.view.visibleRect().size.height * 0.3);
+        self.view.choose(at, at);
+        self.window.makeFirstResponder(Some(&self.view));
+    }
+
+    /// The links in this file that lead nowhere, as a popover: nothing is
+    /// fetched, so a web address is never among them.
+    pub fn broken_links(&self) -> Vec<catchword::link::Broken> {
+        use catchword::link::{broken, look_with};
+        let dir = self.path().parent().unwrap_or(Path::new("/")).to_path_buf();
+        let home = PathBuf::from(NSHomeDirectory().to_string());
+        let ws = NSWorkspace::sharedWorkspace();
+        let seen = |p: &Path| look_with(p, resolve_alias, |d| ws.isFilePackageAtPath(&NSString::from_str(&d.to_string_lossy())));
+        let read = |f: &Path| std::fs::read_to_string(f).ok();
+        broken(&self.view.whole().whole(), &dir, &home, &seen, &read)
+    }
+
+    pub fn show_broken(&self) {
+        if self.focus.get() {
+            return;
+        }
+        if self.popover.borrow().is_some() {
+            self.hide_outline();
+        }
+        let list = self.broken_links();
+        if cfg!(feature = "dev") {
+            for b in &list {
+                println!("broken line {} {:?} -> {:?}: {}", b.line, b.words, b.link, b.why);
+            }
+        }
+        if list.is_empty() {
+            self.note("No link in this file leads nowhere.");
+            return;
+        }
+        let mtm = self.view.mtm();
+        let row = 40.0;
+        let wide = 360.0;
+        let doc_h = list.len() as f64 * row + 12.0;
+        let tall = doc_h.min(320.0);
+        let doc = NSView::initWithFrame(NSView::alloc(mtm), NSRect::new(NSPoint::ZERO, NSSize::new(wide, doc_h)));
+        let d = self.delegate.borrow();
+        let c = colors();
+        for (i, k) in list.iter().enumerate() {
+            let words: String = k.words.chars().take(30).collect();
+            let t = format!("Line {}: {}\n{}", k.line, words, k.why);
+            // SAFETY: the target and action are set below, before the button can be pressed.
+            let b = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str(&t), None, None, mtm) };
+            b.setBordered(false);
+            b.setAlignment(NSTextAlignment::Left);
+            b.setFont(Some(&font(12.0, TEXT)));
+            b.setContentTintColor(Some(&c.ink));
+            b.setTag(k.at as isize);
+            // SAFETY: the delegate implements the action and lives as long as the page.
+            unsafe {
+                b.setTarget(d.as_deref().map(|d| -> &AnyObject { d }));
+                b.setAction(Some(sel!(goBroken:)));
+            }
+            let y = doc_h - 6.0 - (i as f64 + 1.0) * row;
+            b.setFrame(NSRect::new(NSPoint::new(8.0, y), NSSize::new(wide - 16.0, row)));
+            doc.addSubview(&b);
         }
         let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), NSRect::new(NSPoint::ZERO, NSSize::new(wide, tall)));
         scroll.setHasVerticalScroller(true);
