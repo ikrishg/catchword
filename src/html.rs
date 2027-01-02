@@ -59,11 +59,25 @@ pub fn slugs(headings: &[Heading]) -> Vec<String> {
         .collect()
 }
 
+/// The stretches of a line that carry `flag`, with runs that touch made one.
+fn stretches(l: &Line, flag: u32) -> Vec<std::ops::Range<usize>> {
+    let mut out: Vec<std::ops::Range<usize>> = Vec::new();
+    for r in l.runs.iter().filter(|r| r.flags & flag != 0) {
+        match out.last_mut() {
+            Some(last) if last.end == r.range.start => last.end = r.range.end,
+            _ => out.push(r.range.clone()),
+        }
+    }
+    out
+}
+
 /// What goes beyond the common reader is written as HTML first.
 fn prepared(text: &str, p: &Parsed) -> String {
     let u: Vec<u16> = text.encode_utf16().collect();
     let mut out: Vec<u16> = Vec::with_capacity(u.len());
     let mut at = 0;
+    // Notes written in the line become notes at the foot of the page.
+    let mut notes: Vec<String> = Vec::new();
     for (l, s) in p.lines.iter().zip(&p.starts) {
         let mut put: Vec<(std::ops::Range<usize>, String)> = Vec::new();
         for o in &l.objects {
@@ -73,6 +87,22 @@ fn prepared(text: &str, p: &Parsed) -> String {
         }
         if !matches!(l.kind, Kind::Code { .. } | Kind::Fence { .. }) {
             let src = |r: &std::ops::Range<usize>| String::from_utf16_lossy(&u[s + r.start..s + r.end]);
+            // Comments, and the lines that say what an abbreviation is, are not part of the page.
+            for r in stretches(l, crate::code::COMMENT) {
+                put.push((r, String::new()));
+            }
+            for r in stretches(l, INOTE) {
+                let all = src(&r);
+                let words = all.strip_prefix("^[").and_then(|w| w.strip_suffix(']')).unwrap_or(&all);
+                notes.push(words.trim().to_owned());
+                put.push((r, format!("[^inline-note-{}]", notes.len())));
+            }
+            for r in stretches(l, ABBR) {
+                let name = src(&r);
+                if let Some((_, what)) = p.abbrs.iter().find(|a| a.0 == name) {
+                    put.push((r, format!("<abbr title=\"{}\">{}</abbr>", escape(what), escape(&name))));
+                }
+            }
             for r in l.runs.iter().filter(|r| r.flags & MARK != 0) {
                 let (t, open) = (src(&r.range), l.runs.iter().any(|n| n.range.start == r.range.end && n.flags & MARK == 0));
                 let tag = match &*t {
@@ -103,7 +133,11 @@ fn prepared(text: &str, p: &Parsed) -> String {
         }
     }
     out.extend_from_slice(&u[at..]);
-    String::from_utf16_lossy(&out)
+    let mut text = String::from_utf16_lossy(&out);
+    for (n, words) in notes.iter().enumerate() {
+        let _ = write!(text, "\n\n[^inline-note-{}]: {words}\n", n + 1);
+    }
+    text
 }
 
 fn coloured(info: &str, body: &str) -> String {
@@ -174,8 +208,8 @@ pub fn body(text: &str, extras: Extras, hooks: &Hooks) -> String {
     let mut heading = 0;
     let mut code: Option<(String, String)> = None;
     let mut meta = false;
-    // The end of a callout needs another tag than the end of a quote.
-    let mut quotes: Vec<bool> = Vec::new();
+    // The end of a callout needs another tag than the end of a quote: 0 for a quote, 1 for a callout, 2 for one that folds.
+    let mut quotes: Vec<u8> = Vec::new();
     let (calm, o, _) = crate::markdown::reading(if extras.math { masked(&text) } else { std::borrow::Cow::Borrowed(&*text) }, extras);
     // How deep in blocks the reader is, and whether the outermost one of them
     // runs from right to left, as its first line does in the window.
@@ -242,7 +276,8 @@ pub fn body(text: &str, extras: Extras, hooks: &Hooks) -> String {
                 out.push(raw(format!("<h{} id=\"{}\">", level as u8, escape(&id))));
             }
             Event::Start(Tag::BlockQuote(Some(k))) => {
-                quotes.push(true);
+                let fold = p.lines.get(line(at.start)).and_then(|l| l.callout);
+                quotes.push(if fold.is_some() { 2 } else { 1 });
                 let (class, name) = match k {
                     BlockQuoteKind::Note => ("note", 0),
                     BlockQuoteKind::Tip => ("tip", 1),
@@ -250,13 +285,21 @@ pub fn body(text: &str, extras: Extras, hooks: &Hooks) -> String {
                     BlockQuoteKind::Warning => ("warning", 3),
                     BlockQuoteKind::Caution => ("caution", 4),
                 };
-                out.push(raw(format!("<blockquote class=\"alert {class}\">\n<p class=\"alert-title\">{}</p>\n", ALERTS[name])));
+                out.push(raw(match fold {
+                    // Shut unless the sign says open. The words of the title stay where a click is.
+                    Some(open) => format!("<details class=\"alert {class}\"{}>\n<summary class=\"alert-title\">{}</summary>\n", if open { " open" } else { "" }, ALERTS[name]),
+                    None => format!("<blockquote class=\"alert {class}\">\n<p class=\"alert-title\">{}</p>\n", ALERTS[name]),
+                }));
             }
             Event::Start(Tag::BlockQuote(None)) => {
-                quotes.push(false);
+                quotes.push(0);
                 out.push(e);
             }
-            Event::End(TagEnd::BlockQuote(_)) if quotes.pop() == Some(true) => out.push(raw("</blockquote>\n".into())),
+            Event::End(TagEnd::BlockQuote(_)) => match quotes.pop() {
+                Some(1) => out.push(raw("</blockquote>\n".into())),
+                Some(2) => out.push(raw("</details>\n".into())),
+                _ => out.push(e),
+            },
             Event::Start(Tag::Image { link_type, dest_url, title, id }) => {
                 let dest_url = (hooks.picture)(&dest_url).map_or(dest_url, CowStr::from);
                 out.push(Event::Start(Tag::Image { link_type, dest_url, title, id }));
@@ -411,5 +454,64 @@ mod tests {
         );
         let hooks = Hooks { picture: &|s| Some(format!("new/{s}")), ..PLAIN };
         assert_eq!(body("![a](b.png) <img src=\"c.png\">", Extras::default(), &hooks), "<p><img src=\"new/b.png\" alt=\"a\" /> <img src=\"new/c.png\"></p>\n");
+    }
+
+    #[test]
+    fn a_definition_list_is_a_definition_list() {
+        assert_eq!(
+            h("Apple\n: A fruit\n: Also a firm\n\nPear\n\n:   Another, *sweet*\n"),
+            "<dl>\n<dt>Apple</dt>\n<dd>\n<p>A fruit</p>\n</dd>\n<dd>\n<p>Also a firm</p>\n</dd>\n<dt>Pear</dt>\n<dd>\n<p>Another, <em>sweet</em></p>\n</dd>\n</dl>\n"
+        );
+        // Off, it is the words as written.
+        assert_eq!(body("Apple\n: A fruit\n", Extras::PLAIN, &PLAIN), "<p>Apple\n: A fruit</p>\n");
+    }
+
+    #[test]
+    fn an_abbreviation_explains_itself_and_its_definition_is_not_shown() {
+        let out = h("The HTML and CSS of HTMLS.\n\n*[HTML]: Hyper Text Markup Language\n*[CSS]: Cascading \"Style\" Sheets\n\n`HTML` stays.");
+        assert_eq!(
+            out,
+            "<p>The <abbr title=\"Hyper Text Markup Language\">HTML</abbr> and <abbr title=\"Cascading &quot;Style&quot; Sheets\">CSS</abbr> of HTMLS.</p>\n<p><code>HTML</code> stays.</p>\n"
+        );
+        assert!(body("HTML\n\n*[HTML]: x\n", Extras::PLAIN, &PLAIN).contains("*[HTML]: x"));
+    }
+
+    #[test]
+    fn a_note_in_the_line_is_a_note_at_the_foot() {
+        let out = h("One^[the *first* note] and two^[second].\n\nA[^a].\n\n[^a]: named\n");
+        assert!(out.contains("<sup class=\"footnote-reference\"><a href=\"#inline-note-1\">1</a></sup>"), "{out}");
+        assert!(out.contains("<div class=\"footnote-definition\" id=\"inline-note-1\">"), "{out}");
+        assert!(out.contains("the <em>first</em> note"), "{out}");
+        assert!(!out.contains("^["), "{out}");
+        assert_eq!(body("a^[b]", Extras::PLAIN, &PLAIN), "<p>a^[b]</p>\n");
+        // Not closed, empty, or in code: as written.
+        assert_eq!(h("a^[b and `^[c]` ^[] ^[d"), "<p>a^[b and <code>^[c]</code> ^[] ^[d</p>\n");
+    }
+
+    #[test]
+    fn a_comment_is_left_out() {
+        assert_eq!(h("a %% hidden *words* %% b `%%x%%` c"), "<p>a  b <code>%%x%%</code> c</p>\n");
+        assert_eq!(h("one\n\n%%\nall of\n\n# this\n- goes\n%%\n\ntwo"), "<p>one</p>\n<p>two</p>\n");
+        // Without an end it is not a comment.
+        assert_eq!(h("%%\nstays\n\n# Head"), "<p>%%\nstays</p>\n<h1 id=\"head\">Head</h1>\n");
+        assert_eq!(h("a %% b\nc"), "<p>a %% b\nc</p>\n");
+        assert_eq!(body("a %% b %% c", Extras::PLAIN, &PLAIN), "<p>a %% b %% c</p>\n");
+        // A comment for the speaker is still the browser's own kind.
+        assert_eq!(h("a\n\n<!-- say -->\n\nb"), "<p>a</p>\n<!-- say -->\n<p>b</p>\n");
+    }
+
+    #[test]
+    fn a_callout_that_folds_is_a_details_element() {
+        assert_eq!(h("> [!NOTE]-\n> inside\n"), "<details class=\"alert note\">\n<summary class=\"alert-title\">Note</summary>\n<p>inside</p>\n</details>\n");
+        assert_eq!(h("> [!WARNING]+  \n> open\n"), "<details class=\"alert warning\" open>\n<summary class=\"alert-title\">Warning</summary>\n<p>open</p>\n</details>\n");
+        assert_eq!(h("> [!TIP]\n> plain\n"), "<blockquote class=\"alert tip\">\n<p class=\"alert-title\">Tip</p>\n<p>plain</p>\n</blockquote>\n");
+        // Off, or in code, it is as written.
+        assert_eq!(body("> [!NOTE]-\n> x\n", Extras::PLAIN, &PLAIN), "<blockquote>\n<p>[!NOTE]-\nx</p>\n</blockquote>\n");
+        assert_eq!(h("```\n> [!NOTE]-\n```\n"), "<pre><code>&gt; [!NOTE]-\n</code></pre>\n");
+        // A quote inside one that folds closes each in turn.
+        assert_eq!(
+            h("> [!NOTE]-\n> > inner\n\n> plain\n"),
+            "<details class=\"alert note\">\n<summary class=\"alert-title\">Note</summary>\n<blockquote>\n<p>inner</p>\n</blockquote>\n</details>\n<blockquote>\n<p>plain</p>\n</blockquote>\n"
+        );
     }
 }

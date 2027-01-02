@@ -28,13 +28,18 @@ pub fn picture_folder() -> isize {
 /// Each group, and its switches with what they are until changed.
 const GROUPS: &[(&str, &[Switch])] = &[
     ("Writing", &[switch("Pairs", "Close brackets and quotes", true), switch("Smart", "Curly quotes, dashes and dots", false), switch("RichPaste", "Paste rich text as Markdown", true)]),
+    // What GitHub shows as Markdown, and then what it shows as plain text.
+    ("On GitHub", &[switch("Emoji", "Emoji names, such as :tada:", true), switch("Maths", "Maths between dollar signs", true)]),
     (
-        "Markdown",
+        "Not on GitHub",
         &[
             switch("Highlight", "==Highlight==", true),
             switch("Scripts", "x^2^ and H~2~O", false),
-            switch("Emoji", "Emoji names, such as :tada:", true),
-            switch("Maths", "Maths between dollar signs", true),
+            switch("Definitions", "Definition lists: a term, then : its meaning", true),
+            switch("Abbreviations", "Abbreviations: *[HTML]: Hyper Text Markup Language", true),
+            switch("InlineNotes", "Notes in the line: ^[like this]", true),
+            switch("Comments", "Comments: %% not shown in export %%", true),
+            switch("FoldCallouts", "Callouts that fold: > [!NOTE]-", true),
         ],
     ),
     ("Opening", &[switch("RememberPlace", "Open each file where you left it", true)]),
@@ -103,7 +108,18 @@ pub fn store() -> Retained<NSUserDefaults> {
 }
 
 pub fn extras() -> catchword::markdown::Extras {
-    catchword::markdown::Extras { highlight: on("Highlight"), scripts: on("Scripts"), emoji: on("Emoji"), math: on("Maths"), numbers: formula_numbers() }
+    catchword::markdown::Extras {
+        highlight: on("Highlight"),
+        scripts: on("Scripts"),
+        emoji: on("Emoji"),
+        math: on("Maths"),
+        numbers: formula_numbers(),
+        definitions: on("Definitions"),
+        abbreviations: on("Abbreviations"),
+        notes: on("InlineNotes"),
+        comments: on("Comments"),
+        callouts: on("FoldCallouts"),
+    }
 }
 
 pub fn on(key: &str) -> bool {
