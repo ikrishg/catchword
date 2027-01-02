@@ -237,6 +237,26 @@ define_class!(
             }
         }
 
+        #[unsafe(method(renamePicture:))]
+        fn rename_picture(&self, _s: Option<&AnyObject>) {
+            self.picture_file(crate::picfiles::Act::Rename);
+        }
+
+        #[unsafe(method(movePicture:))]
+        fn move_picture(&self, _s: Option<&AnyObject>) {
+            self.picture_file(crate::picfiles::Act::Move);
+        }
+
+        #[unsafe(method(binPicture:))]
+        fn bin_picture(&self, _s: Option<&AnyObject>) {
+            self.picture_file(crate::picfiles::Act::Bin);
+        }
+
+        #[unsafe(method(uploadPicture:))]
+        fn upload_picture(&self, _s: Option<&AnyObject>) {
+            self.picture_file(crate::picfiles::Act::Upload);
+        }
+
         #[unsafe(method(saveDiagram:))]
         fn save_diagram(&self, s: &NSMenuItem) {
             if let Some(p) = self.page() {
@@ -522,7 +542,7 @@ pub fn ask_name(mtm: MainThreadMarker, old: &str, ending: Option<String>) -> Opt
     f.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(260.0, 24.0)));
     a.setAccessoryView(Some(&f));
     a.window().setInitialFirstResponder(Some(&f));
-    if a.runModal() != NSAlertFirstButtonReturn {
+    if run_ask(&a) != NSAlertFirstButtonReturn {
         return None;
     }
     let name = f.stringValue().to_string().trim().replace(['/', ':'], "-");
@@ -533,6 +553,35 @@ pub fn ask_name(mtm: MainThreadMarker, old: &str, ending: Option<String>) -> Opt
         Some(e) if Path::new(&name).extension().is_none() => format!("{name}.{e}"),
         _ => name,
     })
+}
+
+/// Shows an ask and waits for its answer. A test script answers it in its place.
+pub fn run_ask(a: &NSAlert) -> NSModalResponse {
+    #[cfg(feature = "dev")]
+    if let Some(r) = crate::dev::answer_ask(a) {
+        return r;
+    }
+    a.runModal()
+}
+
+/// Asks for a folder, starting in `from`.
+pub fn choose_folder(mtm: MainThreadMarker, prompt: &str, from: Option<&Path>) -> Option<PathBuf> {
+    #[cfg(feature = "dev")]
+    if let Some(r) = crate::dev::answer_folder(prompt) {
+        return r;
+    }
+    let p = NSOpenPanel::openPanel(mtm);
+    p.setCanChooseFiles(false);
+    p.setCanChooseDirectories(true);
+    p.setCanCreateDirectories(true);
+    p.setPrompt(Some(&NSString::from_str(prompt)));
+    if let Some(f) = from {
+        p.setDirectoryURL(Some(&NSURL::fileURLWithPath(&NSString::from_str(&f.to_string_lossy()))));
+    }
+    if p.runModal() != NSModalResponseOK {
+        return None;
+    }
+    p.URL().and_then(|u| u.path()).map(|d| PathBuf::from(d.to_string()))
 }
 
 /// Asks for the words of a note. Empty is allowed.
@@ -701,6 +750,15 @@ impl WindowDelegate {
     fn page(&self) -> Option<Rc<Page>> {
         self.ivars().page.upgrade()
     }
+
+    /// The picture whose menu was opened, on disk, is renamed, moved, put in the Bin or uploaded.
+    fn picture_file(&self, what: crate::picfiles::Act) {
+        if let Some(p) = self.page()
+            && let Some((Some(f), _, _)) = p.chosen.take()
+        {
+            crate::picfiles::act(&p, f, what);
+        }
+    }
 }
 
 impl Host for Page {
@@ -855,6 +913,14 @@ impl Host for Page {
         if file.is_some() {
             add(&m, "Show in Finder", sel!(revealPicture:), 0);
             add(&m, "Copy Picture", sel!(copyPicture:), 0);
+        }
+        if self.view.isEditable() && file.is_some() {
+            m.addItem(&NSMenuItem::separatorItem(mtm));
+            add(&m, "Rename Picture File…", sel!(renamePicture:), 0);
+            add(&m, "Move Picture File To…", sel!(movePicture:), 0);
+            add(&m, "Move Picture File to Bin…", sel!(binPicture:), 0);
+            add(&m, "Upload Picture…", sel!(uploadPicture:), 0);
+            m.addItem(&NSMenuItem::separatorItem(mtm));
         }
         if self.view.isEditable() {
             let sizes = NSMenu::new(mtm);

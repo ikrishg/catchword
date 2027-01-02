@@ -13,7 +13,8 @@ use objc2_image_io::*;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::ptr::NonNull;
+use std::time::{Duration, Instant, SystemTime};
 
 /// The longest side kept in memory, in pixels: enough for a wide column on a
 /// sharp screen.
@@ -46,12 +47,44 @@ struct Entry {
     stamp: Option<SystemTime>,
     bytes: usize,
     used: u64,
+    /// Pictures in the file: more than one for one that moves.
+    frames: usize,
+    /// Its pictures are being shown in turn.
+    moving: bool,
+    /// When it was last drawn on a page that moves its pictures.
+    drawn: Option<Instant>,
 }
 
 thread_local! {
     static ALL: RefCell<HashMap<Place, Entry>> = RefCell::default();
     static CLOCK: Cell<u64> = const { Cell::new(0) };
     static ALWAYS_WAIT: Cell<bool> = const { Cell::new(false) };
+    /// Reduce Motion as a test script sets it, in place of the Mac's.
+    static STILL: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+/// A picture that moves is not drawn for this long, so it stops.
+const UNSEEN: Duration = Duration::from_secs(2);
+
+/// Whether pictures may move: not with Reduce Motion on.
+pub fn may_move() -> bool {
+    !STILL.get().unwrap_or_else(|| objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion())
+}
+
+/// Reduce Motion as a test sets it; `None` follows the Mac again.
+pub fn set_still(still: Option<bool>) {
+    STILL.set(still);
+}
+
+/// Whether a picture's pictures are being shown in turn now.
+pub fn moving(place: &Place) -> bool {
+    ALL.with_borrow(|all| all.get(place).is_some_and(|e| e.moving))
+}
+
+/// Whether a picture's file holds more than one picture, shown in turn.
+pub fn moves(place: &Place) -> bool {
+    size(place);
+    ALL.with_borrow(|all| all.get(place).is_some_and(|e| e.frames > 1))
 }
 
 /// Every picture is read before it is drawn, as on paper. For a view that no
@@ -174,7 +207,7 @@ fn svg_head(head: &[u8]) -> bool {
 }
 
 fn read(place: &Place) -> Option<Entry> {
-    let mut e = Entry { size: None, image: None, asked: false, failed: false, stamp: None, bytes: 0, used: 0 };
+    let mut e = Entry { size: None, image: None, asked: false, failed: false, stamp: None, bytes: 0, used: 0, frames: 1, moving: false, drawn: None };
     match place {
         Place::Web(_) => return Some(e),
         Place::File(f) => {
@@ -187,6 +220,8 @@ fn read(place: &Place) -> Option<Entry> {
                 let url = CFURL::from_file_path(f)?;
                 // SAFETY: a live address and no options.
                 let s = unsafe { CGImageSource::with_url(&url, None) };
+                // SAFETY: a live source.
+                e.frames = s.as_ref().map_or(1, |s| unsafe { s.count() });
                 e.size = s.and_then(|s| pixel_size(&s));
                 e.failed = e.size.is_none();
                 return Some(e);
@@ -290,6 +325,18 @@ pub fn image(place: &Place, wait: bool) -> Option<Retained<NSImage>> {
     ALL.with_borrow_mut(|all| {
         let e = all.get_mut(place)?;
         e.used = now;
+        if let Place::File(f) = place
+            && e.frames > 1
+            && !wait
+            && !ALWAYS_WAIT.get()
+        {
+            e.drawn = Some(Instant::now());
+            if !e.moving && e.size.is_some() && may_move() {
+                e.moving = true;
+                let (place, f) = (place.clone(), f.clone());
+                dispatch2::DispatchQueue::main().exec_async(move || animate(place, &f));
+            }
+        }
         if e.image.is_some() || e.failed {
             return e.image.clone();
         }
@@ -331,6 +378,60 @@ pub fn large(place: &Place) -> Option<(Retained<NSImage>, NSSize)> {
         return Some((NSImage::initWithCGImage_size(NSImage::alloc(), &p.0, size), size));
     }
     image(place, true).map(|i| (i, size))
+}
+
+/// Shows the pictures of a file in turn, at the times it gives, for as long
+/// as it is drawn and motion is allowed. Stopped by Reduce Motion, it goes
+/// back to its first picture.
+fn animate(place: Place, f: &Path) {
+    let Some(url) = CFURL::from_file_path(f) else { return };
+    let here = place.clone();
+    let block: RcBlock<dyn Fn(usize, *mut std::ffi::c_void, *mut u8)> = RcBlock::new(move |_n: usize, frame: *mut std::ffi::c_void, stop: *mut u8| {
+        let still = !may_move();
+        let go = ALL.with_borrow_mut(|all| {
+            let Some(e) = all.get_mut(&here) else { return false };
+            if still || e.drawn.is_none_or(|d| d.elapsed() > UNSEEN) {
+                e.moving = false;
+                if still {
+                    // Read again as it first was.
+                    (e.image, e.asked, e.bytes) = (None, false, 0);
+                }
+                return false;
+            }
+            let Some(frame) = NonNull::new(frame.cast::<CGImage>()) else { return true };
+            // SAFETY: ImageIO hands a live image for the length of the call; it is retained here.
+            let frame = unsafe { CFRetained::retain(frame) };
+            if let Some(size) = e.size {
+                e.image = Some(NSImage::initWithCGImage_size(NSImage::alloc(), &frame, size));
+            }
+            true
+        });
+        if !go {
+            // SAFETY: ImageIO's own flag, live for the call.
+            unsafe { *stop = 1 };
+        }
+        if go || still {
+            crate::app::picture_ready(&here, false);
+        }
+    });
+    // SAFETY: a live address, no options, and a block of the type ImageIO asks for, which it copies.
+    // The image is passed as a plain pointer, which has the same layout.
+    let status = unsafe { CGAnimateImageAtURLWithBlock(&url, None, RcBlock::as_ptr(&block).cast()) };
+    if status != 0 {
+        // A kind ImageIO does not move, such as WebP on an older Mac: shown still, and not tried again.
+        ALL.with_borrow_mut(|all| {
+            if let Some(e) = all.get_mut(&place) {
+                (e.moving, e.frames) = (false, 1);
+            }
+        });
+    }
+}
+
+/// Motion was allowed or stopped: pictures that move start again when drawn.
+pub fn motion_changed() {
+    if may_move() {
+        crate::app::redraw_all();
+    }
 }
 
 /// Made of pixels, as a photo is, and not drawn from shapes.

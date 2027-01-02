@@ -399,6 +399,23 @@ pub fn new_draft(place: Place, text: &str) {
 }
 
 /// A picture was read, or could not be.
+/// Reduce Motion turned on or off: pictures that move stop or start again.
+fn watch_motion() {
+    let b = block2::RcBlock::new(|_: std::ptr::NonNull<NSNotification>| crate::pictures::motion_changed());
+    let c = NSWorkspace::sharedWorkspace().notificationCenter();
+    // SAFETY: the name is AppKit's constant; the block is copied and kept by the centre, and runs on the main queue.
+    unsafe {
+        let _kept = c.addObserverForName_object_queue_usingBlock(Some(NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification), None, Some(&NSOperationQueue::mainQueue()), &b);
+    }
+}
+
+/// Every page is drawn again.
+pub fn redraw_all() {
+    for p in pages() {
+        p.view.redraw();
+    }
+}
+
 pub fn picture_ready(place: &crate::pictures::Place, sized: bool) {
     for p in pages() {
         p.view.picture_ready(place, sized);
@@ -652,6 +669,7 @@ define_class!(
         #[unsafe(method(applicationDidFinishLaunching:))]
         fn launched(&self, _n: &NSNotification) {
             appearance(settings().integerForKey(ns_string!("Appearance")));
+            watch_motion();
             #[cfg(feature = "dev")]
             if crate::dev::start() {
                 LAUNCHING.set(false);

@@ -32,4 +32,5 @@ pub mod slides;
 pub mod snippets;
 pub mod text;
 pub mod undo;
+pub mod upload;
 pub mod watch;

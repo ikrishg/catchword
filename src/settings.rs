@@ -149,6 +149,14 @@ define_class!(
     unsafe impl NSObjectProtocol for Target {}
 
     impl Target {
+        /// The upload command, kept as it was written; empty is none.
+        #[unsafe(method(command:))]
+        fn command(&self, f: &NSTextField) {
+            let s = f.stringValue().to_string();
+            // SAFETY: a string is a property list.
+            unsafe { store().setObject_forKey(Some(&NSString::from_str(s.trim())), &NSString::from_str(crate::picfiles::COMMAND)) };
+        }
+
         #[unsafe(method(pick:))]
         fn pick(&self, b: &NSPopUpButton) {
             store().setInteger_forKey(b.indexOfSelectedItem(), &NSString::from_str(PICTURES));
@@ -231,6 +239,26 @@ fn make(mtm: MainThreadMarker) -> (Retained<NSWindow>, Retained<Target>) {
     b.selectItemAtIndex(picture_folder().clamp(0, PLACES.len() as isize - 1));
     let views: [Retained<NSView>; 3] = [Retained::into_super(Retained::into_super(label)), Retained::into_super(Retained::into_super(Retained::into_super(b))), NSView::new(mtm)];
     grid.addRowWithViews(&NSArray::from_retained_slice(&views)).setTopPadding(12.0);
+    let label = NSTextField::labelWithString(ns_string!("Upload pictures with"), mtm);
+    label.setTextColor(Some(&NSColor::secondaryLabelColor()));
+    let now = store().stringForKey(&NSString::from_str(crate::picfiles::COMMAND)).unwrap_or_default();
+    let f = NSTextField::textFieldWithString(&now, mtm);
+    f.setPlaceholderString(Some(ns_string!("No command: nothing is sent")));
+    f.setToolTip(Some(ns_string!(
+        "A program and its words, such as /usr/local/bin/upload --public. It is run with the picture’s path added at the end, from a picture’s menu, after you agree to it. The https address it prints last takes the picture’s place."
+    )));
+    f.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(280.0, 22.0)));
+    f.widthAnchor().constraintEqualToConstant(280.0).setActive(true);
+    // SAFETY: the target implements the action and is kept with the window.
+    unsafe {
+        f.setTarget(Some(&target));
+        f.setAction(Some(sel!(command:)));
+    }
+    if let Some(c) = f.cell() {
+        c.setSendsActionOnEndEditing(true);
+    }
+    let views: [Retained<NSView>; 3] = [Retained::into_super(Retained::into_super(label)), Retained::into_super(Retained::into_super(f)), NSView::new(mtm)];
+    grid.addRowWithViews(&NSArray::from_retained_slice(&views)).setTopPadding(12.0);
     grid.columnAtIndex(0).setXPlacement(NSGridCellPlacement::Trailing);
     grid.setRowAlignment(NSGridRowAlignment::FirstBaseline);
     let size = grid.fittingSize();
@@ -250,6 +278,36 @@ fn make(mtm: MainThreadMarker) -> (Retained<NSWindow>, Retained<Target>) {
     }
     w.center();
     (w, target)
+}
+
+/// Types a command into the upload field of Settings and presses Return, as a person would.
+#[cfg(feature = "dev")]
+pub fn type_command(words: &str) {
+    let mtm = MainThreadMarker::new().expect("main thread");
+    show(mtm);
+    WINDOW.with_borrow(|w| {
+        let Some((w, _)) = w else { return };
+        let Some(grid) = w.contentView().and_then(|c| c.subviews().firstObject()).and_then(|g| g.downcast::<NSGridView>().ok()) else { return };
+        let row = grid.rowAtIndex(grid.numberOfRows() - 1);
+        let Some(f) = row.cellAtIndex(1).contentView().and_then(|v| v.downcast::<NSTextField>().ok()) else { return };
+        f.setStringValue(&NSString::from_str(words));
+        // SAFETY: the field's own action and target.
+        unsafe { f.sendAction_to(f.action(), f.target().as_deref()) };
+        let c = w.contentView().unwrap();
+        // SAFETY: the frame view is only read.
+        let frame = unsafe { c.superview() }.unwrap_or(c);
+        w.display();
+        let r = frame.bounds();
+        if let Some(rep) = frame.bitmapImageRepForCachingDisplayInRect(r) {
+            frame.cacheDisplayInRect_toBitmapImageRep(r, &rep);
+            // SAFETY: no properties are passed.
+            if let Some(d) = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) }
+                && let Ok(p) = std::env::var("CATCHWORD_SETTINGS_SHOT")
+            {
+                d.writeToFile_atomically(&NSString::from_str(&p), true);
+            }
+        }
+    });
 }
 
 #[cfg(test)]
