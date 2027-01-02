@@ -128,6 +128,7 @@ define_class!(
         fn will_close(&self, _n: &NSNotification) {
             if let Some(p) = self.page() {
                 crate::present::stop_if(&p);
+                crate::zoom::stop_if(&p);
                 p.last_save();
                 p.stop();
                 crate::app::closed(&p);
@@ -216,6 +217,13 @@ define_class!(
         fn copy_picture(&self, _s: Option<&AnyObject>) {
             if let Some(p) = self.page() {
                 p.picked(1);
+            }
+        }
+
+        #[unsafe(method(lookCloser:))]
+        fn look_closer(&self, _s: Option<&AnyObject>) {
+            if let Some(p) = self.page() {
+                p.look_at_chosen();
             }
         }
 
@@ -819,6 +827,7 @@ impl Host for Page {
                 i.setTag(tag);
             }
         };
+        add(&m, "Look Closely", sel!(lookCloser:), 0);
         if file.is_some() {
             add(&m, "Show in Finder", sel!(revealPicture:), 0);
             add(&m, "Copy Picture", sel!(copyPicture:), 0);
@@ -836,18 +845,25 @@ impl Host for Page {
         m
     }
 
-    fn diagram_menu(&self, lang: Rc<str>, src: Rc<str>) -> Retained<NSMenu> {
+    fn diagram_menu(&self, lang: Rc<str>, src: Rc<str>, line: usize, object: usize) -> Retained<NSMenu> {
         self.diagram.replace(Some((lang, src)));
+        self.chosen.replace(Some((None, line, object)));
         let m = NSMenu::new(self.view.mtm());
-        for (title, tag) in [("Save Diagram as SVG…", 0), ("Save Diagram as PNG…", 1)] {
+        for (title, action, tag) in [("Look Closely", sel!(lookCloser:), 0), ("Save Diagram as SVG…", sel!(saveDiagram:), 0), ("Save Diagram as PNG…", sel!(saveDiagram:), 1)] {
             // SAFETY: the delegate implements the action and lives as long as the window.
             unsafe {
-                let i = m.addItemWithTitle_action_keyEquivalent(&NSString::from_str(title), Some(sel!(saveDiagram:)), ns_string!(""));
+                let i = m.addItemWithTitle_action_keyEquivalent(&NSString::from_str(title), Some(action), ns_string!(""));
                 i.setTarget(self.delegate.borrow().as_deref().map(|d| d as &AnyObject));
                 i.setTag(tag);
             }
         }
         m
+    }
+
+    fn look_closely(&self, line: usize, object: usize) {
+        if let Some(p) = self.me.upgrade() {
+            crate::zoom::start(&p, line, object);
+        }
     }
 
     fn may_tick(&self) -> bool {
@@ -1076,6 +1092,21 @@ impl Page {
         let c = self.view.core();
         c.folder.replace(p.parent().map(Path::to_owned).unwrap_or_default());
         c.web.set(crate::app::web_allowed(&p));
+    }
+
+    /// Fills the window with the picture or diagram whose menu was opened.
+    fn look_at_chosen(&self) {
+        let chosen = self.chosen.borrow().clone();
+        if let Some((_, line, object)) = chosen {
+            self.look_closely(line, object);
+        }
+    }
+
+    /// View > Look Closely: at the one the caret is on, or the first in view.
+    pub fn look_closely_here(&self) {
+        if let Some(p) = self.me.upgrade() {
+            crate::zoom::start_here(&p);
+        }
     }
 
     fn picked(&self, a: isize) {

@@ -18,6 +18,8 @@ use std::time::SystemTime;
 /// The longest side kept in memory, in pixels: enough for a wide column on a
 /// sharp screen.
 const LARGEST: usize = 2600;
+/// The longest side read to look closely at a picture, in pixels.
+const LOOKING: f64 = 6000.0;
 /// Pixels kept before the ones not used for longest are let go.
 const KEEP: usize = 200 << 20;
 
@@ -233,8 +235,12 @@ struct Pixels(CFRetained<CGImage>);
 unsafe impl Send for Pixels {}
 
 fn pixels(s: &CGImageSource) -> Option<Pixels> {
+    pixels_to(s, LARGEST)
+}
+
+fn pixels_to(s: &CGImageSource, largest: usize) -> Option<Pixels> {
     let yes = NSNumber::new_bool(true);
-    let most = NSNumber::new_usize(LARGEST);
+    let most = NSNumber::new_usize(largest);
     // SAFETY: the keys are constants and each is given the type it takes.
     unsafe {
         let key = |k: &'static CFString| &*(k as *const CFString as *const NSString);
@@ -306,6 +312,30 @@ pub fn image(place: &Place, wait: bool) -> Option<Retained<NSImage>> {
         }
         None
     })
+}
+
+/// A picture to look closely at, and its size in points: read again from its
+/// file in its own pixels, up to `LOOKING` on the longest side, so what is
+/// small on the page has its detail. Others are as they were kept.
+pub fn large(place: &Place) -> Option<(Retained<NSImage>, NSSize)> {
+    let (state, size) = self::size(place);
+    if state != State::Ready {
+        return None;
+    }
+    if let Place::File(f) = place
+        && !shapes(place, None)
+    {
+        // SAFETY: a live address and no options.
+        let s = CFURL::from_file_path(f).and_then(|u| unsafe { CGImageSource::with_url(&u, None) })?;
+        let p = pixels_to(&s, size.width.max(size.height).min(LOOKING).ceil() as usize)?;
+        return Some((NSImage::initWithCGImage_size(NSImage::alloc(), &p.0, size), size));
+    }
+    image(place, true).map(|i| (i, size))
+}
+
+/// Made of pixels, as a photo is, and not drawn from shapes.
+pub fn raster(place: &Place) -> bool {
+    matches!(place, Place::File(_) | Place::Data(_)) && !shapes(place, None)
 }
 
 /// On the main thread, when pixels are ready or could not be read.
@@ -441,6 +471,16 @@ mod tests {
             assert!(insecure(s) && place(s, d, None).is_none(), "{s}");
         }
         assert!(!insecure("https://a.b/c.png") && !insecure("http.png") && !insecure("httpx:/a"));
+    }
+
+    #[test]
+    fn a_photo_is_pixels_and_a_drawing_is_not() {
+        assert!(raster(&Place::File("a/photo.PNG".into())));
+        assert!(raster(&Place::Data("data:image/png;base64,AA".into())));
+        assert!(!raster(&Place::File("a/drawing.svg".into())));
+        assert!(!raster(&Place::File("a/paper.pdf".into())));
+        assert!(!raster(&Place::Data("data:image/svg+xml;utf8,<svg/>".into())));
+        assert!(!raster(&Place::Web("https://example.com/a.png".into())));
     }
 
     #[test]

@@ -441,7 +441,7 @@ impl Page {
     }
 
     /// A diagram as a PNG, twice as sharp as its own points, on the paper of the light look.
-    fn diagram_png(d: &draw::Diagram) -> io::Result<Vec<u8>> {
+    pub(crate) fn diagram_png(d: &draw::Diagram) -> io::Result<Vec<u8>> {
         let size = d.size;
         // SAFETY: no planes are passed, so the bitmap makes its own.
         let rep = unsafe {

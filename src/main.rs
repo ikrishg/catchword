@@ -19,6 +19,7 @@ mod share;
 mod side;
 mod theme;
 mod window;
+mod zoom;
 
 fn main() {
     if finder::inside() {

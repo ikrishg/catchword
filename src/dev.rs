@@ -223,6 +223,10 @@ fn next(wait: f64) {
 }
 
 fn mouse(w: &NSWindow, t: NSEventType, p: NSPoint) -> Retained<NSEvent> {
+    mouse_n(w, t, p, 1)
+}
+
+fn mouse_n(w: &NSWindow, t: NSEventType, p: NSPoint, clicks: isize) -> Retained<NSEvent> {
     NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
         t,
         p,
@@ -231,7 +235,7 @@ fn mouse(w: &NSWindow, t: NSEventType, p: NSPoint) -> Retained<NSEvent> {
         w.windowNumber(),
         None,
         0,
-        1,
+        clicks,
         1.0,
     )
     .unwrap()
@@ -1369,6 +1373,43 @@ fn step(cmd: &str, rest: &str) -> f64 {
             let size = v.typingAttributes().objectForKey(unsafe { NSFontAttributeName }).and_then(|f| f.downcast::<NSFont>().ok()).map_or(0.0, |f| f.pointSize());
             println!("caret {} end={end} line y={} h={} typing font {size}", s.location, r.origin.y, r.size.height);
         }
+        "dclickat" => {
+            // A double-click at a place in the view: `dclickat 115 122`.
+            let q = v.convertPoint_toView(NSPoint::new(n()[0], n()[1]), None);
+            for clicks in [1, 2] {
+                app.postEvent_atStart(&mouse_n(w, NSEventType::LeftMouseUp, q, clicks), false);
+                v.mouseDown(&mouse_n(w, NSEventType::LeftMouseDown, q, clicks));
+            }
+        }
+        "menuitem" => {
+            // Chooses a menu item of the bar by its title, `View/Look Closely`, if the menu says it is enabled.
+            let mut at = app.mainMenu().unwrap();
+            let names: Vec<&str> = rest.split('/').collect();
+            for (k, name) in names.iter().enumerate() {
+                at.update();
+                let Some(i) = at.itemWithTitle(&NSString::from_str(name)) else { panic!("no menu item {name}") };
+                if k + 1 == names.len() {
+                    println!("{rest}: enabled={}", i.isEnabled());
+                    if i.isEnabled() {
+                        at.performActionForItemAtIndex(at.indexOfItem(&i));
+                    }
+                } else {
+                    at = i.submenu().unwrap();
+                }
+            }
+        }
+        "lookdrag" => crate::zoom::drag_event(rest),
+        "lookdclick" => crate::zoom::double_click(rest),
+        "lookstate" => println!("{}", crate::zoom::said()),
+        "lookhere" => p.look_closely_here(),
+        "lookkey" => crate::zoom::key_event(rest),
+        "lookwheel" => crate::zoom::wheel_event(rest),
+        "lookpinch" => crate::zoom::pinch(n()[0]),
+        "lookpress" => println!("pressed {rest}: {}", crate::zoom::press(rest)),
+        "lookboard" => println!("{}", crate::zoom::board_said()),
+        "lookcopy" => println!("copied {}", crate::zoom::copy_said()),
+        "looksave" => println!("save {}", crate::zoom::save_said(rest)),
+        "lookpreview" => println!("preview {}", crate::zoom::preview_said(rest == "open")),
         "drawn" => {
             // Where the caret is drawn, as the text system last asked. The window must be the
             // key one, so `activate` first: a window of an app that is not active draws no caret.
