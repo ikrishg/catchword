@@ -15,8 +15,11 @@ pub fn address(pasted: &str) -> Result<String, String> {
         return Err("That is not a web address.".into());
     };
     let lower = with.to_ascii_lowercase();
-    if !(lower.starts_with("https://") || lower.starts_with("http://")) {
-        return Err("Only http and https addresses can be opened.".into());
+    if lower.starts_with("http://") {
+        return Err("Only https addresses are fetched.".into());
+    }
+    if !lower.starts_with("https://") {
+        return Err("Only https addresses can be opened.".into());
     }
     let rest = with.split_once("://").map(|(_, r)| r).unwrap_or("");
     if rest.is_empty() || rest.starts_with('/') {
@@ -118,7 +121,8 @@ mod tests {
     #[test]
     fn another_https_address_stays() {
         assert_eq!(address("https://example.com/notes.md").unwrap(), "https://example.com/notes.md");
-        assert_eq!(address("http://127.0.0.1:9/note.md").unwrap(), "http://127.0.0.1:9/note.md");
+        assert_eq!(address("http://127.0.0.1:9/note.md").unwrap_err(), "Only https addresses are fetched.");
+        assert_eq!(address("HTTP://example.com/a.md").unwrap_err(), "Only https addresses are fetched.");
     }
 
     #[test]
