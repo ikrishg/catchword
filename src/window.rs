@@ -44,6 +44,8 @@ pub struct Page {
     share: Retained<NSButton>,
     /// The headings, as a popover from the outline button.
     popover: RefCell<Option<Retained<NSView>>>,
+    /// The files listed in the popover of links to this one.
+    backs: RefCell<Vec<catchword::wiki::Back>>,
     /// Highlights, notes and bookmarks of this file. Kept on this Mac.
     pub(crate) marks: RefCell<catchword::marks::Kept>,
     /// Find, as a small overlay in the top right.
@@ -295,6 +297,19 @@ define_class!(
             if let Some(p) = self.page() {
                 p.hide_outline();
                 p.go_place(b.tag() as usize);
+            }
+        }
+
+        #[unsafe(method(goBacklink:))]
+        fn go_backlink(&self, s: Option<&AnyObject>) {
+            let Some(b) = s.and_then(|s| s.downcast_ref::<NSButton>()) else { return };
+            let Some(p) = self.page() else { return };
+            p.hide_outline();
+            let Some(back) = p.backs.borrow().get(b.tag().max(0) as usize).cloned() else { return };
+            crate::app::open(&back.file);
+            let real = std::fs::canonicalize(&back.file).unwrap_or(back.file);
+            if let Some(q) = crate::app::pages().into_iter().find(|q| q.path() == real) {
+                q.go_place(back.at);
             }
         }
 
@@ -788,14 +803,16 @@ impl Host for Page {
     }
 
     fn follow(&self, link: &str) {
-        use catchword::link::{Target, look_with, target};
+        use catchword::link::{Target, look_with, target_in};
         let dir = self.path().parent().unwrap_or(Path::new("/")).to_path_buf();
         let home = PathBuf::from(NSHomeDirectory().to_string());
         let ws = NSWorkspace::sharedWorkspace();
         // Aliases are followed as the Mac would follow them on opening, and
         // the Mac says which folders are apps and other packages.
         let seen = |p: &Path| look_with(p, resolve_alias, |d| ws.isFilePackageAtPath(&NSString::from_str(&d.to_string_lossy())));
-        let to = target(link, &dir, &home, seen);
+        // A name in double brackets is looked for in the notes of the folder, listed afresh.
+        let notes = catchword::wiki::dest(link).and_then(|_| crate::app::wiki_scope(&dir, true));
+        let to = target_in(link, &dir, &home, seen, notes.as_deref());
         if cfg!(feature = "dev") {
             // A test build says where the link leads and opens nothing, but goes
             // to a place in this file, which touches nothing outside it.
@@ -838,6 +855,7 @@ impl Host for Page {
                 self.note(&format!("“{name}” isn’t there. The link leads to it in {place}."));
             }
             Target::Refused => self.note("That link can’t be opened."),
+            Target::NoFolder => self.note("A name in double brackets leads to a note in this file’s folder. Save the file in a folder first."),
         }
     }
 
@@ -1307,6 +1325,7 @@ impl Page {
                 outline,
                 share,
                 popover: RefCell::new(None),
+                backs: RefCell::new(Vec::new()),
                 marks: RefCell::new(catchword::marks::Kept { dev: 0, ino: 0, path: String::new(), marks: Vec::new() }),
                 find: FindBar::new(mtm, me.clone()),
                 title,
@@ -1592,11 +1611,17 @@ impl Page {
         }
         self.look();
         self.save();
+        let old = self.path();
+        // What links to this file by its name is found before the name goes.
+        let fixes = if !self.is_draft() && to.parent() == old.parent() { crate::relink::plan(&old, to) } else { Vec::new() };
         // The watcher would take the move for someone else's.
         self.watch.borrow_mut().take();
         let r = self.doc.borrow_mut().move_to(to);
         match r {
-            Ok(()) => self.renamed(),
+            Ok(()) => {
+                self.renamed();
+                crate::relink::ask(&old, &self.path(), fixes);
+            }
             Err(e) => {
                 self.start_watch();
                 let why = if e.kind() == std::io::ErrorKind::AlreadyExists { "A file with that name is already there".into() } else { reason(&e) };
@@ -3035,13 +3060,14 @@ impl Page {
     /// The links in this file that lead nowhere, as a popover: nothing is
     /// fetched, so a web address is never among them.
     pub fn broken_links(&self) -> Vec<catchword::link::Broken> {
-        use catchword::link::{broken, look_with};
+        use catchword::link::{broken_in, look_with};
         let dir = self.path().parent().unwrap_or(Path::new("/")).to_path_buf();
+        let notes = crate::app::wiki_scope(&dir, true);
         let home = PathBuf::from(NSHomeDirectory().to_string());
         let ws = NSWorkspace::sharedWorkspace();
         let seen = |p: &Path| look_with(p, resolve_alias, |d| ws.isFilePackageAtPath(&NSString::from_str(&d.to_string_lossy())));
         let read = |f: &Path| std::fs::read_to_string(f).ok();
-        broken(&self.view.whole().whole(), &dir, &home, &seen, &read)
+        broken_in(&self.view.whole().whole(), &dir, &home, &seen, &read, notes.as_deref())
     }
 
     pub fn show_broken(&self) {
@@ -3061,28 +3087,32 @@ impl Page {
             self.note("No link in this file leads nowhere.");
             return;
         }
+        let rows: Vec<(String, isize)> = list.iter().map(|k| (format!("Line {}: {}\n{}", k.line, k.words.chars().take(30).collect::<String>(), k.why), k.at as isize)).collect();
+        self.show_rows(&rows, sel!(goBroken:));
+    }
+
+    /// Rows of two lines in a popover, each a button that does `action` with the number beside it as its tag.
+    fn show_rows(&self, rows: &[(String, isize)], action: objc2::runtime::Sel) {
         let mtm = self.view.mtm();
         let row = 40.0;
         let wide = 360.0;
-        let doc_h = list.len() as f64 * row + 12.0;
+        let doc_h = rows.len() as f64 * row + 12.0;
         let tall = doc_h.min(320.0);
         let doc = NSView::initWithFrame(NSView::alloc(mtm), NSRect::new(NSPoint::ZERO, NSSize::new(wide, doc_h)));
         let d = self.delegate.borrow();
         let c = colors();
-        for (i, k) in list.iter().enumerate() {
-            let words: String = k.words.chars().take(30).collect();
-            let t = format!("Line {}: {}\n{}", k.line, words, k.why);
+        for (i, (t, tag)) in rows.iter().enumerate() {
             // SAFETY: the target and action are set below, before the button can be pressed.
-            let b = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str(&t), None, None, mtm) };
+            let b = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str(t), None, None, mtm) };
             b.setBordered(false);
             b.setAlignment(NSTextAlignment::Left);
             b.setFont(Some(&font(12.0, TEXT)));
             b.setContentTintColor(Some(&c.ink));
-            b.setTag(k.at as isize);
+            b.setTag(*tag);
             // SAFETY: the delegate implements the action and lives as long as the page.
             unsafe {
                 b.setTarget(d.as_deref().map(|d| -> &AnyObject { d }));
-                b.setAction(Some(sel!(goBroken:)));
+                b.setAction(Some(action));
             }
             let y = doc_h - 6.0 - (i as f64 + 1.0) * row;
             b.setFrame(NSRect::new(NSPoint::new(8.0, y), NSSize::new(wide - 16.0, row)));
@@ -3100,6 +3130,51 @@ impl Page {
         scroll.setFrame(NSRect::new(NSPoint::new((b.size.width - wide - 10.0).max(8.0), (b.size.height - tall - 8.0).max(8.0)), NSSize::new(wide, tall)));
         all.addSubview(&scroll);
         self.popover.replace(Some(scroll.into_super()));
+    }
+
+    /// The files that link to this one, by a name in double brackets or by an
+    /// ordinary link, as a popover. A file is only read, never changed.
+    pub fn links_here(&self) -> Vec<catchword::wiki::Back> {
+        let me = self.path();
+        let dir = me.parent().unwrap_or(Path::new("/")).to_path_buf();
+        let Some(scope) = crate::app::wiki_scope(&dir, true) else { return Vec::new() };
+        let home = PathBuf::from(NSHomeDirectory().to_string());
+        let read = |f: &Path| std::fs::metadata(f).ok().filter(|m| m.len() < 8 << 20).and_then(|_| std::fs::read_to_string(f).ok());
+        catchword::wiki::backlinks(&me, &scope, &home, &read)
+    }
+
+    pub fn show_backlinks(&self) {
+        if self.focus.get() {
+            return;
+        }
+        if self.popover.borrow().is_some() {
+            self.hide_outline();
+        }
+        if self.is_draft() || crate::app::wiki_scope(self.path().parent().unwrap_or(Path::new("/")), false).is_none() {
+            self.note("Links to a file are found among the files of its folder. Save the file in a folder first, and turn on Links by name in Settings.");
+            return;
+        }
+        let list = self.links_here();
+        if cfg!(feature = "dev") {
+            for b in &list {
+                println!("links here {} line {} at {}: {}", b.file.display(), b.line, b.at, b.words);
+            }
+        }
+        if list.is_empty() {
+            self.note("No other file in this folder links to this one.");
+            return;
+        }
+        let root = crate::app::wiki_scope(self.path().parent().unwrap_or(Path::new("/")), false).map(|s| s.root.clone()).unwrap_or_default();
+        let rows: Vec<(String, isize)> = list
+            .iter()
+            .enumerate()
+            .map(|(i, b)| {
+                let file = b.file.strip_prefix(&root).unwrap_or(&b.file).to_string_lossy().into_owned();
+                (format!("{file}, line {}\n{}", b.line, b.words.chars().take(48).collect::<String>()), i as isize)
+            })
+            .collect();
+        self.backs.replace(list);
+        self.show_rows(&rows, sel!(goBacklink:));
     }
 
     /// The headings, as a popover. The button toggles it; Go to Heading
@@ -3182,6 +3257,17 @@ impl Page {
             self.read_mode.get(),
             self.view.isEditable()
         )
+    }
+
+    /// Clicks a row of the list in the popover, as a click would: the row whose button has this number.
+    #[cfg(feature = "dev")]
+    pub fn click_row(&self, tag: isize) {
+        let rows = self.popover.borrow().as_ref().and_then(|p| p.downcast_ref::<NSScrollView>().and_then(|s| s.documentView())).map(|d| d.subviews());
+        match rows.and_then(|r| r.iter().find_map(|v| v.downcast::<NSButton>().ok().filter(|b| b.tag() == tag))) {
+            // SAFETY: the same as a click.
+            Some(b) => unsafe { b.performClick(None) },
+            None => println!("no row {tag}"),
+        }
     }
 
     #[cfg(feature = "dev")]

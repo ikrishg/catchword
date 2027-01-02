@@ -318,6 +318,15 @@ fn step(cmd: &str, rest: &str) -> f64 {
             crate::fromweb::open_pasted(rest);
             return 0.1;
         }
+        // Answers the ask to correct the links to a renamed note, or takes its picture.
+        "relink" => {
+            crate::relink::answer(rest == "yes");
+            return 0.3;
+        }
+        "relinkshot" => {
+            crate::relink::shot(rest);
+            return 0.05;
+        }
         "agree" => {
             crate::fromweb::answer(true);
             return 0.2;
@@ -1003,6 +1012,9 @@ fn step(cmd: &str, rest: &str) -> f64 {
             println!("axset chosen {:?} of {} agrees={}", v.chosen(), v.units(), v.agrees());
         }
         "brokenlinks" => p.show_broken(),
+        // The files that link to this one, as the menu lists them.
+        "linkshere" => p.show_backlinks(),
+        "clickrow" => p.click_row(n()[0] as isize),
         "gobroken" => p.go_place(n()[0] as usize),
         "headinglink" => {
             println!("heading link {:?}", v.heading_link());

@@ -6,10 +6,11 @@ use crate::settings::on;
 use catchword::edit::{Change, Cmd, List, run, styled_at, verbatim};
 use catchword::markdown::*;
 use objc2::rc::Retained;
-use objc2::sel;
+use objc2::{DefinedClass, sel};
 use objc2_app_kit::*;
 use objc2_foundation::*;
 use std::ops::Range;
+use std::rc::Rc;
 
 use NSEventModifierFlags as M;
 
@@ -19,6 +20,17 @@ const CO: M = M::Command.union(M::Option);
 const CC: M = M::Command.union(M::Control);
 const COC: M = CC.union(M::Option);
 const NONE: M = M::empty();
+
+/// What is being completed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Completing {
+    Language,
+    Emoji,
+    /// The name of a note in `[[double brackets]]`.
+    Note,
+    /// A heading of a note, after its name and `#`.
+    Heading,
+}
 
 type Item = (&'static str, &'static str, M, Cmd);
 
@@ -416,35 +428,113 @@ impl TextView {
         p.starts.get(p.line_at(at)).copied().unwrap_or(0)
     }
 
-    // Completion of emoji names and of languages after ```.
+    // Completion of emoji names, of languages after ```, and of notes and their headings in [[double brackets]].
 
-    /// What is being written, and where it starts.
-    pub fn completing(&self) -> Option<(NSRange, bool)> {
+    /// The notes a name in double brackets may lead to from this file, if it may lead anywhere.
+    fn wiki_notes(&self) -> Option<Rc<catchword::wiki::Scope>> {
+        crate::app::wiki_scope(&self.ivars().folder.borrow(), false)
+    }
+
+    /// The name and the heading written so far in the double brackets the caret is in.
+    fn wiki_typing(&self) -> Option<(String, Option<String>)> {
         let s = self.selected();
         if s.length > 0 {
             return None;
+        }
+        let t = self.slice(self.line_start(s.location)..s.location);
+        let after = &t[t.rfind("[[")? + 2..];
+        if after.contains([']', '[', '|']) || self.in_code(s.location) || self.wiki_notes().is_none() {
+            return None;
+        }
+        Some(match after.split_once('#') {
+            Some((note, heading)) => (note.to_owned(), Some(heading.to_owned())),
+            None => (after.to_owned(), None),
+        })
+    }
+
+    /// What is being written, and where it starts.
+    pub fn completing(&self) -> Option<(NSRange, Completing)> {
+        let s = self.selected();
+        if s.length > 0 {
+            return None;
+        }
+        if let Some((note, heading)) = self.wiki_typing() {
+            let typed = heading.as_deref().unwrap_or(&note).encode_utf16().count();
+            return Some((NSRange::new(s.location - typed, typed), if heading.is_some() { Completing::Heading } else { Completing::Note }));
         }
         let line = self.line_start(s.location);
         let t = self.slice(line..s.location);
         if let Some(l) = t.trim_start().strip_prefix("```") {
             let known = l.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '#' | '-'));
-            return (!l.is_empty() && known).then(|| (NSRange::new(s.location - l.len(), l.len()), false));
+            return (!l.is_empty() && known).then(|| (NSRange::new(s.location - l.len(), l.len()), Completing::Language));
         }
         let i = t.rfind(':')?;
         let name = &t[i + 1..];
         let ok = name.len() > 1 && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '+' | '-')) && name.starts_with(|c: char| c.is_ascii_alphabetic());
         let free = t[..i].chars().next_back().is_none_or(|c| !c.is_alphanumeric() && c != ':');
-        (ok && free && on("Emoji") && !self.in_code(s.location)).then(|| (NSRange::new(s.location - name.len() - 1, name.len() + 1), true))
+        (ok && free && on("Emoji") && !self.in_code(s.location)).then(|| (NSRange::new(s.location - name.len() - 1, name.len() + 1), Completing::Emoji))
+    }
+
+    /// The names of notes that hold what was typed, those that start with it first.
+    fn note_names(&self, typed: &str) -> Vec<String> {
+        let Some(scope) = self.wiki_notes() else { return Vec::new() };
+        let want = typed.trim().to_lowercase();
+        let stem = |p: &std::path::Path| p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let mut v: Vec<(bool, usize, String)> = scope
+            .notes
+            .iter()
+            .filter_map(|p| {
+                let rel = p.strip_prefix(&scope.root).unwrap_or(p).with_extension("").to_string_lossy().into_owned();
+                // Two notes of one name are told apart by the folder.
+                let name = if scope.notes.iter().filter(|o| stem(o).eq_ignore_ascii_case(&stem(p))).count() > 1 { rel } else { stem(p) };
+                let low = name.to_lowercase();
+                low.contains(&want).then(|| (!low.starts_with(&want), name.len(), name))
+            })
+            .collect();
+        v.sort();
+        v.dedup();
+        v.into_iter().map(|x| x.2).take(12).collect()
+    }
+
+    /// The headings of the note a name leads to that hold what was typed.
+    fn note_headings(&self, note: &str, typed: &str) -> Vec<String> {
+        let Some(scope) = self.wiki_notes() else { return Vec::new() };
+        let Some(file) = catchword::wiki::find(note.trim(), &self.ivars().folder.borrow(), &scope) else { return Vec::new() };
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        if std::fs::File::open(file).ok().and_then(|f| f.take(512 * 1024).read_to_end(&mut bytes).ok()).is_none() {
+            return Vec::new();
+        }
+        let want = typed.trim().to_lowercase();
+        let text = String::from_utf8_lossy(&bytes);
+        let mut v: Vec<(bool, usize, String)> = catchword::markdown::parse(&text)
+            .headings
+            .into_iter()
+            .map(|h| h.text)
+            .filter(|h| !h.contains([']', '|', '#']) && h.to_lowercase().contains(&want))
+            .map(|h| (!h.to_lowercase().starts_with(&want), h.len(), h))
+            .collect();
+        v.sort();
+        v.dedup();
+        v.into_iter().map(|x| x.2).take(12).collect()
     }
 
     pub fn completions(&self) -> Vec<String> {
-        let Some((r, emoji)) = self.completing() else { return Vec::new() };
+        let Some((r, kind)) = self.completing() else { return Vec::new() };
         let t = self.slice(r.location..r.location + r.length).to_ascii_lowercase();
-        if !emoji {
-            let mut v: Vec<String> = catchword::code::names().filter(|n| n.starts_with(&t) && *n != t).map(str::to_owned).collect();
-            v.sort();
-            v.dedup();
-            return v;
+        match kind {
+            Completing::Note => return self.note_names(&self.slice(r.location..r.location + r.length)),
+            Completing::Heading => {
+                let note = self.wiki_typing().map(|x| x.0).unwrap_or_default();
+                return self.note_headings(&note, &self.slice(r.location..r.location + r.length));
+            }
+            Completing::Language => {
+                let mut v: Vec<String> = catchword::code::names().filter(|n| n.starts_with(&t) && *n != t).map(str::to_owned).collect();
+                v.sort();
+                v.dedup();
+                return v;
+            }
+            Completing::Emoji => {}
         }
         let name = t.trim_start_matches(':');
         let mut v: Vec<(usize, String)> =
@@ -454,8 +544,8 @@ impl TextView {
     }
 
     pub fn take_completion(&self, word: &str) {
-        let Some((r, emoji)) = self.completing() else { return };
-        let new = if emoji { word.rfind(':').map_or(word, |i| &word[..=i]) } else { word };
+        let Some((r, kind)) = self.completing() else { return };
+        let new = if kind == Completing::Emoji { word.rfind(':').map_or(word, |i| &word[..=i]) } else { word };
         self.edit(r, new, Some("Completion"));
     }
 

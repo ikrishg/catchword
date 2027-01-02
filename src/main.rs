@@ -13,6 +13,7 @@ mod picfiles;
 mod pictures;
 mod present;
 mod quick;
+mod relink;
 mod search;
 mod seek;
 mod settings;

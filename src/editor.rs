@@ -5017,6 +5017,12 @@ impl TextView {
         for (i, l) in p.lines.iter().enumerate() {
             for r in &l.runs {
                 let Some(link) = &r.link else { continue };
+                // A name in double brackets leads to another file, which a page cannot carry; only a heading of this one is a link there.
+                let link: Rc<str> = match catchword::wiki::dest(link).map(catchword::wiki::split) {
+                    Some(("", h)) if !h.is_empty() => format!("#{}", catchword::html::slug(h)).into(),
+                    Some(_) => continue,
+                    None => link.clone(),
+                };
                 // SAFETY: a null range pointer is allowed.
                 let g = unsafe { lm.glyphRangeForCharacterRange_actualCharacterRange(NSRange::new(p.starts[i] + r.range.start, r.range.len()), std::ptr::null_mut()) };
                 let (sink, link) = (out.clone(), link.clone());
@@ -6036,7 +6042,7 @@ impl TextView {
     /// fetched: a web address is shown as it is written, and the start of a
     /// heading or a file is read from this Mac.
     fn link_peek(&self, p: &Parsed, i: usize, rel: usize) -> Option<Peek> {
-        use catchword::link::{Target, look, target};
+        use catchword::link::{Target, look, target_in};
         let core = self.ivars();
         let l = p.lines.get(i)?;
         let run = l.runs.iter().find(|r| r.range.contains(&rel) && r.flags & IMAGE == 0)?;
@@ -6054,7 +6060,8 @@ impl TextView {
         }
         let dir = core.folder.borrow().clone();
         let home = std::path::PathBuf::from(NSHomeDirectory().to_string());
-        let to = target(&link, &dir, &home, look);
+        let notes = catchword::wiki::dest(&link).and_then(|_| crate::app::wiki_scope(&dir, false));
+        let to = target_in(&link, &dir, &home, look, notes.as_deref());
         let tilde = |p: &std::path::Path| {
             let h = home.to_string_lossy();
             let s = p.to_string_lossy();

@@ -49,6 +49,7 @@ const GROUPS: &[(&str, &[Switch])] = &[
             switch("InlineNotes", "Notes in the line: ^[like this]", true).about("Notes in the line"),
             switch("Comments", "Comments: %% not shown in export %%", true).about("Comments"),
             switch("FoldCallouts", "Callouts that fold: > [!NOTE]-", true).about("Callouts that fold"),
+            switch("Wiki", "Links by name: [[Note]], [[Note#Heading]], [[Note|words]]", true).about("Wiki links"),
         ],
     ),
     ("Opening", &[switch("RememberPlace", "Open each file where you left it", true)]),
@@ -128,6 +129,7 @@ pub fn extras() -> catchword::markdown::Extras {
         notes: on("InlineNotes"),
         comments: on("Comments"),
         callouts: on("FoldCallouts"),
+        wiki: on("Wiki"),
     }
 }
 
@@ -323,7 +325,7 @@ mod tests {
             }
         }
         // Every switch of the reader has its section.
-        for key in ["Emoji", "Maths", "Highlight", "Scripts", "Definitions", "Abbreviations", "InlineNotes", "Comments", "FoldCallouts", NUMBERS, SCROLL, FORMULA_NUMBERS] {
+        for key in ["Emoji", "Maths", "Highlight", "Scripts", "Definitions", "Abbreviations", "InlineNotes", "Comments", "FoldCallouts", "Wiki", NUMBERS, SCROLL, FORMULA_NUMBERS] {
             assert!(all().find(|s| s.key == key).is_some_and(|s| s.about.is_some()), "{key} has no section");
         }
     }

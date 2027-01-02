@@ -262,6 +262,34 @@ pub fn folder() -> Option<PathBuf> {
     })
 }
 
+thread_local! {
+    /// The notes found for names in double brackets, kept for a few seconds so that pointing at links and typing do not list the folder each time.
+    static NOTES: RefCell<Option<(PathBuf, std::time::Instant, Rc<catchword::wiki::Scope>)>> = const { RefCell::new(None) };
+}
+
+/// The notes a name in double brackets may lead to from a file in `dir`: those
+/// under the folder chosen with Open Folder when the file is inside it, else
+/// under the file's own folder. `None` when the switch is off, and for a file
+/// with no name yet, which is in no folder. `fresh` lists the folder again.
+pub fn wiki_scope(dir: &Path, fresh: bool) -> Option<Rc<catchword::wiki::Scope>> {
+    if !crate::settings::on("Wiki") || dir == drafts() || std::fs::canonicalize(drafts()).is_ok_and(|d| d == dir) {
+        return None;
+    }
+    let chosen = settings().stringForKey(ns_string!("Folder")).map(|s| PathBuf::from(s.to_string())).and_then(|p| std::fs::canonicalize(p).ok());
+    let root = catchword::wiki::root_for(dir, chosen.as_deref());
+    let held = NOTES.with_borrow(|n| n.as_ref().filter(|(r, at, _)| *r == root && !fresh && at.elapsed().as_secs() < 5).map(|n| n.2.clone()));
+    held.or_else(|| {
+        let scope = Rc::new(catchword::wiki::scope(&root));
+        NOTES.set(Some((root, std::time::Instant::now(), scope.clone())));
+        Some(scope)
+    })
+}
+
+/// Forgets the notes that were found, after a file was made, renamed or moved.
+pub fn forget_notes() {
+    NOTES.set(None);
+}
+
 pub fn recent() -> Vec<PathBuf> {
     let c = NSDocumentController::sharedDocumentController(mtm());
     c.recentDocumentURLs().iter().filter_map(|u| u.path()).map(|p| PathBuf::from(p.to_string())).filter(|p| p.is_file()).collect()
@@ -328,8 +356,11 @@ pub fn rename(path: &Path) {
     if path.is_dir() && pages().iter().any(|p| p.path().starts_with(&real)) {
         return alert("Files in that folder are open.", "Close them first.");
     }
-    if let Err(e) = catchword::doc::move_file(path, &path.with_file_name(name)) {
-        alert("It can’t be renamed.", &format!("{}.", explain(&e)));
+    let to = path.with_file_name(&name);
+    let fixes = crate::relink::plan(&real, &real.with_file_name(&name));
+    match catchword::doc::move_file(path, &to) {
+        Ok(()) => crate::relink::ask(&real, &real.with_file_name(&name), fixes),
+        Err(e) => alert("It can’t be renamed.", &format!("{}.", explain(&e))),
     }
 }
 
@@ -1209,6 +1240,14 @@ define_class!(
             }
         }
 
+        /// Find > Links to This File…, the files that link to the front file.
+        #[unsafe(method(linksHere:))]
+        fn links_here_menu(&self, _s: Option<&AnyObject>) {
+            if let Some(p) = front() {
+                p.show_backlinks();
+            }
+        }
+
         /// View > Show Changes: the tag says what the page is compared with.
         #[unsafe(method(showChanges:))]
         fn show_changes(&self, s: &NSMenuItem) {
@@ -1358,6 +1397,7 @@ define_class!(
                     p.is_some()
                 }
                 Some(a) if [sel!(renameFile:), sel!(moveFile:), sel!(duplicateFile:)].contains(&a) => front().is_some_and(|p| !p.is_draft()),
+                Some(a) if a == sel!(linksHere:) => front().is_some_and(|p| !p.is_draft() && crate::settings::on("Wiki")),
                 Some(a)
                     if [sel!(outline:), sel!(countWords:), sel!(saveNow:), sel!(saveAs:), sel!(addPicture:), sel!(printFile:), sel!(closeAllTabs:), sel!(showInFinder:)].contains(&a) =>
                 {
@@ -1544,6 +1584,7 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
     line(&fm);
     add(&fm, "Search in Folder…", sel!(sideSearch:), "F");
     add(&fm, "Broken Links…", sel!(brokenLinks:), "");
+    add(&fm, "Links to This File…", sel!(linksHere:), "");
     m.addItem(&fi);
     let (si, sm) = menu("Spelling");
     add(&sm, "Check Spelling While Typing", sel!(toggleContinuousSpellChecking:), "");
