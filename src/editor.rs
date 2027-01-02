@@ -247,6 +247,8 @@ pub struct Core {
     pub reader: RefCell<Vec<(usize, usize)>>,
     /// Where the page differs from an earlier copy: whole-file UTF-16 ranges, drawn only.
     pub changes: RefCell<Rc<Vec<catchword::changes::Change>>>,
+    /// The text changed since they were found: they are not drawn until found again.
+    changes_stale: Cell<bool>,
     /// A tick in reading mode is allowed to change the one character.
     tick_ok: Cell<bool>,
     /// Laid out for print, without the window's margins.
@@ -864,7 +866,7 @@ impl Core {
     /// the text.
     fn make_room(&self, st: &NSTextStorage, p: &Parsed, i: usize) {
         let list = self.changes.borrow().clone();
-        if list.is_empty() || self.source.get() {
+        if list.is_empty() || self.source.get() || self.changes_stale.get() {
             return;
         }
         let unit = self.here.borrow().unit;
@@ -2377,7 +2379,7 @@ impl Layout {
     fn draw_changes(&self, glyphs: NSRange, o: NSPoint) {
         let core = self.ivars();
         let list = core.changes.borrow().clone();
-        if list.is_empty() || glyphs.length == 0 || core.paper.get() {
+        if list.is_empty() || glyphs.length == 0 || core.paper.get() || core.changes_stale.get() {
             return;
         }
         let from = core.here.borrow().unit;
@@ -4869,11 +4871,12 @@ impl TextView {
         self.ivars()
     }
 
-    /// Ranges of highlights, notes and bookmarks, in the whole file.
     /// Shows where the page differs from an earlier copy, or nothing for `None`.
     /// Only the look of the lines they touch is made again.
     pub fn set_changes(&self, list: Vec<catchword::changes::Change>) {
         let core = self.ivars();
+        // The old places are not where they were after an edit: every line is made again.
+        let stale = core.changes_stale.replace(false);
         let old = core.changes.replace(Rc::new(list));
         let (p, unit) = (core.parsed(), core.here.borrow().unit);
         let n = self.storage().length();
@@ -4884,10 +4887,19 @@ impl TextView {
                 lines.extend(p.line_at(a.saturating_sub(1))..=p.line_at(z));
             }
         }
-        self.style_some(&p, |i| lines.contains(&i));
+        self.style_some(&p, |i| stale || lines.contains(&i));
         self.setNeedsDisplay(true);
     }
 
+    /// The text changed and the changes have not been found again yet.
+    pub fn mark_changes_stale(&self) {
+        let core = self.ivars();
+        if !core.changes_stale.replace(true) && !core.changes.borrow().is_empty() {
+            self.setNeedsDisplay(true);
+        }
+    }
+
+    /// Ranges of highlights, notes and bookmarks, in the whole file.
     pub fn set_reader(&self, ranges: Vec<(usize, usize)>) {
         self.ivars().reader.replace(ranges);
         self.setNeedsDisplay(true);

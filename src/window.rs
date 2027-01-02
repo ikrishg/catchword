@@ -90,6 +90,8 @@ pub struct Page {
     reading: Cell<bool>,
     note_timer: RefCell<Option<Retained<NSTimer>>>,
     look_timer: RefCell<Option<Retained<NSTimer>>>,
+    /// Finds the changes again shortly after the last key, in a large file.
+    changes_timer: RefCell<Option<Retained<NSTimer>>>,
     next: Cell<Option<usize>>,
     kept: Cell<Option<u64>>,
     /// The picture whose menu is open: its file, line and number there.
@@ -1268,6 +1270,7 @@ impl Page {
                 reading: Cell::new(false),
                 note_timer: RefCell::new(None),
                 look_timer: RefCell::new(None),
+                changes_timer: RefCell::new(None),
                 id: crate::app::next_id(),
                 next: Cell::new(None),
                 kept: Cell::new(None),
@@ -1607,7 +1610,7 @@ impl Page {
 
     fn stop(&self) {
         self.watch.borrow_mut().take();
-        for t in [&self.timer, &self.note_timer, &self.look_timer] {
+        for t in [&self.timer, &self.note_timer, &self.look_timer, &self.changes_timer] {
             if let Some(t) = t.borrow_mut().take() {
                 t.invalidate();
             }
@@ -1935,8 +1938,39 @@ impl Page {
         self.view.core().changes.borrow().len()
     }
 
-    /// After an edit or a change from another program.
+    /// After an edit or a change from another program. In a large file the
+    /// comparison takes longer than a key should, so it waits for a pause in
+    /// the typing; until then the marks are not drawn, for they could be in the
+    /// wrong place.
     fn show_changes_again(&self) {
+        if self.compare.borrow().is_none() {
+            return;
+        }
+        if self.view.units() < LARGE_COMPARE {
+            self.find_changes();
+            return;
+        }
+        self.view.mark_changes_stale();
+        let me = self.me.clone();
+        if let Some(t) = self.changes_timer.borrow_mut().replace(later(0.25, move || {
+            if let Some(p) = me.upgrade() {
+                p.changes_timer.borrow_mut().take();
+                p.find_changes();
+            }
+        })) {
+            t.invalidate();
+        }
+    }
+
+    /// A comparison that is waiting for a pause is made now.
+    fn settle_changes(&self) {
+        if let Some(t) = self.changes_timer.borrow_mut().take() {
+            t.invalidate();
+            self.find_changes();
+        }
+    }
+
+    fn find_changes(&self) {
         let Some((_, was)) = self.compare.borrow().clone() else { return };
         let now = self.view.whole().whole();
         self.view.set_changes(catchword::changes::between(&was, &now));
@@ -1945,6 +1979,7 @@ impl Page {
     /// Goes to the next change, or the one before, and selects it. It goes
     /// round to the other end when there is none further on.
     pub fn go_change(&self, forward: bool) {
+        self.settle_changes();
         let list = self.view.core().changes.borrow().clone();
         if list.is_empty() {
             self.note(if self.compare.borrow().is_some() { "No changes." } else { "Changes are not shown. View > Show Changes." });
@@ -1967,6 +2002,7 @@ impl Page {
     /// Puts the words of an earlier copy back where the change is that the
     /// cursor is in or the selection is. It is one step to undo.
     pub fn take_back_change(&self) {
+        self.settle_changes();
         let list = self.view.core().changes.borrow().clone();
         let sel = self.view.chosen();
         let Some(c) = list.iter().find(|c| c.now.start <= sel.start && sel.end <= c.now.end).cloned() else {
@@ -3253,6 +3289,9 @@ mod tests {
         assert!(!standing_foot("Counting…"));
     }
 }
+
+/// Longer than this (UTF-16 units), the changes are found after a pause in typing, not at each key.
+const LARGE_COMPARE: usize = 60_000;
 
 /// The file as the last Git commit has it. It asks `xcode-select` first, so the
 /// Mac's offer to install developer tools never opens, and it uses no network.
