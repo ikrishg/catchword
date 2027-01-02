@@ -11,10 +11,19 @@ pub struct Switch {
     pub key: &'static str,
     title: &'static str,
     on: bool,
+    /// The section of the Markdown Sample that shows what it does, if it is a kind of Markdown.
+    about: Option<&'static str>,
 }
 
 const fn switch(key: &'static str, title: &'static str, on: bool) -> Switch {
-    Switch { key, title, on }
+    Switch { key, title, on, about: None }
+}
+
+impl Switch {
+    const fn about(mut self, section: &'static str) -> Switch {
+        self.about = Some(section);
+        self
+    }
 }
 
 /// A choice of one, kept as its number.
@@ -29,22 +38,22 @@ pub fn picture_folder() -> isize {
 const GROUPS: &[(&str, &[Switch])] = &[
     ("Writing", &[switch("Pairs", "Close brackets and quotes", true), switch("Smart", "Curly quotes, dashes and dots", false), switch("RichPaste", "Paste rich text as Markdown", true)]),
     // What GitHub shows as Markdown, and then what it shows as plain text.
-    ("On GitHub", &[switch("Emoji", "Emoji names, such as :tada:", true), switch("Maths", "Maths between dollar signs", true)]),
+    ("On GitHub", &[switch("Emoji", "Emoji names, such as :tada:", true).about("Emoji"), switch("Maths", "Maths between dollar signs", true).about("Maths")]),
     (
         "Not on GitHub",
         &[
-            switch("Highlight", "==Highlight==", true),
-            switch("Scripts", "x^2^ and H~2~O", false),
-            switch("Definitions", "Definition lists: a term, then : its meaning", true),
-            switch("Abbreviations", "Abbreviations: *[HTML]: Hyper Text Markup Language", true),
-            switch("InlineNotes", "Notes in the line: ^[like this]", true),
-            switch("Comments", "Comments: %% not shown in export %%", true),
-            switch("FoldCallouts", "Callouts that fold: > [!NOTE]-", true),
+            switch("Highlight", "==Highlight==", true).about("Highlight"),
+            switch("Scripts", "x^2^ and H~2~O", false).about("Superscript and subscript"),
+            switch("Definitions", "Definition lists: a term, then : its meaning", true).about("Definition lists"),
+            switch("Abbreviations", "Abbreviations: *[HTML]: Hyper Text Markup Language", true).about("Abbreviations"),
+            switch("InlineNotes", "Notes in the line: ^[like this]", true).about("Notes in the line"),
+            switch("Comments", "Comments: %% not shown in export %%", true).about("Comments"),
+            switch("FoldCallouts", "Callouts that fold: > [!NOTE]-", true).about("Callouts that fold"),
         ],
     ),
     ("Opening", &[switch("RememberPlace", "Open each file where you left it", true)]),
-    ("Code", &[switch(NUMBERS, "Line numbers in code blocks", false), switch(SCROLL, "Long lines in code blocks scroll", false)]),
-    ("Maths", &[switch(FORMULA_NUMBERS, "Number every formula block", false)]),
+    ("Code", &[switch(NUMBERS, "Line numbers in code blocks", false).about("Code blocks"), switch(SCROLL, "Long lines in code blocks scroll", false).about("Code blocks")]),
+    ("Maths", &[switch(FORMULA_NUMBERS, "Number every formula block", false).about("Maths")]),
     (
         "Reading",
         &[switch("ReadOpen", "Open files in reading mode", false), switch("ReadTick", "Tick boxes while reading", false), switch("ReadPlace", "Show how far you are and the minutes left", false)],
@@ -145,6 +154,14 @@ define_class!(
             store().setInteger_forKey(b.indexOfSelectedItem(), &NSString::from_str(PICTURES));
         }
 
+        /// The ? beside a kind of Markdown: its place in the Markdown Sample.
+        #[unsafe(method(learn:))]
+        fn learn(&self, b: &NSButton) {
+            if let Some(s) = all().nth(b.tag().max(0) as usize).and_then(|s| s.about) {
+                crate::app::open_sample(Some(s));
+            }
+        }
+
         #[unsafe(method(flip:))]
         fn flip(&self, b: &NSButton) {
             if let Some(s) = all().nth(b.tag().max(0) as usize) {
@@ -172,7 +189,7 @@ pub fn show(mtm: MainThreadMarker) {
 fn make(mtm: MainThreadMarker) -> (Retained<NSWindow>, Retained<Target>) {
     // SAFETY: a plain initialiser.
     let target: Retained<Target> = unsafe { msg_send![Target::alloc(mtm), init] };
-    let grid = NSGridView::gridViewWithNumberOfColumns_rows(2, 0, mtm);
+    let grid = NSGridView::gridViewWithNumberOfColumns_rows(3, 0, mtm);
     grid.setRowSpacing(8.0);
     grid.setColumnSpacing(14.0);
     let mut n = 0;
@@ -184,8 +201,21 @@ fn make(mtm: MainThreadMarker) -> (Retained<NSWindow>, Retained<Target>) {
             let b = unsafe { NSButton::checkboxWithTitle_target_action(&NSString::from_str(s.title), Some(&target), Some(sel!(flip:)), mtm) };
             b.setTag(n);
             b.setState(if on(s.key) { NSControlStateValueOn } else { NSControlStateValueOff });
+            // The ? beside a kind of Markdown opens its place in the Markdown Sample.
+            let help: Retained<NSView> = match s.about {
+                Some(section) => {
+                    // SAFETY: the target implements the action and is kept with the window.
+                    let h = unsafe { NSButton::buttonWithTitle_target_action(ns_string!(""), Some(&target), Some(sel!(learn:)), mtm) };
+                    h.setBezelStyle(NSBezelStyle::HelpButton);
+                    h.setTag(n);
+                    h.setToolTip(Some(&NSString::from_str(&format!("Show “{section}” in the Markdown Sample"))));
+                    b.setToolTip(Some(&NSString::from_str(&format!("Shown in the Markdown Sample, under “{section}”"))));
+                    Retained::into_super(Retained::into_super(h))
+                }
+                None => NSView::new(mtm),
+            };
             n += 1;
-            let views: [Retained<NSView>; 2] = [Retained::into_super(Retained::into_super(label)), Retained::into_super(Retained::into_super(b))];
+            let views: [Retained<NSView>; 3] = [Retained::into_super(Retained::into_super(label)), Retained::into_super(Retained::into_super(b)), help];
             let row = grid.addRowWithViews(&NSArray::from_retained_slice(&views));
             if i == 0 && g > 0 {
                 row.setTopPadding(12.0);
@@ -198,7 +228,7 @@ fn make(mtm: MainThreadMarker) -> (Retained<NSWindow>, Retained<Target>) {
     let b = unsafe { NSPopUpButton::popUpButtonWithMenu_target_action(&NSMenu::new(mtm), Some(&target), Some(sel!(pick:))) };
     PLACES.iter().for_each(|p| b.addItemWithTitle(&NSString::from_str(p)));
     b.selectItemAtIndex(picture_folder().clamp(0, PLACES.len() as isize - 1));
-    let views: [Retained<NSView>; 2] = [Retained::into_super(Retained::into_super(label)), Retained::into_super(Retained::into_super(Retained::into_super(b)))];
+    let views: [Retained<NSView>; 3] = [Retained::into_super(Retained::into_super(label)), Retained::into_super(Retained::into_super(Retained::into_super(b))), NSView::new(mtm)];
     grid.addRowWithViews(&NSArray::from_retained_slice(&views)).setTopPadding(12.0);
     grid.columnAtIndex(0).setXPlacement(NSGridCellPlacement::Trailing);
     grid.setRowAlignment(NSGridRowAlignment::FirstBaseline);
@@ -219,4 +249,23 @@ fn make(mtm: MainThreadMarker) -> (Retained<NSWindow>, Retained<Target>) {
     }
     w.center();
     (w, target)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_kind_of_markdown_with_a_switch_points_at_its_section() {
+        let titles: Vec<String> = catchword::help::sections(catchword::help::SAMPLE).into_iter().map(|s| s.title).collect();
+        for s in all() {
+            if let Some(about) = s.about {
+                assert!(titles.iter().any(|t| t == about), "{} points at “{about}”, which the Markdown Sample does not have", s.key);
+            }
+        }
+        // Every switch of the reader has its section.
+        for key in ["Emoji", "Maths", "Highlight", "Scripts", "Definitions", "Abbreviations", "InlineNotes", "Comments", "FoldCallouts", NUMBERS, SCROLL, FORMULA_NUMBERS] {
+            assert!(all().find(|s| s.key == key).is_some_and(|s| s.about.is_some()), "{key} has no section");
+        }
+    }
 }
