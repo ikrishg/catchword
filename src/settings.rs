@@ -337,7 +337,7 @@ fn make(mtm: MainThreadMarker) -> (Retained<NSWindow>, Retained<Target>) {
         }
     }
     // The page: the size of text for windows that have none of their own, the width, the space and the font.
-    let mut add_choice = |label: &str, tag: isize, items: &[String], now: usize| {
+    let add_choice = |label: &str, tag: isize, items: &[String], now: usize| {
         let label = NSTextField::labelWithString(&NSString::from_str(label), mtm);
         label.setTextColor(Some(&NSColor::secondaryLabelColor()));
         // SAFETY: the target implements the action and is kept with the window.
