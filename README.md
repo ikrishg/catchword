@@ -81,7 +81,7 @@ You need [Rust](https://rustup.rs) and the Xcode command line tools.
 ```sh
 git clone https://github.com/ikrishg/catchword && cd catchword
 scripts/install.sh   # builds, and puts the app in ~/Applications
-cargo test --lib
+cargo test
 ```
 
 [Contributing](CONTRIBUTING.md) says more. [Security](SECURITY.md) says how to report a hole.

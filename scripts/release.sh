@@ -34,7 +34,7 @@ notarise() {
 	grep -q 'status: Accepted' dist/notary.log || { echo "Apple did not accept $1." >&2; exit 1; }
 }
 
-cargo test --lib --locked
+cargo test --locked
 scripts/build.sh --universal
 rm -rf dist
 mkdir -p dist/disk

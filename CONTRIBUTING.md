@@ -7,7 +7,7 @@ Before a larger change, open an issue. Catchword stays small on purpose: new thi
 ```sh
 cargo fmt
 cargo clippy
-cargo test --lib
+cargo test
 ```
 
 There is no automated check on GitHub, so please run these yourself.
