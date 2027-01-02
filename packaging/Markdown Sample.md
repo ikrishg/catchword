@@ -66,6 +66,14 @@ Names between colons become the emoji: :tada: :rocket: :sparkles: :seedling:. Ty
 
 Catchword shows the finished page, and the marks of a word show only while the caret or the selection is on it. Put the caret in this **strong** word and its stars appear. View > Show Markdown (⌘/) shows every mark of the file at once; choose it again to hide them. View > Reading Mode (⌘R) takes the caret away and turns pages with Space; leave it the same way.
 
+## Page, spacing and fonts
+
+This is not a kind of Markdown but how any page is set, and every choice shows at once in every open window. Settings has them under **Page**: the text size for windows that have none of their own, the width of the text (Narrow to as wide as the window), the space between lines (Tight to Airy), any font family on this Mac for reading text (code keeps its own), straight edges on both sides, and hyphens at the end of a line. Each has a **?** that comes back here.
+
+The paragraph below is long on purpose: it is the best place to see a change. Straight edges and hyphenation are off until you turn them on. Uncharacteristically, unquestionably long words, such as “internationalisation” and “incomprehensibilities”, are what hyphens are for, and a narrow column shows them most.
+
+View > Larger Text, Smaller Text and Actual Size (or a pinch on the trackpad) change only the window in front; View > Make This Text Size the Usual keeps that size for windows that have none of their own. With Increase Contrast on in the Mac's Accessibility settings the text, the second ink and the lines are drawn firmer, and the page follows Reduce Motion: a tick and a moving picture stay still.
+
 ## Lists and tasks
 
 - A bullet

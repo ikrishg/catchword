@@ -102,6 +102,8 @@ pub struct Page {
     pub(crate) diagram: RefCell<Option<(Rc<str>, Rc<str>)>>,
     /// A new file the person did not want.
     dropped: Cell<bool>,
+    /// The text size was changed in this window, and it keeps it when the usual size changes.
+    own_size: Cell<bool>,
     /// Never used again for another window.
     pub id: usize,
     me: Weak<Page>,
@@ -777,6 +779,10 @@ impl WindowDelegate {
 }
 
 impl Host for Page {
+    fn resize(&self, step: isize) {
+        Page::resize(self, step);
+    }
+
     fn step(&self) {
         let me = self.me.clone();
         later(0.0, move || {
@@ -1360,6 +1366,7 @@ impl Page {
                 next: Cell::new(None),
                 kept: Cell::new(None),
                 dropped: Cell::new(false),
+                own_size: Cell::new(false),
                 chosen: RefCell::default(),
                 diagram: RefCell::default(),
                 me: me.clone(),
@@ -1862,6 +1869,32 @@ impl Page {
     }
 
     /// Compares with the disk, and takes in what another program changed.
+    /// This window's text `step` sizes larger or smaller, at once; `0` gives it the usual size back.
+    pub fn resize(&self, step: isize) {
+        let now = crate::theme::SIZES.iter().position(|s| *s == self.view.core().size.get()).unwrap_or(3) as isize;
+        let new = if step == 0 { crate::app::default_size() } else { crate::theme::SIZES[(now + step).clamp(0, crate::theme::SIZES.len() as isize - 1) as usize] };
+        self.own_size.set(step != 0);
+        self.show_size(new);
+    }
+
+    /// A change of the usual size reaches a window that was not given its own.
+    pub fn follow_size(&self) {
+        if !self.own_size.get() {
+            self.show_size(crate::app::default_size());
+        }
+    }
+
+    /// Whether this window's size is its own.
+    pub fn has_own_size(&self) -> bool {
+        self.own_size.get()
+    }
+
+    fn show_size(&self, size: f64) {
+        self.view.core().size.set(size);
+        self.view.restyle();
+        self.arrange();
+    }
+
     pub fn look(&self) {
         // Text must not move under a pressed mouse button or an input method,
         // and a file that is still being written is not read.

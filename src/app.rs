@@ -65,9 +65,14 @@ impl Tag {
     }
 }
 
-fn text_size() -> f64 {
+/// The text size of a window that was not given its own.
+pub fn default_size() -> f64 {
     let s = settings().doubleForKey(ns_string!("TextSize"));
     if SIZES.contains(&s) { s } else { DEFAULT_SIZE }
+}
+
+fn text_size() -> f64 {
+    default_size()
 }
 
 /// Everything Catchword keeps for itself. A test build has a place of its own.
@@ -432,11 +437,24 @@ pub fn new_draft(place: Place, text: &str) {
 /// A picture was read, or could not be.
 /// Reduce Motion turned on or off: pictures that move stop or start again.
 fn watch_motion() {
-    let b = block2::RcBlock::new(|_: std::ptr::NonNull<NSNotification>| crate::pictures::motion_changed());
+    let b = block2::RcBlock::new(|_: std::ptr::NonNull<NSNotification>| {
+        crate::pictures::motion_changed();
+        contrast_changed();
+    });
     let c = NSWorkspace::sharedWorkspace().notificationCenter();
     // SAFETY: the name is AppKit's constant; the block is copied and kept by the centre, and runs on the main queue.
     unsafe {
         let _kept = c.addObserverForName_object_queue_usingBlock(Some(NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification), None, Some(&NSOperationQueue::mainQueue()), &b);
+    }
+}
+
+/// Increase Contrast turned on or off: every page and window is drawn again with the colours it gives.
+pub fn contrast_changed() {
+    crate::theme::contrast_changed();
+    redraw_all();
+    for p in pages() {
+        p.window.contentView().map(|v| v.setNeedsDisplay(true));
+        p.window.displayIfNeeded();
     }
 }
 
@@ -1141,6 +1159,14 @@ define_class!(
             resize(-1);
         }
 
+        #[unsafe(method(defaultSize:))]
+        fn default_size_now(&self, _s: Option<&AnyObject>) {
+            if let Some(p) = front() {
+                set_default_size(p.view.core().size.get());
+                p.resize(0);
+            }
+        }
+
         #[unsafe(method(actualSize:))]
         fn actual(&self, _s: Option<&AnyObject>) {
             resize(0);
@@ -1404,7 +1430,7 @@ define_class!(
                 Some(a) if [sel!(renameFile:), sel!(moveFile:), sel!(duplicateFile:)].contains(&a) => front().is_some_and(|p| !p.is_draft()),
                 Some(a) if a == sel!(linksHere:) => front().is_some_and(|p| !p.is_draft() && crate::settings::on("Wiki")),
                 Some(a)
-                    if [sel!(outline:), sel!(countWords:), sel!(saveNow:), sel!(saveAs:), sel!(addPicture:), sel!(printFile:), sel!(closeAllTabs:), sel!(showInFinder:)].contains(&a) =>
+                    if [sel!(outline:), sel!(defaultSize:), sel!(countWords:), sel!(saveNow:), sel!(saveAs:), sel!(addPicture:), sel!(printFile:), sel!(closeAllTabs:), sel!(showInFinder:)].contains(&a) =>
                 {
                     front().is_some()
                 }
@@ -1414,14 +1440,19 @@ define_class!(
     }
 );
 
+/// The front window's text is `step` sizes larger or smaller; `0` is the size windows have unless given their own.
+/// Only that window changes, and it is its own from then on.
 fn resize(step: isize) {
-    let now = SIZES.iter().position(|s| *s == text_size()).unwrap_or(3) as isize;
-    let new = if step == 0 { DEFAULT_SIZE } else { SIZES[(now + step).clamp(0, SIZES.len() as isize - 1) as usize] };
-    settings().setDouble_forKey(new, ns_string!("TextSize"));
+    if let Some(p) = front() {
+        p.resize(step);
+    }
+}
+
+/// Every window that has no size of its own takes this one, and new windows open at it.
+pub fn set_default_size(size: f64) {
+    settings().setDouble_forKey(size, ns_string!("TextSize"));
     for p in pages() {
-        p.view.core().size.set(new);
-        p.view.restyle();
-        p.arrange();
+        p.follow_size();
     }
 }
 
@@ -1678,6 +1709,7 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
     same.setAllowsKeyEquivalentWhenHidden(true);
     add(&m, "Smaller Text", sel!(smaller:), "-");
     add(&m, "Actual Size", sel!(actualSize:), "0").setKeyEquivalentModifierMask(M::Command | M::Shift);
+    add(&m, "Make This Text Size the Usual", sel!(defaultSize:), "");
     line(&m);
     let (ai, am) = menu("Appearance");
     for (n, t) in ["Like the Mac", "Light", "Dark"].iter().enumerate() {
