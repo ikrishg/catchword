@@ -60,6 +60,8 @@ pub struct Page {
     opened: RefCell<Option<catchword::text::Text>>,
     /// What the page is compared with, and the changes found.
     compare: RefCell<Option<(String, String)>>,
+    /// The text from just before another program last changed the file.
+    before_other: RefCell<Option<catchword::text::Text>>,
     fade: Retained<Fade>,
     low: Retained<Fade>,
     delegate: RefCell<Option<Retained<WindowDelegate>>>,
@@ -1246,6 +1248,7 @@ impl Page {
                 passing: Cell::new(false),
                 opened: RefCell::new(None),
                 compare: RefCell::new(None),
+                before_other: RefCell::new(None),
                 fade: Fade::new(mtm, true, NSRect::new(NSPoint::new(0.0, b.size.height - 18.0), NSSize::new(b.size.width, 18.0))),
                 low: low.clone(),
                 delegate: RefCell::new(None),
@@ -1785,17 +1788,20 @@ impl Page {
             }
             Ok(Change::Reload(t)) => {
                 self.free();
+                *self.before_other.borrow_mut() = Some(text.clone());
                 self.view.take(&t.into());
                 self.after_take();
             }
             Ok(Change::Replaced(t)) => {
                 self.free();
+                *self.before_other.borrow_mut() = Some(text.clone());
                 self.view.take(&t.into());
                 self.after_take();
                 self.note("Another program undid your last change. Your version is in File > Kept Versions.");
             }
             Ok(Change::Merged(t)) => {
                 self.free();
+                *self.before_other.borrow_mut() = Some(text.clone());
                 self.view.take(&t.into());
                 self.after_take();
                 self.note("Merged with a change from another program.");
@@ -1850,12 +1856,20 @@ impl Page {
         format!("Not saved: {name} can’t hold “{c}” (U+{:04X}). Take it out to save; nothing else is lost.", c as u32)
     }
 
-    /// Marks what differs from an earlier copy: `how` is `opened`, `git` or `off`.
+    /// Marks what differs from an earlier copy: `how` is `opened`, `git`,
+    /// `other` (before another program changed the file) or `off`.
     /// Only the look of the page changes, never its text or its steps.
     pub fn show_changes(&self, how: &str) {
-        let now = self.view.whole().whole();
         let found = match how {
             "opened" => self.opened.borrow().as_ref().map(|t| ("the file as opened".to_owned(), t.whole())),
+            "other" => {
+                let kept = self.before_other.borrow().as_ref().map(|t| ("the file before another program changed it".to_owned(), t.whole()));
+                if kept.is_none() {
+                    self.note("No other program has changed this file while it was open.");
+                    return;
+                }
+                kept
+            }
             "git" => match git_copy(&self.path()) {
                 Ok(t) => Some(("the last Git commit".to_owned(), t)),
                 Err(why) => {
@@ -1865,21 +1879,29 @@ impl Page {
             },
             _ => None,
         };
-        let Some((label, was)) = found else {
-            self.compare.take();
-            self.view.set_changes(Vec::new());
-            self.note("Changes are hidden.");
-            return;
-        };
+        match found {
+            Some((label, was)) => self.compare_with(label, was),
+            None => {
+                self.compare.take();
+                self.view.set_changes(Vec::new());
+                self.note("Changes are hidden.");
+            }
+        }
+    }
+
+    /// Marks what differs from `was`, a copy that is called `label`.
+    pub fn compare_with(&self, label: String, was: String) {
+        let now = self.view.whole().whole();
         // A file with Windows line endings may be in Git with the other kind.
         let was = match (now.contains("\r\n"), was.contains("\r\n")) {
             (true, false) => was.replace('\n', "\r\n"),
             (false, true) => was.replace("\r\n", "\n"),
             _ => was,
         };
-        let n = catchword::changes::between(&was, &now).len();
+        let list = catchword::changes::between(&was, &now);
+        let n = list.len();
         *self.compare.borrow_mut() = Some((label.clone(), was));
-        self.view.set_changes(catchword::changes::between(self.compare.borrow().as_ref().map_or("", |c| &c.1), &now));
+        self.view.set_changes(list);
         self.note(&match n {
             0 => format!("No changes from {label}."),
             1 => format!("1 change from {label}."),
@@ -1887,11 +1909,81 @@ impl Page {
         });
     }
 
+    /// Compares with a file chosen in a panel, a kept version or any other.
+    pub fn compare_with_file(&self, file: &Path, what: &str) {
+        match read_copy(file) {
+            Ok(t) => {
+                let name = file.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                self.compare_with(format!("{what} {name}"), t);
+            }
+            Err(why) => crate::app::alert(&format!("{} can’t be compared.", file.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned())), &why),
+        }
+    }
+
+    /// What the page is compared with, if changes are shown.
+    pub fn comparing(&self) -> Option<String> {
+        self.compare.borrow().as_ref().map(|c| c.0.clone())
+    }
+
+    /// Whether another program has changed the file, so its earlier text is kept.
+    pub fn has_other(&self) -> bool {
+        self.before_other.borrow().is_some()
+    }
+
+    /// How many changes are shown.
+    pub fn change_count(&self) -> usize {
+        self.view.core().changes.borrow().len()
+    }
+
     /// After an edit or a change from another program.
     fn show_changes_again(&self) {
         let Some((_, was)) = self.compare.borrow().clone() else { return };
         let now = self.view.whole().whole();
         self.view.set_changes(catchword::changes::between(&was, &now));
+    }
+
+    /// Goes to the next change, or the one before, and selects it. It goes
+    /// round to the other end when there is none further on.
+    pub fn go_change(&self, forward: bool) {
+        let list = self.view.core().changes.borrow().clone();
+        if list.is_empty() {
+            self.note(if self.compare.borrow().is_some() { "No changes." } else { "Changes are not shown. View > Show Changes." });
+            return;
+        }
+        let at = self.view.chosen().start;
+        let found = if forward { list.iter().position(|c| c.now.start > at) } else { list.iter().rposition(|c| c.now.start < at) };
+        let (i, round) = match found {
+            Some(i) => (i, false),
+            None => (if forward { 0 } else { list.len() - 1 }, list.len() > 1),
+        };
+        let c = &list[i];
+        self.view.reach(c.now.clone());
+        self.view.choose(c.now.start, c.now.end);
+        let of = format!("Change {} of {}", i + 1, list.len());
+        let was = if c.was.is_empty() { "Added.".to_owned() } else { format!("Was “{}”.", catchword::changes::shown(&c.was).trim()) };
+        self.note(&if round { format!("{of}, from the {}. {was}", if forward { "start" } else { "end" }) } else { format!("{of}. {was}") });
+    }
+
+    /// Puts the words of an earlier copy back where the change is that the
+    /// cursor is in or the selection is. It is one step to undo.
+    pub fn take_back_change(&self) {
+        let list = self.view.core().changes.borrow().clone();
+        let sel = self.view.chosen();
+        let Some(c) = list.iter().find(|c| c.now.start <= sel.start && sel.end <= c.now.end).cloned() else {
+            self.note("Put the cursor in a change first. Next Change goes to one.");
+            return;
+        };
+        if !self.view.change(c.now, &c.was, Some("Take Back Change")) {
+            self.note("This page can’t be changed.");
+            return;
+        }
+        // The page is marked again by the change itself.
+        let left = self.change_count();
+        self.note(&match left {
+            0 => "Change taken back. No changes are left.".to_owned(),
+            1 => "Change taken back. 1 is left.".to_owned(),
+            n => format!("Change taken back. {n} are left."),
+        });
     }
 
     /// Reads the file again in another encoding, when the guess was wrong.
@@ -1927,6 +2019,7 @@ impl Page {
         self.set_edited(self.doc.borrow().changed(&self.view.whole()));
         self.catchword();
         self.show_count();
+        self.show_changes_again();
     }
 
     fn show_lock(&self) {
@@ -3183,5 +3276,11 @@ fn git_copy(path: &Path) -> Result<String, String> {
     if !out.status.success() {
         return Err("This file is not in a Git folder, or has not been committed.".into());
     }
-    String::from_utf8(out.stdout).map_err(|_| "The committed file is not UTF-8 text.".into())
+    catchword::changes::committed_text(out.stdout)
+}
+
+/// A file to compare with, as text. Only a file that reads as text is taken.
+fn read_copy(file: &Path) -> Result<String, String> {
+    let bytes = std::fs::read(file).map_err(|e| format!("It can’t be read. {}.", reason(&e)))?;
+    catchword::encoding::detect(&bytes).map(|(_, t)| t).ok_or_else(|| "It is not text in an encoding Catchword knows.".to_owned())
 }

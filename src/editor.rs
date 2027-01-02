@@ -58,6 +58,12 @@ pub trait Host {
     }
 }
 
+/// Where words taken away are drawn: after a letter, or at the start of a line.
+enum Spot {
+    After(usize),
+    Start,
+}
+
 /// Follows the name of a picture whose file is not there.
 const MISSING: &str = " (not found)";
 
@@ -835,24 +841,39 @@ impl Core {
         self.make_room(st, p, i);
     }
 
+    /// Where the words taken away at `local` are drawn, if they are: after the
+    /// letter before the place, or at the start of the line when nothing that
+    /// shows comes before it. Table cells, code and lines with drawings have no
+    /// room for them, and show only what is new.
+    fn ghost_spot(&self, st: &NSTextStorage, p: &Parsed, local: usize) -> Option<Spot> {
+        if self.source.get() || local > st.length() {
+            return None;
+        }
+        let i = p.line_at(local);
+        let l = p.lines.get(i)?;
+        if !matches!(l.kind, Kind::Para | Kind::Heading(_)) || !l.objects.is_empty() {
+            return None;
+        }
+        // SAFETY: a null range pointer is allowed.
+        let shows = |k: &usize| unsafe { st.attribute_atIndex_effectiveRange(hide_key(), *k, std::ptr::null_mut()) }.is_none();
+        Some((p.starts[i]..local).rev().find(shows).map_or(Spot::Start, Spot::After))
+    }
+
     /// Where words were taken away, the letter before them is given the width
     /// of those words, which are drawn there. Only the layout changes, never
-    /// the text. Table cells, code and drawings have no room for them.
+    /// the text.
     fn make_room(&self, st: &NSTextStorage, p: &Parsed, i: usize) {
         let list = self.changes.borrow().clone();
         if list.is_empty() || self.source.get() {
             return;
         }
-        let l = &p.lines[i];
-        let at = p.starts[i];
-        if !matches!(l.kind, Kind::Para | Kind::Heading(_)) || !l.objects.is_empty() {
-            return;
-        }
         let unit = self.here.borrow().unit;
-        for c in list.iter().filter(|c| !c.was.is_empty()) {
-            let Some(a) = c.now.start.checked_sub(unit).filter(|a| (at..at + l.len).contains(a) || *a == at + l.len && at + l.len > at) else { continue };
-            // The last letter of this line before the place that is not hidden.
-            let Some(k) = (at..a).rev().find(|k| unsafe { st.attribute_atIndex_effectiveRange(hide_key(), *k, std::ptr::null_mut()) }.is_none()) else { continue };
+        // The changes that start in this line, for the list is in order.
+        let lo = unit + p.starts[i];
+        let hi = p.starts.get(i + 1).map_or(usize::MAX, |s| unit + s);
+        let (a, z) = (list.partition_point(|c| c.now.start < lo), list.partition_point(|c| c.now.start < hi));
+        for c in list[a..z].iter().filter(|c| !c.was.is_empty()) {
+            let Some(Spot::After(k)) = self.ghost_spot(st, p, c.now.start - unit) else { continue };
             let width = self.ghost_width(c, k, st);
             // SAFETY: the kern key takes a number; the range is one letter of this line.
             unsafe { st.addAttribute_value_range(NSKernAttributeName, &NSNumber::new_f64(width), NSRange::new(k, 1)) };
@@ -863,7 +884,7 @@ impl Core {
         // SAFETY: a null range pointer is allowed.
         let f = unsafe { st.attribute_atIndex_effectiveRange(NSFontAttributeName, at, std::ptr::null_mut()) }.and_then(|f| f.downcast::<NSFont>().ok());
         let f = f.unwrap_or_else(|| font(self.size.get(), TEXT));
-        theme::text_width(&NSString::from_str(&format!("{}\u{2009}", catchword::changes::shown(&c.was))), &f)
+        theme::text_width(&NSString::from_str(&catchword::changes::ghost(&c.was)), &f)
     }
 
     fn style_line_plain(&self, st: &NSTextStorage, p: &Parsed, i: usize, active: bool) {
@@ -2362,7 +2383,7 @@ impl Layout {
         // SAFETY: a null range pointer is allowed.
         let chars = unsafe { self.characterRangeForGlyphRange_actualGlyphRange(glyphs, std::ptr::null_mut()) };
         let (s, c) = (core.size.get(), colors());
-        let f = font(s, TEXT);
+        let p = core.parsed();
         for ch in list.iter() {
             let (a, z) = (ch.now.start.max(from), ch.now.end.min(from + n));
             if ch.now.end > from && ch.now.start <= from + n {
@@ -2372,17 +2393,36 @@ impl Layout {
                 }
             }
             let Some(at) = ch.now.start.checked_sub(from).filter(|a| *a <= n && !ch.was.is_empty()) else { continue };
-            if at == 0 || at - 1 < chars.location || at - 1 >= chars.location + chars.length {
+            // SAFETY: only reads the storage the layout belongs to.
+            let Some(st) = (unsafe { self.textStorage() }) else { continue };
+            let Some(spot) = core.ghost_spot(&st, &p, at) else { continue };
+            let shown = match spot {
+                Spot::After(k) => k,
+                Spot::Start => at,
+            };
+            if shown < chars.location || shown >= chars.location + chars.length || shown >= st.length() {
                 continue;
             }
-            // The letter before the place carries the room; the words go after it.
             // SAFETY: null range pointers are allowed.
             let (g, frag, used) = unsafe {
-                let g = self.glyphRangeForCharacterRange_actualCharacterRange(NSRange::new(at - 1, 1), std::ptr::null_mut());
+                let g = self.glyphRangeForCharacterRange_actualCharacterRange(NSRange::new(shown, 1), std::ptr::null_mut());
                 (g, self.lineFragmentRectForGlyphAtIndex_effectiveRange(g.location, std::ptr::null_mut()), self.lineFragmentUsedRectForGlyphAtIndex_effectiveRange(g.location, std::ptr::null_mut()))
             };
-            let room = theme::text_width(&NSString::from_str(&format!("{}\u{2009}", catchword::changes::shown(&ch.was))), &f);
-            let (loc, next) = (self.locationForGlyphAtIndex(g.location), g.location + 1);
+            let loc = self.locationForGlyphAtIndex(g.location);
+            let Spot::After(k) = spot else {
+                // Nothing before the place to give room: a small mark, just before the first letter.
+                let h = (s * 1.22).min(frag.size.height).round();
+                let y = (frag.origin.y + loc.y - s * 0.3 - h / 2.0).round();
+                c.red.setFill();
+                NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(NSRect::new(NSPoint::new(frag.origin.x + loc.x - 3.0 + o.x, y + o.y), NSSize::new(2.0, h)), 1.0, 1.0).fill();
+                continue;
+            };
+            // The letter before the place carries the room; the words go after it.
+            // SAFETY: a null range pointer is allowed.
+            let f = unsafe { st.attribute_atIndex_effectiveRange(NSFontAttributeName, k, std::ptr::null_mut()) }.and_then(|f| f.downcast::<NSFont>().ok()).unwrap_or_else(|| font(s, TEXT));
+            let words = NSString::from_str(&catchword::changes::ghost(&ch.was));
+            let room = theme::text_width(&words, &f);
+            let next = g.location + 1;
             let x = if next < self.numberOfGlyphs() && unsafe { self.lineFragmentRectForGlyphAtIndex_effectiveRange(next, std::ptr::null_mut()) }.origin.y == frag.origin.y {
                 frag.origin.x + self.locationForGlyphAtIndex(next).x - room
             } else {
@@ -2396,7 +2436,7 @@ impl Layout {
                     &[NSFontAttributeName, NSForegroundColorAttributeName, NSStrikethroughStyleAttributeName, NSStrikethroughColorAttributeName],
                     &[&***f, &***c.red, &*struck, &***c.red],
                 );
-                NSString::from_str(&format!("{}\u{2009}", catchword::changes::shown(&ch.was))).drawAtPoint_withAttributes(NSPoint::new(x + o.x, y + o.y), Some(&a));
+                words.drawAtPoint_withAttributes(NSPoint::new(x + o.x, y + o.y), Some(&a));
             }
         }
     }
