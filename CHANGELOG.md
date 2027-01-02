@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Headings, list items and code blocks fold. A mark appears beside one when the pointer is near, and a click closes it to its first line; the dots after it open it again. View > Folding has Fold and Unfold (Option-Command-Left and Right), Fold All and Unfold All (Shift-Option-Command-Left and Right) and Fold to Level. Find, Search in Folder, going to a heading or a line and Undo open what they reach, and so does a change that would reach into hidden lines. The file is not changed: what is folded is still saved, copied, printed and exported in full (#24)
+- A file opens at the place you left it, kept on this Mac and found again by its words, so another program's edits do not lose it; Settings > Opening turns it off. View > Back and Forward (Control-Command-[ and ]) go back and forward to where a link was followed from, across files (#23)
 - A file opened from File > Open from Address… is kept in its own folder and not in Drafts, so after a restart it comes back for reading, and not as an unnamed file to write in
 - A link to an `.html`, `.htm` or `.svg` file asks first and says what it is, as a script does, because the browser runs the scripts in it
 - Only `https:` addresses are fetched. A picture at an `http:` address says so, and File > Open from Address… refuses one, because the app cannot fetch plain `http:`
