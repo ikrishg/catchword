@@ -273,6 +273,15 @@ fn step(cmd: &str, rest: &str) -> f64 {
         }
         "new" => app::new_file(if rest == "tab" { app::Place::Tab } else { app::Place::Window }),
         "wait" => return n()[0] / 1000.0,
+        "activate" => {
+            // Makes the app the active one, so its caret can be drawn. Only for as long as a script needs.
+            #[allow(deprecated)]
+            app.activateIgnoringOtherApps(true);
+            if let Some(p) = pages().last() {
+                p.window.makeKeyAndOrderFront(None);
+            }
+            return 0.4;
+        }
         "say" => println!("{rest}"),
         "look" => app::appearance(n()[0] as isize),
         "sh" => {
@@ -304,6 +313,13 @@ fn step(cmd: &str, rest: &str) -> f64 {
             click(at);
         }
         "click" => click(v.point_of(n()[0] as usize)),
+        "clickat" => {
+            // A click at a place in the view, as read off a picture of it: `clickat 115 122`.
+            // The page is not scrolled to it first.
+            let q = v.convertPoint_toView(NSPoint::new(n()[0], n()[1]), None);
+            app.postEvent_atStart(&mouse(w, NSEventType::LeftMouseUp, q), false);
+            v.mouseDown(&mouse(w, NSEventType::LeftMouseDown, q));
+        }
         "spell" => {
             // SAFETY: the view answers this, as the menu does.
             unsafe { v.toggleContinuousSpellChecking(None) };
@@ -1227,6 +1243,15 @@ fn step(cmd: &str, rest: &str) -> f64 {
             };
             let size = v.typingAttributes().objectForKey(unsafe { NSFontAttributeName }).and_then(|f| f.downcast::<NSFont>().ok()).map_or(0.0, |f| f.pointSize());
             println!("caret {} end={end} line y={} h={} typing font {size}", s.location, r.origin.y, r.size.height);
+        }
+        "drawn" => {
+            // Where the caret is drawn, as the text system last asked. The window must be the
+            // key one, so `activate` first: a window of an app that is not active draws no caret.
+            let sel = NSTextInputClient::selectedRange(&***v);
+            match v.drawn_caret() {
+                Some(r) => println!("drawn caret at sel {} x={:.1} y={:.1} w={:.1} h={:.1}", sel.location, r.origin.x, r.origin.y, r.size.width, r.size.height),
+                None => println!("drawn caret at sel {}: none drawn (key window {}, app active {})", sel.location, w.isKeyWindow(), app.isActive()),
+            }
         }
         "state" => println!("{} edited={} editable={} reading={}", p.state(), w.isDocumentEdited(), v.isEditable(), p.reading()),
         "same" => println!("same as {rest}: {}", std::fs::read(rest).unwrap() == v.whole().whole().as_bytes()),
