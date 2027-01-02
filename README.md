@@ -20,6 +20,7 @@ There is no download yet. The first signed release is on its way; until then, [b
 ## What it does
 
 - **Reads well.** Headings, lists, tables, callouts, footnotes, pictures and code in colour, in light and dark. Beyond GitHub's Markdown: definition lists, abbreviations, notes in the line, comments and callouts that fold, each with a switch in Settings.
+- **Shows what it reads.** Help > Markdown Sample opens one page with every kind of Markdown it understands, offline, as a read only copy; Links, Footnotes, Emoji and Markdown View are in the Help menu, and a ? beside each kind in Settings leads to its section.
 - **Edits in place.** Tick a box with a click. Change a table cell where it stands. Choose a new table's size from a grid, and drag a table's corner to add or take away rows and columns. Return, Tab and the arrows do what you expect in lists and tables.
 - **Draws maths and diagrams.** LaTeX and Mermaid, natively, in the page.
 - **Looks closely.** Double-click a picture or a diagram, or choose View > Look Closely, and it fills the window to zoom and move around in. The arrows go on to the next one; Copy, Save and Open in Preview are at the foot.
@@ -85,6 +86,7 @@ The rest are in the menus.
 | `src/zoom.rs`, `pictures.rs` | Looking closely at a picture; where pictures are and their pixels |
 | `src/export.rs`, `pdf.rs`, `pandoc.rs` | Export and import |
 | `src/finder.rs`, `glance.rs` | Quick Look in Finder: the preview and the icon |
+| `packaging/Markdown Sample.md`, `src/help.rs` | The page Help opens, and the tests that it shows every kind |
 | `src/dev.rs` | Runs the real window from a script, for tests |
 
 ## Build it

@@ -126,6 +126,9 @@
 |  | Word, EPUB, LaTeX and others through Pandoc | yes | If Pandoc is installed. Also OpenDocument, RTF, reStructuredText, MediaWiki, Textile and OPML |
 |  | Import through Pandoc | yes |  |
 | **The rest** |  |  |  |
+|  | Help menu | yes | Markdown Sample (Command-?) opens the page; Links, Footnotes, Emoji and Markdown View open it at their section, and All Kinds of Markdown lists the rest. It is the Mac's own Help menu, so its search field at the top finds menu items by name |
+|  | Markdown Sample | yes | One page that shows every kind of Markdown in this list, each in a section of its own and each saying which switch in Settings changes it. It is a copy made afresh into Catchword's folder in Application Support each time Help opens it, read only (View > Read Only turns that off), so nothing done to it can reach the page that came with the app; it is not offered in Open Recent or Reopen Closed File and does not come back at the next start. Everything is on the Mac: no network, and the one picture is in the page itself. Without the app's Resources (`cargo run`) the page carried inside the program is used |
+|  | Settings: a ? beside each kind of Markdown | yes | Emoji, maths, highlight, superscript and subscript, definition lists, abbreviations, notes, comments, callouts that fold, code blocks and formula numbers: it opens the Markdown Sample at that kind. Each switch's tooltip names the section |
 |  | VoiceOver | yes | It reads the finished text, says headings and ticks, and leaves the marks out, in a long file as well as a short one |
 |  | Input methods | yes |  |
 |  | Right-to-left text | yes | Each line goes the way of its first letter, and a table as a whole |

@@ -26,4 +26,6 @@ pluginkit -r target/Catchword.app/Contents/PlugIns/*.appex
 $lsregister -u target/Catchword.app
 ```
 
+Help > Markdown Sample is one page, `packaging/Markdown Sample.md`, that shows every kind of Markdown the app reads. When you add a kind, add its section there: a `## Heading`, a short word on what it is, the example, and where its switch is in Settings. The Help menu lists the sections by itself. Then add a line to `KINDS` in `src/help.rs` for each row the feature list gets, naming the section that shows it; `cargo test` fails until you do, and it also draws each diagram and formula of the page and follows its links. A new switch in Settings says which section is its own with `.about("Heading")`, and gets the ? beside it. `scripts/build.sh` copies the page into the app; it is also carried inside the program, so `cargo run` and the dev build find it.
+
 Contributions are under the GPL, version 3, like the rest.
