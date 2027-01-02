@@ -49,6 +49,14 @@ struct Entry {
 thread_local! {
     static ALL: RefCell<HashMap<Place, Entry>> = RefCell::default();
     static CLOCK: Cell<u64> = const { Cell::new(0) };
+    static ALWAYS_WAIT: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Every picture is read before it is drawn, as on paper. For a view that no
+/// window holds, such as Quick Look's, which nothing tells of a picture that
+/// arrives later.
+pub fn always_wait() {
+    ALWAYS_WAIT.set(true);
 }
 
 /// Where a picture named in a file is.
@@ -271,7 +279,7 @@ pub fn image(place: &Place, wait: bool) -> Option<Retained<NSImage>> {
             return e.image.clone();
         }
         let Place::File(f) = place else { return None };
-        if wait {
+        if wait || ALWAYS_WAIT.get() {
             let s = CFURL::from_file_path(f).and_then(|u| unsafe { CGImageSource::with_url(&u, None) });
             let size = e.size?;
             if let Some(p) = s.and_then(|s| pixels(&s)) {

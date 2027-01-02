@@ -80,6 +80,7 @@
 |  | Search in a folder | yes | Find > Search in Folder (Shift-Command-F); matching files and lines, without a sidebar. Case, Whole Words and Regex are switches; a pattern that is not valid is told in words |
 |  | Open quickly | yes | Shift-Command-O; Catchword's type and colours |
 |  | Open from an address | yes | File > Open from Address… (Option-Command-L). Asks first, and says from where. A GitHub page becomes the raw file. It opens for reading; Save As keeps a copy. The file on the web is not changed |
+|  | Quick Look in Finder | yes | Space on a Markdown file shows the finished page, as in Reading Mode: tables, code in colour, maths, diagrams and local pictures, in light or dark as the Mac is. The file's icon shows its first lines on a light page. Both are drawn by Catchword itself, with no web view, in two extensions inside the app that have no network access; pictures from the web are never fetched there. Settings are not read, so the look is the one Catchword starts with. A file over 512 KB shows its first 512 KB and says the rest is not shown |
 |  | Several encodings | yes | UTF-8, UTF-16, Windows-1252, Shift JIS, GB18030, Big5 and EUC-KR, found by themselves and saved in their own bytes; File > Reopen with Encoding when the guess is wrong. A letter the encoding can't hold stops the save and is named. Files no encoding reads exactly open read only |
 | **Views** |  |  |  |
 |  | Outline | yes | A heading popover from the outline button, View > Outline, Go to Heading, or a click on Contents |

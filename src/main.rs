@@ -6,6 +6,7 @@ mod draw;
 mod editor;
 mod export;
 mod findbar;
+mod finder;
 mod fromweb;
 mod long;
 mod pictures;
@@ -19,5 +20,8 @@ mod theme;
 mod window;
 
 fn main() {
+    if finder::inside() {
+        finder::run();
+    }
     app::run();
 }

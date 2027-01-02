@@ -25,6 +25,7 @@ There is no download yet. The first signed release is on its way; until then, [b
 - **Saves by itself**, about half a second after a change. A new file has no name until you want one.
 - **Shares the file.** If another program changes it, both sides are kept. If you both changed the same line, it asks.
 - **Stays out of the way.** Each file has its own window. The outline and focus mode are in the menus until you want them. The word count stays at the foot.
+- **Shows in Finder.** Space on a Markdown file shows the finished page, and its icon shows the first lines.
 - **Exports** PDF with bookmarks, HTML and PNG. With [Pandoc](https://pandoc.org) installed, Word, EPUB, LaTeX and more.
 - **Speaks and listens.** VoiceOver, input methods, and text that runs from right to left.
 - **Two looks.** Rose Pine Dawn in light appearance, Ayu Dark in dark, following the Mac or the Appearance menu.
@@ -72,6 +73,7 @@ The rest are in the menus.
 | `src/draw.rs`, `diagram.rs` | Maths and diagrams |
 | `src/window.rs`, `app.rs` | Windows, menus |
 | `src/export.rs`, `pdf.rs`, `pandoc.rs` | Export and import |
+| `src/finder.rs`, `glance.rs` | Quick Look in Finder: the preview and the icon |
 | `src/dev.rs` | Runs the real window from a script, for tests |
 
 ## Build it

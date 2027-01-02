@@ -39,6 +39,10 @@ scripts/build.sh --universal
 rm -rf dist
 mkdir -p dist/disk
 if [ $signed = yes ]; then
+	# The Quick Look extensions inside are signed first, each with its sandbox.
+	for x in "$app"/Contents/PlugIns/*.appex; do
+		codesign --force --options runtime --timestamp --entitlements packaging/QuickLook.entitlements --sign "$id" "$x"
+	done
 	codesign --force --options runtime --timestamp --sign "$id" "$app"
 	ditto -c -k --keepParent "$app" dist/app.zip
 	notarise dist/app.zip
