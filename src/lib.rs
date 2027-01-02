@@ -34,3 +34,4 @@ pub mod text;
 pub mod undo;
 pub mod upload;
 pub mod watch;
+pub mod wiki;

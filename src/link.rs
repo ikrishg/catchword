@@ -24,6 +24,8 @@ pub enum Target {
     Missing(PathBuf),
     /// A link of a kind that is never followed, such as `javascript:`.
     Refused,
+    /// A name in double brackets, in a file that is in no folder to look in.
+    NoFolder,
 }
 
 /// What is at a path on disk, found by following links and aliases.
@@ -180,6 +182,15 @@ fn scheme(link: &str) -> Option<&str> {
 /// Where `link`, in a file in folder `dir`, leads. `home` stands for `~`, and
 /// `look` says what is on disk.
 pub fn target(link: &str, dir: &Path, home: &Path, look: impl Fn(&Path) -> Option<Seen>) -> Target {
+    target_in(link, dir, home, look, None)
+}
+
+/// The same, with the notes a name in double brackets may lead to. Without
+/// them, such a name leads nowhere, since there is no folder to look in.
+pub fn target_in(link: &str, dir: &Path, home: &Path, look: impl Fn(&Path) -> Option<Seen>, notes: Option<&crate::wiki::Scope>) -> Target {
+    if let Some(name) = crate::wiki::dest(link) {
+        return crate::wiki::target(name, dir, home, notes, &look);
+    }
     let link = link.trim();
     let lower = link.to_ascii_lowercase();
     if let Some(slug) = link.strip_prefix('#') {
@@ -247,6 +258,11 @@ pub struct Broken {
 /// that would fetch them. `look` says what is on disk and `read` gives the
 /// text of a Markdown file.
 pub fn broken(text: &str, dir: &Path, home: &Path, look: &dyn Fn(&Path) -> Option<Seen>, read: &dyn Fn(&Path) -> Option<String>) -> Vec<Broken> {
+    broken_in(text, dir, home, look, read, None)
+}
+
+/// The same, with the notes a name in double brackets may lead to.
+pub fn broken_in(text: &str, dir: &Path, home: &Path, look: &dyn Fn(&Path) -> Option<Seen>, read: &dyn Fn(&Path) -> Option<String>, scope: Option<&crate::wiki::Scope>) -> Vec<Broken> {
     use crate::markdown::{Marker, parse};
     let p = parse(text);
     let u: Vec<u16> = text.encode_utf16().collect();
@@ -258,7 +274,7 @@ pub fn broken(text: &str, dir: &Path, home: &Path, look: &dyn Fn(&Path) -> Optio
         for r in &l.runs {
             // A picture is not a link to follow; the file list says pictures are not looked at.
             let Some(link) = r.link.as_deref().filter(|_| r.flags & (crate::markdown::MARK | crate::markdown::IMAGE) == 0) else { continue };
-            let why = match target(link, dir, home, look) {
+            let why = match target_in(link, dir, home, look, scope) {
                 Target::Heading(n) if n.is_empty() || n.starts_with("eq-") => None,
                 Target::Heading(n) => match n.strip_prefix("fn-") {
                     Some(note) => (!notes.contains(&note)).then(|| "No footnote has that name".to_owned()),
@@ -273,6 +289,7 @@ pub fn broken(text: &str, dir: &Path, home: &Path, look: &dyn Fn(&Path) -> Optio
                     (!names.contains(&name.to_lowercase())).then(|| format!("{} has no heading of that name", path.file_name().unwrap_or_default().to_string_lossy()))
                 }
                 Target::Refused => Some("A link of this kind is never followed".to_owned()),
+                Target::NoFolder => Some("A name in double brackets needs a file that is saved in a folder".to_owned()),
                 _ => None,
             };
             if let Some(why) = why {
