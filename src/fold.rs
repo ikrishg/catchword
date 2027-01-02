@@ -256,7 +256,7 @@ mod tests {
 
     #[test]
     fn a_callout_that_folds_hides_the_lines_under_its_title() {
-        let t = "> [!NOTE]-\n> one\n>\n> two\n\n> [!TIP]\n> plain\n\n> [!TIP]+\n> a\n> [!NOTE]-\n> b\n";
+        let t = "> [!NOTE]-\n> one\n>\n> two\n\n> [!TIP]\n> plain\n\n> [!TIP]+\n> a\n\n> [!NOTE]-\n> b\n";
         let p = parse(t);
         assert_eq!((what(&p, 0), reach(&p, 0)), (Some(What::Callout), Some(1..4)));
         // One that does not fold is a quote, and closes nothing.
