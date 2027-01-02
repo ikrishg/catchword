@@ -25,7 +25,7 @@ There is no download yet. The first signed release is on its way; until then, [b
 - **Saves by itself**, about half a second after a change. A new file has no name until you want one.
 - **Shares the file.** If another program changes it, both sides are kept. If you both changed the same line, it asks.
 - **Stays out of the way.** Each file has its own window. The outline and focus mode are in the menus until you want them. The word count stays at the foot.
-- **Exports** PDF with bookmarks, HTML and PNG. With [Pandoc](https://pandoc.org) installed, Word, EPUB, LaTeX and more.
+- **Exports** PDF with bookmarks, HTML and PNG. Print and PDF have margins, a header and a foot you choose, and pages that end between lines, rows and blocks. With [Pandoc](https://pandoc.org) installed, Word, EPUB, LaTeX and more.
 - **Speaks and listens.** VoiceOver, input methods, and text that runs from right to left.
 - **Two looks.** Rose Pine Dawn in light appearance, Ayu Dark in dark, following the Mac or the Appearance menu.
 

@@ -1258,6 +1258,31 @@ fn step(cmd: &str, rest: &str) -> f64 {
             let d = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) }.unwrap();
             d.writeToFile_atomically(&NSString::from_str(rest), true);
         }
+        "pagelayout" => crate::paging::show(mtm),
+        "layoutpick" => {
+            let n = n();
+            crate::paging::dev_set(n[0] as usize, n[1] as usize, "", false);
+        }
+        "layoutmargin" => {
+            let (i, t) = rest.split_once(' ').unwrap();
+            crate::paging::dev_set(i.parse().unwrap(), 0, t, true);
+        }
+        "shotlayout" => {
+            let Some(sw) = app.windows().iter().find(|w| w.title().to_string() == "Margins, Header and Footer") else {
+                println!("no page layout window");
+                return 0.02;
+            };
+            sw.displayIfNeeded();
+            let c = sw.contentView().unwrap();
+            // SAFETY: the frame view is only read.
+            let f = unsafe { c.superview() }.unwrap();
+            let r = f.bounds();
+            let rep = f.bitmapImageRepForCachingDisplayInRect(r).unwrap();
+            f.cacheDisplayInRect_toBitmapImageRep(r, &rep);
+            // SAFETY: no properties are passed.
+            let d = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) }.unwrap();
+            d.writeToFile_atomically(&NSString::from_str(rest), true);
+        }
         "shotsettings" => {
             let Some(sw) = app.windows().iter().find(|w| w.title().to_string() == "Settings") else {
                 println!("no settings window");

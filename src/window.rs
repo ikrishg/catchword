@@ -1453,11 +1453,7 @@ impl Page {
         info.setVerticalPagination(NSPrintingPaginationMode::Automatic);
         info.setHorizontallyCentered(false);
         info.setVerticallyCentered(false);
-        let m = crate::paging::saved().margins();
-        for (set, v) in [(sel!(setLeftMargin:), m[3]), (sel!(setRightMargin:), m[1]), (sel!(setTopMargin:), m[0]), (sel!(setBottomMargin:), m[2])] {
-            // SAFETY: each takes one CGFloat.
-            let _: () = unsafe { objc2::runtime::MessageReceiver::send_message(&*info, set, (v,)) };
-        }
+        crate::paging::margins_to(&info, &crate::paging::saved());
         info
     }
 

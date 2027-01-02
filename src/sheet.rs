@@ -96,7 +96,7 @@ pub fn pages(lines: &[Line], total: f64, room: f64) -> Vec<(f64, f64)> {
             return out;
         }
         // Where a page ends if it ends before atom `c`: in the gap, or just under a row that asks for a new page.
-        let cut_y = |c: usize| if forced[c - 1] { atoms[c - 1].foot + 2.0 } else { (atoms[c - 1].foot + atoms[c].top) / 2.0 };
+        let cut_y = |c: usize| if forced[c - 1] { atoms[c - 1].foot } else { (atoms[c - 1].foot + atoms[c].top) / 2.0 };
         let fits = |c: usize| (if forced[c - 1] { atoms[c - 1].foot } else { cut_y(c) }) - s <= room + 0.5;
         let limit = asked.map_or(n, |k| k + 1);
         let cut = match asked {
@@ -226,7 +226,7 @@ pub enum Item {
     Nothing,
     /// “2”
     Number,
-    /// “2 of 5”
+    /// “Page 2 of 5”
     NumberOf,
     /// The first heading, or the name of the file without its ending.
     Title,
@@ -243,7 +243,7 @@ impl Item {
         match self {
             Item::Nothing => "Nothing",
             Item::Number => "Page number",
-            Item::NumberOf => "Page number and pages",
+            Item::NumberOf => "Page 2 of 5",
             Item::Title => "Title",
             Item::Date => "Date",
             Item::Name => "File name",
@@ -271,7 +271,7 @@ pub fn words(item: Item, page: usize, pages: usize, f: &Facts) -> String {
     match item {
         Item::Nothing => String::new(),
         Item::Number => page.to_string(),
-        Item::NumberOf => format!("{page} of {pages}"),
+        Item::NumberOf => format!("Page {page} of {pages}"),
         Item::Title => f.title.to_owned(),
         Item::Date => f.date.to_owned(),
         Item::Name => f.name.to_owned(),
@@ -331,12 +331,15 @@ mod tests {
 
     const P: Kind = Kind::Para;
 
+    /// A line's kind, its rows and whether it asks for a new page.
+    type Laid = (Kind, Vec<(f64, f64)>, bool);
+
     fn line(kind: Kind, top: f64, rows: usize, h: f64) -> (Kind, Vec<(f64, f64)>) {
         (kind, (0..rows).map(|r| (top + r as f64 * h, top + (r + 1) as f64 * h)).collect())
     }
 
     /// Lines stacked down a page with a gap of `gap` between them.
-    fn stack(spec: &[(Kind, usize, bool)], h: f64, gap: f64) -> (Vec<(Kind, Vec<(f64, f64)>, bool)>, f64) {
+    fn stack(spec: &[(Kind, usize, bool)], h: f64, gap: f64) -> (Vec<Laid>, f64) {
         let mut y = 0.0;
         let mut v = Vec::new();
         for (k, rows, br) in spec {
@@ -500,7 +503,7 @@ mod tests {
         let p = run(&spec, 10.0, 100.0);
         assert_eq!(p.len(), 2);
         // The first page ends just under its last row, the second starts at the next text.
-        assert!(p[0].1 >= 20.0 && p[0].1 < 25.0, "{p:?}");
+        assert!((p[0].1 - 20.0).abs() < 0.01, "{p:?}");
         assert!(p[1].0 >= 30.0 - ABOVE - 0.5, "{p:?}");
     }
 
@@ -561,7 +564,7 @@ mod tests {
     fn words_for_a_header() {
         let f = Facts { title: "A title", name: "a.md", date: "1 Jan" };
         assert_eq!(words(Item::Number, 2, 5, &f), "2");
-        assert_eq!(words(Item::NumberOf, 2, 5, &f), "2 of 5");
+        assert_eq!(words(Item::NumberOf, 2, 5, &f), "Page 2 of 5");
         assert_eq!(words(Item::Title, 2, 5, &f), "A title");
         assert_eq!(words(Item::Name, 2, 5, &f), "a.md");
         assert_eq!(words(Item::Date, 2, 5, &f), "1 Jan");
