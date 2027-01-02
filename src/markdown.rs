@@ -2541,4 +2541,99 @@ mod tests {
             words(&s, &p);
         }
     }
+
+    fn on(s: &str) -> Parsed {
+        parse_with(s, Extras::default())
+    }
+
+    fn word(l: &Line, s: &str, flag: u32) -> Option<String> {
+        let u: Vec<u16> = s.encode_utf16().collect();
+        l.runs.iter().find(|r| r.flags & flag != 0).map(|r| String::from_utf16_lossy(&u[r.range.clone()]))
+    }
+
+    #[test]
+    fn a_definition_list_is_drawn_as_a_term_and_its_meaning() {
+        let s = "Apple\n: A fruit\n    and more\n\nPear\n\n:   Another\n";
+        let p = on(s);
+        assert_eq!(word(&p.lines[0], s, TERM).as_deref(), Some("Apple"));
+        // The colon is a mark of the line's start, not shown; the meaning is set in.
+        assert_eq!((p.lines[1].prefix, p.lines[1].depth, p.lines[0].depth), (2, 1, 0));
+        assert_eq!((p.lines[2].prefix, p.lines[2].depth), (4, 1));
+        assert_eq!((p.lines[6].prefix, p.lines[6].depth), (4, 1));
+        assert!(p.lines.iter().all(|l| l.kind == Kind::Para || l.kind == Kind::Blank));
+        // Off, a paragraph as before.
+        let p = parse_with(s, Extras { definitions: false, ..Extras::default() });
+        assert!(p.lines.iter().all(|l| l.runs.is_empty() && l.depth == 0));
+    }
+
+    #[test]
+    fn an_abbreviation_is_known_where_it_stands() {
+        let s = "The HTML, not HTMLS or `HTML`.\n\n*[HTML]: Hyper Text Markup Language\n";
+        let p = on(s);
+        assert_eq!(p.abbrs, [("HTML".to_owned(), "Hyper Text Markup Language".to_owned())]);
+        assert_eq!(p.lines[0].runs.iter().filter(|r| r.flags & ABBR != 0).count(), 1);
+        assert_eq!(word(&p.lines[0], s, ABBR).as_deref(), Some("HTML"));
+        // The line that says it is a note, and the file is as it was.
+        assert!(p.lines[2].runs.iter().all(|r| r.flags == code::COMMENT));
+        assert_eq!(p.lines[2].runs[0].range, 0..p.lines[2].len);
+        assert!(parse_with(s, Extras { abbreviations: false, ..Extras::default() }).lines.iter().all(|l| l.runs.iter().all(|r| r.flags & (ABBR | code::COMMENT) == 0)));
+    }
+
+    #[test]
+    fn a_note_in_the_line_is_one_run() {
+        let s = "a^[one [two] three] b ^[open\n`^[c]` \\^[d]";
+        let p = on(s);
+        assert_eq!(word(&p.lines[0], s, INOTE).as_deref(), Some("^[one [two] three]"));
+        assert_eq!(p.lines[0].runs.iter().filter(|r| r.flags & INOTE != 0).count(), 1);
+        assert!(p.lines[1].runs.iter().all(|r| r.flags & INOTE == 0));
+    }
+
+    #[test]
+    fn a_comment_is_dimmed_and_hides_nothing_else() {
+        let s = "a %% *b* :tada: == c %% d ==e==\n\n%%\n# not a heading\n- not a list\n%%\n\n`%%` x %%\n\n%%\nnever ends\n\n# Real\n";
+        let p = on(s);
+        assert_eq!(word(&p.lines[0], s, code::COMMENT).as_deref(), Some("%% *b* :tada: == c %%"));
+        assert!(p.lines[0].objects.is_empty());
+        assert_eq!(p.lines[0].runs.iter().filter(|r| r.flags & HILITE != 0 && r.flags & MARK == 0).count(), 1);
+        for i in 2..=5 {
+            assert_eq!((p.lines[i].kind, p.lines[i].marker.is_none()), (Kind::Para, true), "{i}");
+        }
+        assert_eq!(p.lines[3].runs[0].flags, code::COMMENT);
+        assert_eq!(p.headings.iter().map(|h| h.text.as_str()).collect::<Vec<_>>(), ["Real"]);
+        // Nothing to end it, so nothing is a comment; nor is a lone pair in code.
+        assert!(p.lines[7].runs.iter().all(|r| r.flags & code::COMMENT == 0));
+        assert!(p.lines[9..].iter().all(|l| l.runs.iter().all(|r| r.flags & code::COMMENT == 0)));
+    }
+
+    #[test]
+    fn a_callout_that_folds_says_so() {
+        let s = "> [!NOTE]-\n> a\n\n> [!TIP]+ \n> b\n\n> [!NOTE]\n> c\n\n```\n> [!NOTE]-\n```\n\n> [!NOTE]- title\n";
+        let p = on(s);
+        let got: Vec<(Kind, Option<bool>)> = p.lines.iter().map(|l| (l.kind, l.callout)).filter(|k| matches!(k.0, Kind::Alert(_))).collect();
+        assert_eq!(got, [(Kind::Alert(0), Some(false)), (Kind::Alert(1), Some(true)), (Kind::Alert(0), None)]);
+        assert!(parse_with(s, Extras { callouts: false, ..Extras::default() }).lines.iter().all(|l| l.callout.is_none() && !matches!(l.kind, Kind::Alert(_)) || l.kind == Kind::Alert(0)));
+        assert_eq!(foldable(s).iter().map(|f| f.1).collect::<Vec<_>>(), [false, true]);
+    }
+
+    /// What the new kinds do to a file that uses none of them: nothing.
+    #[test]
+    fn files_that_use_none_of_the_new_kinds_read_as_before() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut files = vec![dir.join("README.md"), dir.join("CHANGELOG.md"), dir.join("docs/features.md"), dir.join("CONTRIBUTING.md"), dir.join("SECURITY.md")];
+        files.extend(std::fs::read_dir(dir.join("docs")).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "md")));
+        let off = Extras { definitions: false, abbreviations: false, notes: false, comments: false, callouts: false, ..Extras::default() };
+        let mut n = 0;
+        for f in files {
+            let Ok(s) = std::fs::read_to_string(&f) else { continue };
+            if s.contains("%%") || s.contains("^[") || s.contains("*[") || s.contains("]-") || s.contains("]+") {
+                continue;
+            }
+            n += 1;
+            let (a, b) = (parse_with(&s, off), parse_with(&s, Extras::default()));
+            // Only a line that starts with a colon, under a term, reads differently.
+            let defs = s.lines().any(|l| l.starts_with(':'));
+            assert!(defs || format!("{a:?}") == format!("{b:?}"), "{}", f.display());
+        }
+        assert!(n >= 3);
+    }
 }
