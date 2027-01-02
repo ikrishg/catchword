@@ -311,6 +311,64 @@ enum Show {
     Words(String),
 }
 
+/// A character of a table cell that shows, as the layout places it: the top
+/// and height of its line, and where it starts along that line.
+struct Piece {
+    top: f64,
+    height: f64,
+    ch: usize,
+    x: f64,
+}
+
+/// The bands, top and bottom, of the body rows of a table whose rows a view
+/// sort moved, in the order of the file. `from` is where the rows start.
+fn sorted_bands(from: f64, lift: &[f64], tall: &[f64]) -> Vec<(f64, f64)> {
+    lift.iter().zip(tall).map(|(up, h)| (from + up, from + up + h)).collect()
+}
+
+/// The band that holds a height, whatever order the bands are in.
+fn band_at(bands: &[(f64, f64)], y: f64) -> Option<usize> {
+    bands.iter().position(|(top, bottom)| y >= *top && y < *bottom)
+}
+
+/// The insertion place a point gives in a cell. `pieces` are the characters
+/// of the cell that show, in order; `to` is the place after the last one, and
+/// `stop` is where that is along its line. The line is the one under the
+/// point, or else the nearest, and the place the one nearest along it. Of
+/// places that are the same (marks that do not show stand where the next
+/// letter does), the last, so the caret goes to the letter.
+fn cell_index(pieces: &[Piece], to: usize, stop: f64, at: NSPoint) -> usize {
+    let Some(line) = pieces.iter().map(|p| p.top).min_by(|a, b| {
+        let away = |top: f64| pieces.iter().filter(|p| p.top == top).map(|p| gap(at.y, (p.top, p.height))).fold(f64::MAX, f64::min);
+        away(*a).total_cmp(&away(*b))
+    }) else {
+        return to;
+    };
+    let mine: Vec<&Piece> = pieces.iter().filter(|p| p.top == line).collect();
+    let mut places: Vec<(usize, f64)> = mine.iter().map(|p| (p.ch, p.x)).collect();
+    if mine.last().is_some_and(|m| pieces.last().is_some_and(|l| l.ch == m.ch)) {
+        places.push((to, stop));
+    }
+    let mut best = (to, f64::MAX);
+    for (ch, x) in places {
+        if (x - at.x).abs() <= best.1 {
+            best = (ch, (x - at.x).abs());
+        }
+    }
+    best.0
+}
+
+/// The column of a table a horizontal place is in, or the one nearest to it.
+fn nearest_column(x: &[f64], w: &[f64], at: f64) -> usize {
+    let away = |i: usize| if at < x[i] { x[i] - at } else { (at - (x[i] + w[i])).max(0.0) };
+    (0..x.len().min(w.len())).min_by(|a, b| away(*a).total_cmp(&away(*b))).unwrap_or(0)
+}
+
+/// How far a height is from a band `(top, height)`: nothing inside it.
+fn gap(y: f64, (top, height): (f64, f64)) -> f64 {
+    if y < top { top - y } else { (y - (top + height)).max(0.0) }
+}
+
 /// The cell of a table row that holds an offset of the line. A pipe belongs to
 /// the cell before it.
 fn cell_at(l: &Line, rel: usize) -> usize {
@@ -1873,6 +1931,34 @@ define_class!(
     pub struct Layout;
 
     impl Layout {
+        /// The two ways the text view asks what a click is on. A row that a
+        /// view sort lifted above the rows before it is found by its own place.
+        #[unsafe(method(characterIndexForPoint:inTextContainer:fractionOfDistanceBetweenInsertionPoints:))]
+        fn char_at(&self, at: NSPoint, tc: &NSTextContainer, f: *mut f64) -> usize {
+            if let Some(i) = self.sorted_hit(at) {
+                // SAFETY: AppKit passes null or a place for the fraction.
+                if let Some(f) = unsafe { f.as_mut() } {
+                    *f = 0.0;
+                }
+                return i;
+            }
+            // SAFETY: the same call, passed on.
+            unsafe { msg_send![super(self), characterIndexForPoint: at, inTextContainer: tc, fractionOfDistanceBetweenInsertionPoints: f] }
+        }
+
+        #[unsafe(method(glyphIndexForPoint:inTextContainer:fractionOfDistanceThroughGlyph:))]
+        fn glyph_at(&self, at: NSPoint, tc: &NSTextContainer, f: *mut f64) -> usize {
+            if let Some(i) = self.sorted_hit(at) {
+                // SAFETY: AppKit passes null or a place for the fraction.
+                if let Some(f) = unsafe { f.as_mut() } {
+                    *f = 0.0;
+                }
+                return self.glyphIndexForCharacterAtIndex(i);
+            }
+            // SAFETY: the same call, passed on.
+            unsafe { msg_send![super(self), glyphIndexForPoint: at, inTextContainer: tc, fractionOfDistanceThroughGlyph: f] }
+        }
+
         #[unsafe(method(drawBackgroundForGlyphRange:atPoint:))]
         fn draw_background(&self, glyphs: NSRange, origin: NSPoint) {
             self.clipped(glyphs, origin, false, |g| {
@@ -1891,6 +1977,43 @@ define_class!(
 );
 
 impl Layout {
+    /// The character at a point in the body of a table whose rows a view sort
+    /// has moved, or none if the point is not in such a row. The text system
+    /// finds a point by walking the lines down the page, and a row that was
+    /// lifted above the rows before it is never found, so the click lands in
+    /// another row. Here the row is the one drawn under the point and the
+    /// cell is the column it stands in. The point is in the text container.
+    fn sorted_hit(&self, q: NSPoint) -> Option<usize> {
+        let core = self.ivars();
+        if core.source.get() {
+            return None;
+        }
+        let p = core.parsed();
+        let tables = core.tables.borrow().clone();
+        for g in tables.iter().filter(|g| g.sorted() && g.lines.end <= p.lines.len()) {
+            let head = self.frag(p.starts[g.lines.start]).origin.y;
+            let gap = if g.gap > 0.0 { g.gap } else { g.head_h };
+            let Some(row) = band_at(&sorted_bands(head + gap, &g.lift, &g.tall), q.y) else { continue };
+            let i = g.lines.start + 2 + row;
+            let (l, a) = (&p.lines[i], p.starts[i]);
+            let Some(last) = l.cells.len().checked_sub(1) else { continue };
+            let c = &l.cells[nearest_column(&g.x, &g.w, q.x).min(last)];
+            let (from, to) = (a + c.inner.start, a + c.inner.end);
+            // Each character of the cell that shows, where its line is and where it starts.
+            let mut pieces: Vec<Piece> = Vec::new();
+            for ch in from..to {
+                let Some(gl) = self.glyph(ch) else { continue };
+                let f = self.frag(ch);
+                pieces.push(Piece { top: f.origin.y, height: f.size.height, ch, x: f.origin.x + self.locationForGlyphAtIndex(gl).x });
+            }
+            let Some(end) = pieces.last().and_then(|e| self.glyph(e.ch)) else { return Some(from) };
+            // SAFETY: a null range pointer is allowed.
+            let used = unsafe { self.lineFragmentUsedRectForGlyphAtIndex_effectiveRange(end, std::ptr::null_mut()) };
+            return Some(cell_index(&pieces, to, used.origin.x + used.size.width, q));
+        }
+        None
+    }
+
     /// Draws a run of glyphs in parts, each table or code block that scrolls sideways cut to its frame.
     fn clipped(&self, glyphs: NSRange, origin: NSPoint, glyphs_only: bool, draw: impl Fn(NSRange)) {
         let core = self.ivars();
@@ -2873,6 +2996,8 @@ define_class!(
 
         #[unsafe(method(drawInsertionPointInRect:color:turnedOn:))]
         fn draw_caret(&self, r: NSRect, color: &NSColor, on: bool) {
+            #[cfg(feature = "dev")]
+            DRAWN.with(|d| d.set(Some(r)));
             if self.ivars().reading.get() {
                 return;
             }
@@ -6248,7 +6373,30 @@ pub fn reading_step(code: u16, chars: &str, shift: bool) -> Option<(bool, bool)>
 }
 
 #[cfg(feature = "dev")]
+thread_local! {
+    /// The last rectangle the text system asked the caret to be drawn in.
+    static DRAWN: std::cell::Cell<Option<NSRect>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(feature = "dev")]
 impl TextView {
+    /// Where the caret is drawn now: what the text system last asked for, after a redraw.
+    pub fn drawn_caret(&self) -> Option<NSRect> {
+        // SAFETY: plain calls on the view and its window, on the main thread.
+        unsafe {
+            if let Some(w) = self.window() {
+                w.makeKeyAndOrderFront(None);
+                w.makeFirstResponder(Some(self));
+            }
+            let _: () = msg_send![self, updateInsertionPointStateAndRestartTimer: true];
+        }
+        self.setNeedsDisplay(true);
+        if let Some(w) = self.window() {
+            w.displayIfNeeded();
+        }
+        DRAWN.get()
+    }
+
     pub fn box_points(&self) -> Vec<(usize, NSPoint)> {
         let (lm, p, o) = (self.layout(), self.ivars().parsed(), self.textContainerOrigin());
         (0..p.lines.len()).flat_map(|i| lm.boxes(&p, i)).map(|(ch, _, r)| (ch, NSPoint::new(r.origin.x + o.x + r.size.width / 2.0, r.origin.y + o.y + r.size.height / 2.0))).collect()
@@ -6362,9 +6510,10 @@ fn reading_menu(m: &NSMenu) {
 #[cfg(test)]
 mod tests {
     use super::{
-        READABLE, bare_end, blank_height, body_lifts, carry, cell_at, clamp_shift, code_room, code_view, continued, copy_button, copy_reserve, fit, on_copy, reading_step, reveal, right_click,
-        slide_column, snap, spread, stick_head,
+        Piece, READABLE, band_at, bare_end, blank_height, body_lifts, carry, cell_at, cell_index, clamp_shift, code_room, code_view, continued, copy_button, copy_reserve, fit, nearest_column,
+        on_copy, reading_step, reveal, right_click, slide_column, snap, sorted_bands, spread, stick_head,
     };
+    use objc2_foundation::NSPoint;
 
     #[test]
     fn a_slide_is_laid_out_for_the_screen() {
@@ -6413,6 +6562,68 @@ mod tests {
         // Two tables with the same first row: the one on the same line wins.
         let twins = [(2, "| a |", 10.0), (8, "| a |", 30.0)];
         assert_eq!(carry(&twins, 8, "| a |"), 30.0);
+    }
+
+    #[test]
+    fn a_body_row_lifted_above_the_rows_before_it_is_found_where_it_is_drawn() {
+        // File rows 20, 30 and 10 high, shown in the order 2, 0, 1: the last row of the file is drawn first.
+        let tall = [20.0, 30.0, 10.0];
+        let bands = sorted_bands(100.0, &body_lifts(&tall, &[2, 0, 1]), &tall);
+        assert_eq!(bands, [(110.0, 130.0), (130.0, 160.0), (100.0, 110.0)]);
+        // A point at the top belongs to the last row of the file, though its lines come last in the text.
+        assert_eq!(band_at(&bands, 105.0), Some(2));
+        assert_eq!(band_at(&bands, 115.0), Some(0));
+        assert_eq!(band_at(&bands, 159.0), Some(1));
+        assert_eq!(band_at(&bands, 160.0), None);
+        assert_eq!(band_at(&bands, 99.0), None);
+    }
+
+    #[test]
+    fn a_point_in_a_table_is_in_the_column_it_stands_over_or_the_nearest() {
+        let (x, w) = ([54.0, 106.0], [40.0, 84.0]);
+        assert_eq!(nearest_column(&x, &w, 60.0), 0);
+        assert_eq!(nearest_column(&x, &w, 106.0), 1);
+        assert_eq!(nearest_column(&x, &w, 190.0), 1);
+        assert_eq!(nearest_column(&x, &w, 10.0), 0);
+        // In the gap between two columns, the nearer.
+        assert_eq!(nearest_column(&x, &w, 102.0), 1);
+        assert_eq!(nearest_column(&x, &w, 98.0), 0);
+    }
+
+    #[test]
+    fn a_click_in_a_cell_puts_the_caret_at_the_letter_nearest_it() {
+        let fig = [Piece { top: 83.0, height: 24.0, ch: 57, x: 106.0 }, Piece { top: 83.0, height: 24.0, ch: 58, x: 112.0 }, Piece { top: 83.0, height: 24.0, ch: 59, x: 120.0 }];
+        assert_eq!(cell_index(&fig, 60, 128.0, NSPoint::new(106.5, 95.0)), 57);
+        assert_eq!(cell_index(&fig, 60, 128.0, NSPoint::new(111.0, 95.0)), 58);
+        // Past the last letter, or to the left of the first: the ends of the cell.
+        assert_eq!(cell_index(&fig, 60, 128.0, NSPoint::new(300.0, 95.0)), 60);
+        assert_eq!(cell_index(&fig, 60, 128.0, NSPoint::new(0.0, 95.0)), 57);
+        // A point under the row still belongs to the only line the cell has.
+        assert_eq!(cell_index(&fig, 60, 128.0, NSPoint::new(106.5, 500.0)), 57);
+        // A cell with nothing in it ends where it starts.
+        assert_eq!(cell_index(&[], 40, 0.0, NSPoint::new(1.0, 1.0)), 40);
+    }
+
+    #[test]
+    fn marks_that_do_not_show_leave_the_caret_at_the_letter_after_them() {
+        // `**zoo**` with its marks hidden: the marks and the first letter stand at one place.
+        let at = |ch| Piece { top: 10.0, height: 24.0, ch, x: 106.0 };
+        let zoo = [at(10), at(11), at(12)];
+        assert_eq!(cell_index(&zoo, 20, 130.0, NSPoint::new(106.0, 20.0)), 12);
+    }
+
+    #[test]
+    fn a_click_in_a_cell_that_wraps_goes_to_the_line_under_it() {
+        let at = |top, ch, x| Piece { top, height: 24.0, ch, x };
+        let wrapped = [at(10.0, 1, 0.0), at(10.0, 2, 5.0), at(34.0, 3, 0.0), at(34.0, 4, 5.0)];
+        assert_eq!(cell_index(&wrapped, 5, 10.0, NSPoint::new(6.0, 40.0)), 4);
+        // At the end of the second line, after the last letter of the cell.
+        assert_eq!(cell_index(&wrapped, 5, 10.0, NSPoint::new(90.0, 40.0)), 5);
+        // At the end of the first line the caret stays on that line, before its last letter's successor.
+        assert_eq!(cell_index(&wrapped, 5, 10.0, NSPoint::new(90.0, 15.0)), 2);
+        // Above or below the cell, the nearest line.
+        assert_eq!(cell_index(&wrapped, 5, 10.0, NSPoint::new(0.0, 0.0)), 1);
+        assert_eq!(cell_index(&wrapped, 5, 10.0, NSPoint::new(0.0, 99.0)), 3);
     }
 
     #[test]
