@@ -1633,6 +1633,11 @@ impl Page {
 
     /// The text on paper, without the window's margins: light, unless `night`.
     pub fn paper(&self, info: &NSPrintInfo, text: f64, night: bool) -> (Retained<TextView>, Retained<TextDelegate>) {
+        self.paper_of(info, text, night, &self.view.whole())
+    }
+
+    /// The same for some other text, such as the start of the file.
+    pub fn paper_of(&self, info: &NSPrintInfo, text: f64, night: bool, body: &catchword::text::Text) -> (Retained<TextView>, Retained<TextDelegate>) {
         let mtm = self.view.mtm();
         let none: Weak<Page> = Weak::new();
         let size = info.imageablePageBounds().size;
@@ -1648,8 +1653,10 @@ impl Page {
         v.setAppearance(NSAppearance::appearanceNamed(unsafe { if night { NSAppearanceNameDarkAqua } else { NSAppearanceNameAqua } }).as_deref());
         v.setTextContainerInset(NSSize::ZERO);
         v.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(width, 100.0)));
-        v.load(&self.view.whole());
+        v.load(body);
         v.fit();
+        let name = self.path().file_name().unwrap_or_default().to_string_lossy().into_owned();
+        v.core().pages.borrow_mut().dress(crate::paging::saved(), self.heading_title(), name);
         (v, d)
     }
 
@@ -1661,7 +1668,8 @@ impl Page {
         info.setVerticalPagination(NSPrintingPaginationMode::Automatic);
         info.setHorizontallyCentered(false);
         info.setVerticallyCentered(false);
-        for (set, v) in [(sel!(setLeftMargin:), 64.0), (sel!(setRightMargin:), 64.0), (sel!(setTopMargin:), 60.0), (sel!(setBottomMargin:), 60.0f64)] {
+        let m = crate::paging::saved().margins();
+        for (set, v) in [(sel!(setLeftMargin:), m[3]), (sel!(setRightMargin:), m[1]), (sel!(setTopMargin:), m[0]), (sel!(setBottomMargin:), m[2])] {
             // SAFETY: each takes one CGFloat.
             let _: () = unsafe { objc2::runtime::MessageReceiver::send_message(&*info, set, (v,)) };
         }

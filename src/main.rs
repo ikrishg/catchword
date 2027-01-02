@@ -10,6 +10,7 @@ mod finder;
 mod fromweb;
 mod long;
 mod picfiles;
+mod paging;
 mod pictures;
 mod present;
 mod quick;

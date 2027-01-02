@@ -140,7 +140,7 @@ fn key(s: &'static CFString) -> &'static NSString {
 }
 
 impl Page {
-    fn heading_title(&self) -> String {
+    pub fn heading_title(&self) -> String {
         let name = self.path().file_stem().unwrap_or_default().to_string_lossy().into_owned();
         self.view.head(0).map_or(name, |h| h.text)
     }
@@ -148,8 +148,18 @@ impl Page {
     /// Pages as they would be printed, with links and bookmarks.
     pub fn pdf(&self, to: &Path) -> io::Result<()> {
         self.view.finish_composing();
+        let bytes = self.printed(&self.view.whole(), true)?;
+        doc::write_new(to, &bytes, true)
+    }
+
+    /// The pages of `body` as a PDF, for a picture of the first.
+    pub fn pdf_data(&self, body: &catchword::text::Text) -> Option<Retained<NSData>> {
+        self.printed(body, false).ok().map(|b| NSData::with_bytes(&b))
+    }
+
+    fn printed(&self, body: &catchword::text::Text, marked: bool) -> io::Result<Vec<u8>> {
         let info = Self::print_info();
-        let (v, _d) = self.paper(&info, 11.0, false);
+        let (v, _d) = self.paper_of(&info, 11.0, false, body);
         let raw = aside("pdf");
         let url = NSURL::fileURLWithPath(&NSString::from_str(&raw.to_string_lossy()));
         // SAFETY: the keys and values are what NSPrintInfo documents.
@@ -163,10 +173,10 @@ impl Page {
         v.core().sheets.borrow_mut().clear();
         let made = op.runOperation();
         let sheets = v.core().sheets.take();
-        let marked = made.then(|| self.mark(&v, &url, &sheets, &info)).flatten();
+        let marked = (made && marked).then(|| self.mark(&v, &url, &sheets, &info)).flatten();
         let bytes = marked.map_or_else(|| std::fs::read(&raw), Ok);
         let _ = std::fs::remove_file(&raw);
-        doc::write_new(to, &bytes?, true)
+        bytes
     }
 
     /// One slide to a page, in the look of the paper.
