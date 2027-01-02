@@ -91,6 +91,9 @@ pub const KINDS: &[(&str, &str)] = &[
     ("See where a link goes", "Links"),
     ("Copy Link to a heading", "Links"),
     ("List broken links", "Links"),
+    ("Wiki links: a note by its name", "Wiki links"),
+    ("Wiki links: completion of names and headings", "Wiki links"),
+    ("What links here", "Wiki links"),
     ("Emphasis, strong, code, strikethrough", "Text and styles"),
     ("Highlight, superscript, subscript", "Highlight"),
     ("Highlight, superscript, subscript", "Superscript and subscript"),
@@ -213,7 +216,12 @@ mod tests {
         // Three kinds of diagram, inline and block maths, chemistry, a picture.
         assert!(diagrams >= 3 && maths >= 4 && pictures >= 1, "{diagrams} {maths} {pictures}");
         let dir = std::path::Path::new("/nowhere");
-        let broken = crate::link::broken(SAMPLE, dir, dir, &|_| None, &|_| None);
+        // The page's own name is a note of its folder, which the wiki links on it lead to.
+        let me = dir.join(NAME);
+        let scope = crate::wiki::Scope { root: dir.to_owned(), notes: vec![me.clone()] };
+        let read = |p: &std::path::Path| (p == me).then(|| SAMPLE.to_owned());
+        let look = |p: &std::path::Path| (p == me).then(|| crate::link::Seen { real: me.clone(), folder: false, runs: false, package: false });
+        let broken = crate::link::broken_in(SAMPLE, dir, dir, &look, &read, Some(&scope));
         assert!(broken.is_empty(), "{:?}", broken.iter().map(|b| (&b.words, &b.why)).collect::<Vec<_>>());
         assert!(p.headings.len() > 20 && p.abbrs.len() == 1);
     }
@@ -235,6 +243,7 @@ mod tests {
             ("notes", Extras { notes: false, ..on }),
             ("comments", Extras { comments: false, ..on }),
             ("callouts", Extras { callouts: false, ..on }),
+            ("wiki", Extras { wiki: false, ..on }),
         ];
         for (name, e) in cases {
             assert_ne!(read(e), base, "turning {name} off or on changes nothing on the page");
