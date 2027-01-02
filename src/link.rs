@@ -57,8 +57,8 @@ pub fn look(p: &Path) -> Option<Seen> {
 /// Kinds of file that open as documents, in apps that do not run them. Any
 /// other kind asks first.
 const DOCUMENTS: &[&str] = &[
-    "txt", "text", "rtf", "pdf", "png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "tif", "tiff", "bmp", "svg", "ico", "html", "htm", "csv", "tsv", "json", "xml", "yaml", "yml", "toml", "log",
-    "tex", "bib", "mp3", "m4a", "aac", "wav", "aiff", "flac", "mp4", "m4v", "mov", "docx", "doc", "xlsx", "xls", "pptx", "ppt", "odt", "ods", "odp", "epub", "pages", "numbers", "key",
+    "txt", "text", "rtf", "pdf", "png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "tif", "tiff", "bmp", "ico", "csv", "tsv", "json", "xml", "yaml", "yml", "toml", "log", "tex", "bib", "mp3",
+    "m4a", "aac", "wav", "aiff", "flac", "mp4", "m4v", "mov", "docx", "doc", "xlsx", "xls", "pptx", "ppt", "odt", "ods", "odp", "epub", "pages", "numbers", "key",
 ];
 
 fn ext(p: &Path) -> Option<String> {
@@ -123,6 +123,11 @@ const PROGRAMS: &[(&str, &str)] = &[
     ("bat", "a Windows script"),
     ("cmd", "a Windows script"),
     ("ps1", "a PowerShell script"),
+    // These open in the browser, where their scripts run.
+    ("html", "a web page, which runs scripts in the browser"),
+    ("htm", "a web page, which runs scripts in the browser"),
+    ("xhtml", "a web page, which runs scripts in the browser"),
+    ("svg", "a drawing that can run scripts in the browser"),
 ];
 
 /// What a file is in words when it must ask before it is opened, or `None`
@@ -238,7 +243,7 @@ mod tests {
         fs::create_dir_all(d.join("w/Some.app/Contents/MacOS")).unwrap();
         fs::write(d.join("w/Some.app/Contents/Info.plist"), "").unwrap();
         fs::create_dir_all(d.join("w/Plain.bundle")).unwrap();
-        for f in ["other.md", "notes.md", "paper one.pdf", "x.term", "go.command", "a.scpt", "setup.pkg", "data.xyz", "noext", "pic.png"] {
+        for f in ["other.md", "notes.md", "paper one.pdf", "x.term", "go.command", "a.scpt", "setup.pkg", "data.xyz", "noext", "pic.png", "page.html", "old.HTM", "art.svg"] {
             fs::write(d.join("w").join(f), "x").unwrap();
         }
         for f in ["run", "marked.md"] {
@@ -311,6 +316,11 @@ mod tests {
         assert_eq!(asks("data.xyz").1, "a kind of file Catchword doesn’t know, which may run something");
         assert_eq!(asks("noext").1, "a kind of file Catchword doesn’t know, which may run something");
         assert_eq!(asks("Plain.bundle").1, "a plug-in");
+        // Pages and drawings open in the browser and run scripts there.
+        assert_eq!(asks("page.html"), (w.join("page.html"), "a web page, which runs scripts in the browser"));
+        assert_eq!(asks("old.HTM#top").1, "a web page, which runs scripts in the browser");
+        assert_eq!(asks("art.svg").1, "a drawing that can run scripts in the browser");
+        assert!(matches!(t(&w, "pic.png"), Target::File(_)));
     }
 
     #[test]
