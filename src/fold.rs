@@ -11,6 +11,8 @@ pub enum What {
     Heading(u8),
     Item,
     Code,
+    /// A callout that folds, `> [!NOTE]-`.
+    Callout,
 }
 
 /// What line `i` is, if it can be closed.
@@ -23,6 +25,7 @@ pub fn what(p: &Parsed, i: usize) -> Option<What> {
     match l.kind {
         Kind::Heading(n) => Some(What::Heading(n)),
         Kind::Code { .. } if code_span(p, i).is_some_and(|s| s.start == i) => Some(What::Code),
+        Kind::Alert(_) if l.callout.is_some() => Some(What::Callout),
         _ if matches!(l.marker, Some(Marker::Bullet | Marker::Number(_) | Marker::Task { .. })) => Some(What::Item),
         _ => None,
     }
@@ -31,8 +34,8 @@ pub fn what(p: &Parsed, i: usize) -> Option<What> {
 /// The lines closing line `i` hides. None when it has nothing under it.
 ///
 /// A heading hides what is under it up to the next heading as high as it, a
-/// list item the lines that belong to it, and a code block all but its first
-/// line of code. Blank lines at the end stay, so the space before what follows does
+/// list item the lines that belong to it, a callout the lines under its title,
+/// and a code block all but its first line of code. Blank lines at the end stay, so the space before what follows does
 /// not change.
 pub fn reach(p: &Parsed, i: usize) -> Option<Range<usize>> {
     let n = p.lines.len();
@@ -48,6 +51,8 @@ pub fn reach(p: &Parsed, i: usize) -> Option<Range<usize>> {
             let to = (i + 1..n).find(|&j| !(blank(j) || p.lines[j].depth > d || p.lines[j].depth == d && p.lines[j].marker.is_none() && d > 0)).unwrap_or(n);
             i + 1..to
         }
+        // The lines of the quote, up to where another callout begins.
+        What::Callout => i + 1..(i + 1..n).find(|&j| p.lines[j].alert == 0 || matches!(p.lines[j].kind, Kind::Alert(_))).unwrap_or(n),
         // The closing fence stays: it gives the band its foot.
         What::Code => i + 1..code_span(p, i)?.end,
     };
