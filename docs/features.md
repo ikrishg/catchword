@@ -74,9 +74,9 @@
 |  | Changes made by another program | yes | Both sides are merged or kept |
 |  | New, Save As, Duplicate, Rename, Move | yes |  |
 |  | Open recent, reopen a closed file | yes |  |
-|  | Tabs | no | Each file opens in its own window. File > Close All closes every window |
+|  | Tabs | not yet | Each file opens in its own window. File > Close All closes every window |
 |  | Files come back at the next start | yes | Each in its own window |
-|  | Folder sidebar with tree and list | no | Files open from File > Open, Open Quickly, or a folder chosen with Open Folder |
+|  | Folder sidebar with tree and list | not yet | Files open from File > Open, Open Quickly, or a folder chosen with Open Folder |
 |  | Search in a folder | yes | Find > Search in Folder (Shift-Command-F); matching files and lines, without a sidebar. Case, Whole Words and Regex are switches; a pattern that is not valid is told in words |
 |  | Open quickly | yes | Shift-Command-O; Catchword's type and colours |
 |  | Open from an address | yes | File > Open from Address… (Option-Command-L). Asks first, and says from where. Only `https:` addresses are fetched; `http:` is refused. A GitHub page becomes the raw file. It opens for reading, and after a restart it comes back for reading, not as an unnamed draft; Save As keeps a copy. The file on the web is not changed |
@@ -94,7 +94,7 @@
 |  | Word count | yes | Always at the foot; View > Word Count still gives characters, lines and reading time |
 |  | Characters, lines, reading time, selection | yes |  |
 |  | Light and dark | yes |  |
-|  | Your own themes | no | Two looks come with the app, Rose Pine Dawn and Ayu Dark, and there is no way to add more |
+|  | Your own themes | not yet | Two looks come with the app, Rose Pine Dawn and Ayu Dark, and there is no way to add more |
 | **Out and in** |  |  |  |
 |  | Print | yes |  |
 |  | Choose margins, header and footer for a PDF | not yet | It takes the paper from Page Setup |
