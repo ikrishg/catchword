@@ -859,7 +859,7 @@ impl Core {
         // SAFETY: a null range pointer is allowed.
         let f = unsafe { st.attribute_atIndex_effectiveRange(NSFontAttributeName, at, std::ptr::null_mut()) }.and_then(|f| f.downcast::<NSFont>().ok());
         let f = f.unwrap_or_else(|| font(self.size.get(), TEXT));
-        theme::text_width(&NSString::from_str(&format!(" {}", catchword::changes::shown(&c.was))), &f)
+        theme::text_width(&NSString::from_str(&format!("{}\u{2009}", catchword::changes::shown(&c.was))), &f)
     }
 
     fn style_line_plain(&self, st: &NSTextStorage, p: &Parsed, i: usize, active: bool) {
@@ -2358,7 +2358,7 @@ impl Layout {
                 let g = self.glyphRangeForCharacterRange_actualCharacterRange(NSRange::new(at - 1, 1), std::ptr::null_mut());
                 (g, self.lineFragmentRectForGlyphAtIndex_effectiveRange(g.location, std::ptr::null_mut()), self.lineFragmentUsedRectForGlyphAtIndex_effectiveRange(g.location, std::ptr::null_mut()))
             };
-            let room = theme::text_width(&NSString::from_str(&format!(" {}", catchword::changes::shown(&ch.was))), &f);
+            let room = theme::text_width(&NSString::from_str(&format!("{}\u{2009}", catchword::changes::shown(&ch.was))), &f);
             let (loc, next) = (self.locationForGlyphAtIndex(g.location), g.location + 1);
             let x = if next < self.numberOfGlyphs() && unsafe { self.lineFragmentRectForGlyphAtIndex_effectiveRange(next, std::ptr::null_mut()) }.origin.y == frag.origin.y {
                 frag.origin.x + self.locationForGlyphAtIndex(next).x - room
@@ -2373,7 +2373,7 @@ impl Layout {
                     &[NSFontAttributeName, NSForegroundColorAttributeName, NSStrikethroughStyleAttributeName, NSStrikethroughColorAttributeName],
                     &[&***f, &***c.red, &*struck, &***c.red],
                 );
-                NSString::from_str(&format!(" {}", catchword::changes::shown(&ch.was))).drawAtPoint_withAttributes(NSPoint::new(x + o.x, y + o.y), Some(&a));
+                NSString::from_str(&format!("{}\u{2009}", catchword::changes::shown(&ch.was))).drawAtPoint_withAttributes(NSPoint::new(x + o.x, y + o.y), Some(&a));
             }
         }
     }
