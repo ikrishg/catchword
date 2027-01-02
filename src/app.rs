@@ -1007,6 +1007,15 @@ define_class!(
             }
         }
 
+        #[unsafe(method(lookClosely:))]
+        fn look_closely(&self, _s: Option<&AnyObject>) {
+            if crate::zoom::showing() {
+                crate::zoom::stop();
+            } else if let Some(p) = front() {
+                p.look_closely_here();
+            }
+        }
+
         #[unsafe(method(presentSlides:))]
         fn present_slides(&self, _s: Option<&AnyObject>) {
             if crate::present::showing() {
@@ -1090,6 +1099,7 @@ define_class!(
                     on(p.as_ref().is_some_and(|p| p.reading()));
                     p.is_some()
                 }
+                Some(a) if a == sel!(lookClosely:) => front().is_some_and(|p| !p.view.drawings().0.is_empty()) || crate::zoom::showing(),
                 Some(a) if a == sel!(presentSlides:) => {
                     on(crate::present::showing());
                     front().is_some()
@@ -1366,6 +1376,7 @@ fn menus(app: &NSApplication, d: &App, mtm: MainThreadMarker) {
     add(&m, "Reading Mode", sel!(readingMode:), "r");
     add(&m, "Present", sel!(presentSlides:), "p").setKeyEquivalentModifierMask(M::Command | M::Option);
     add(&m, "Pictures from the Web", sel!(webPictures:), "");
+    add(&m, "Look Closely", sel!(lookClosely:), "y").setKeyEquivalentModifierMask(M::Command | M::Option);
     line(&m);
     add(&m, "Larger Text", sel!(bigger:), "+");
     let same = add(&m, "Larger Text", sel!(bigger:), "=");

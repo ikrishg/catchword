@@ -18,6 +18,7 @@ mod share;
 mod side;
 mod theme;
 mod window;
+mod zoom;
 
 fn main() {
     app::run();

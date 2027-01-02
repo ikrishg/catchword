@@ -44,7 +44,9 @@ pub trait Host {
     fn allow_web(&self);
     fn picture_menu(&self, file: Option<std::path::PathBuf>, line: usize, object: usize) -> Retained<NSMenu>;
     /// The menu of a diagram: it can be saved as a picture.
-    fn diagram_menu(&self, lang: Rc<str>, src: Rc<str>) -> Retained<NSMenu>;
+    fn diagram_menu(&self, lang: Rc<str>, src: Rc<str>, line: usize, object: usize) -> Retained<NSMenu>;
+    /// A picture or diagram, by its line and number there, is to fill the window.
+    fn look_closely(&self, line: usize, object: usize);
     /// The page moved without the text changing.
     fn changed_view(&self) {}
     /// A tick may change the file: it is writable and not kept read only.
@@ -3098,6 +3100,15 @@ define_class!(
                 h.allow_web();
                 return;
             }
+            // A double-click, or a click while reading, on a picture or a diagram fills the window with it.
+            if (e.clickCount() == 2 || self.reading())
+                && let Some((i, n, o)) = self.object_at(at)
+                && matches!(o.what, What::Picture(_) | What::Diagram(..))
+                && let Some(h) = core.host()
+            {
+                h.look_closely(i, n);
+                return;
+            }
             // A click while reading must not move the hidden insertion point.
             // Leaving reading then keeps marks hidden unless the caret was already there.
             if self.reading() {
@@ -5442,7 +5453,7 @@ impl TextView {
         let core = self.ivars();
         let (i, n, o) = self.object_at(self.convertPoint_fromView(e.locationInWindow(), None))?;
         if let What::Diagram(lang, src) = &o.what {
-            return Some(core.host()?.diagram_menu(lang.clone(), src.clone()));
+            return Some(core.host()?.diagram_menu(lang.clone(), src.clone(), i, n));
         }
         let What::Picture(p) = &o.what else { return None };
         let root = front_matter(&core.opening(), "typora-root-url");
@@ -5451,6 +5462,52 @@ impl TextView {
             _ => None,
         };
         Some(core.host()?.picture_menu(file, i, n))
+    }
+
+    /// Every picture and diagram of the text that can be looked at, in order,
+    /// and the place in that list of the one the caret is on, or else the
+    /// first in view.
+    pub fn drawings(&self) -> (Vec<crate::zoom::Drawing>, usize) {
+        use crate::zoom::{Drawing, Kind};
+        let core = self.ivars();
+        let p = core.parsed();
+        let root = front_matter(&core.opening(), "typora-root-url");
+        let dark = if core.paper.get() { core.night.get() } else { theme::dark() };
+        let mut out: Vec<Drawing> = Vec::new();
+        for (i, l) in p.lines.iter().enumerate() {
+            for (n, o) in l.objects.iter().enumerate() {
+                let (kind, name) = match &o.what {
+                    What::Picture(q) => {
+                        let Some(at) = pictures::place(&q.src, &core.folder.borrow(), root.as_deref()) else { continue };
+                        // A picture from the web is looked at once it has been allowed and has arrived.
+                        if matches!(at, Place::Web(_)) && !core.web.get() || pictures::size(&at).0 != State::Ready {
+                            continue;
+                        }
+                        let file = q.src.split(['?', '#']).next().unwrap_or(&q.src).rsplit('/').next().unwrap_or_default();
+                        let name = if q.alt.trim().is_empty() { pictures::percent_decode(file) } else { q.alt.trim().to_owned() };
+                        (Kind::Picture(at), name)
+                    }
+                    What::Diagram(lang, t) => (Kind::Diagram(lang.clone(), t.clone(), dark), format!("{lang} diagram")),
+                    _ => continue,
+                };
+                out.push(Drawing { line: i, object: n, kind, name });
+            }
+        }
+        // The caret's own, else the first at or below the top of the window.
+        let caret = self.sel().location;
+        let here = p.line_at(caret);
+        let inside = caret.saturating_sub(p.starts.get(here).copied().unwrap_or(0));
+        let own = |d: &&Drawing| d.line == here;
+        let at = out
+            .iter()
+            .position(|d| d.line == here && p.lines[here].objects[d.object].range.contains(&inside))
+            .or_else(|| out.iter().position(|d| own(&d)))
+            .or_else(|| {
+                let top = self.line_near(NSPoint::new(0.0, (self.visibleRect().origin.y - self.textContainerOrigin().y).max(0.0))).unwrap_or(0);
+                out.iter().position(|d| d.line >= top)
+            })
+            .unwrap_or(0);
+        (out, at)
     }
 
     /// The drawing at a point: its line, its number there, and itself.
