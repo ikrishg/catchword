@@ -4,11 +4,11 @@
 use crate::editor::TextView;
 use crate::window::Page;
 use catchword::markdown::Kind;
-use catchword::sheet::{self, Band, Facts, ITEMS, Item, Setup, STANDARD};
+use catchword::sheet::{self, Band, Facts, ITEMS, Item, STANDARD, Setup};
 use catchword::text::Text;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol};
-use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::*;
 use objc2_foundation::*;
 use std::cell::RefCell;
@@ -72,6 +72,15 @@ fn save(setup: &Setup) {
         for (i, k) in keys.iter().enumerate() {
             s.setInteger_forKey(b.0[i].index() as isize, &NSString::from_str(k));
         }
+    }
+}
+
+/// The margins of `setup` on a print job, as they will be printed.
+pub fn margins_to(info: &NSPrintInfo, setup: &Setup) {
+    let m = setup.margins();
+    for (set, v) in [(sel!(setTopMargin:), m[0]), (sel!(setRightMargin:), m[1]), (sel!(setBottomMargin:), m[2]), (sel!(setLeftMargin:), m[3])] {
+        // SAFETY: each takes one CGFloat.
+        let _: () = unsafe { objc2::runtime::MessageReceiver::send_message(info, set, (v,)) };
     }
 }
 
@@ -269,7 +278,16 @@ fn fill(setup: &Setup) {
 /// The first page of the file as it would be printed, as a picture.
 fn preview() {
     let Some((page, view)) = PANEL.with_borrow(|p| p.as_ref().and_then(|p| Some((p.page.upgrade()?, p.preview.clone())))) else { return };
-    view.setImage(page.sample().as_deref());
+    let image = page.sample();
+    view.setImage(image.as_deref());
+    // The view is the shape of the paper, at the top of the window.
+    let (wide, edge) = (260.0, 24.0);
+    // SAFETY: the superview is only read.
+    if let (Some(image), Some(up)) = (image, unsafe { view.superview() }) {
+        let size = image.size();
+        let high = (wide * size.height / size.width.max(1.0)).clamp(100.0, up.bounds().size.height - 2.0 * edge);
+        view.setFrame(NSRect::new(NSPoint::new(view.frame().origin.x, up.bounds().size.height - edge - high), NSSize::new(wide, high)));
+    }
 }
 
 pub fn show(mtm: MainThreadMarker) {
@@ -348,7 +366,10 @@ fn make(mtm: MainThreadMarker, page: &Rc<Page>) -> Panel {
     }
     // SAFETY: the target implements the action and is kept with the window.
     let (paper, standard) = unsafe {
-        (NSButton::buttonWithTitle_target_action(ns_string!("Paper…"), Some(&target), Some(sel!(paper:)), mtm), NSButton::buttonWithTitle_target_action(ns_string!("Standard"), Some(&target), Some(sel!(standard:)), mtm))
+        (
+            NSButton::buttonWithTitle_target_action(ns_string!("Paper…"), Some(&target), Some(sel!(paper:)), mtm),
+            NSButton::buttonWithTitle_target_action(ns_string!("Standard"), Some(&target), Some(sel!(standard:)), mtm),
+        )
     };
     standard.setToolTip(Some(ns_string!("The margins printing has always had, and no header or foot")));
     let buttons = NSStackView::stackViewWithViews(&NSArray::from_retained_slice(&[Retained::into_super(Retained::into_super(paper)), Retained::into_super(Retained::into_super(standard))]), mtm);
@@ -398,8 +419,68 @@ impl Page {
         let sample = Text::from_bytes(all.as_bytes()[..cut].to_vec());
         let data = self.pdf_data(&sample)?;
         let rep = NSPDFImageRep::imageRepWithData(&data)?;
-        let image = NSImage::initWithSize(NSImage::alloc(), rep.bounds().size);
-        image.addRepresentation(&rep);
+        let size = rep.bounds().size;
+        // A white page with a thin edge, whatever the window looks like.
+        let draw = block2::RcBlock::new(move |r: NSRect| {
+            NSColor::whiteColor().setFill();
+            NSRectFill(r);
+            rep.drawInRect(r);
+            NSColor::grayColor().setStroke();
+            NSBezierPath::strokeRect(r);
+            objc2::runtime::Bool::YES
+        });
+        let image = NSImage::imageWithSize_flipped_drawingHandler(size, false, &draw);
         Some(image)
+    }
+}
+
+/// For the script that drives the window: choose item `i` in popup `n`, or type `text` in margin field `n`.
+#[cfg(feature = "dev")]
+pub fn dev_set(n: usize, i: usize, text: &str, margin: bool) {
+    PANEL.with_borrow(|p| {
+        let Some(p) = p else { return };
+        if margin {
+            if let Some(f) = p.fields.get(n) {
+                f.setStringValue(&NSString::from_str(text));
+            }
+        } else if let Some(b) = p.bands.get(n) {
+            b.selectItemAtIndex(i as isize);
+        }
+    });
+    read();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use catchword::sheet::{Band, Item};
+
+    #[test]
+    fn a_print_job_takes_the_margins_and_widens_them_for_a_header() {
+        let info = NSPrintInfo::sharedPrintInfo();
+        let plain = Setup { margins: [10.0, 20.0, 30.0, 40.0], ..STANDARD };
+        margins_to(&info, &plain);
+        assert_eq!((info.topMargin(), info.rightMargin(), info.bottomMargin(), info.leftMargin()), (10.0, 20.0, 30.0, 40.0));
+        let headed = Setup { head: Band([Item::Title, Item::Nothing, Item::Nothing]), ..plain };
+        margins_to(&info, &headed);
+        assert_eq!((info.topMargin(), info.bottomMargin()), (sheet::BAND_MARGIN, 30.0));
+        margins_to(&info, &STANDARD);
+    }
+
+    #[test]
+    fn a_long_word_in_a_header_is_cut_to_fit() {
+        let font = NSFont::systemFontOfSize(9.0);
+        // SAFETY: the font attribute takes an NSFont.
+        let attrs = unsafe { NSDictionary::<NSAttributedStringKey, AnyObject>::from_slices(&[NSFontAttributeName], &[&*font]) };
+        assert_eq!(shorten("Short", 200.0, &attrs).to_string(), "Short");
+        let cut = shorten(&"A very long title indeed ".repeat(10), 100.0, &attrs).to_string();
+        assert!(cut.ends_with('…') && cut.chars().count() < 40, "{cut}");
+        assert!(width_of(&NSString::from_str(&cut), &attrs) <= 100.0);
+        assert_eq!(shorten("anything", 0.0, &attrs).to_string(), "…");
+    }
+
+    #[test]
+    fn the_unit_is_read_as_points() {
+        assert_eq!(shown(72.0 * if unit().0 == "in" { 1.0 } else { 1.0 / 2.54 }), "1");
     }
 }

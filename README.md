@@ -35,7 +35,7 @@ There is no download yet. The first signed release is on its way; until then, [b
 - **Links notes by name.** `[[Note]]`, `[[Note#Heading]]` and `[[Note|words]]` open a note of the same folder (or the folder chosen with Open Folder), with a list of names and headings as you type; Find > Links to This File… lists the files that link here; renaming a note lists every link it would correct and changes nothing until you say so. Each file it would change keeps its earlier text in its versions. A switch in Settings turns it off, and a file with no folder has none to look in.
 - **Opens from anywhere.** `catchword notes.md:20` from Terminal (Catchword > Install Command in Terminal…, only if you ask), `catchword://open?path=…` links that can show a file and never change one, and Services in Finder and other apps.
 - **Shows in Finder.** Space on a Markdown file shows the finished page, and its icon shows the first lines.
-- **Exports** PDF with bookmarks, HTML and PNG. With [Pandoc](https://pandoc.org) installed, Word, EPUB, LaTeX and more.
+- **Exports** PDF with bookmarks, HTML and PNG. Print and PDF have margins, a header and a foot you choose, and pages that end between lines, rows and blocks. With [Pandoc](https://pandoc.org) installed, Word, EPUB, LaTeX and more.
 - **Speaks and listens.** VoiceOver, input methods, and text that runs from right to left.
 - **Two looks.** Rose Pine Dawn in light appearance, Ayu Dark in dark, following the Mac or the Appearance menu.
 

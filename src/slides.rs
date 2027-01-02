@@ -53,6 +53,10 @@ pub fn deck(text: &str) -> Vec<Slide> {
             flush(&mut slides, &mut body, &mut notes);
             continue;
         }
+        // A page break is for print: it is neither a note nor a slide's words.
+        if !in_comment && matches!(l.kind, Kind::Html | Kind::Para) && crate::sheet::is_page_break(&src) {
+            continue;
+        }
         if l.kind == Kind::Html && (in_comment || src.trim_start().starts_with("<!--")) {
             comment.push_str(&src);
             in_comment = !comment.contains("-->");
@@ -271,6 +275,15 @@ mod tests {
         assert_eq!(d[0].notes, "say this");
         assert_eq!(d[1].body, "# Two");
         assert_eq!(d[1].notes, "");
+    }
+
+    #[test]
+    fn a_page_break_is_neither_a_note_nor_on_the_slide() {
+        let d = deck("# One\n\nshown\n\n<!-- pagebreak -->\n\n\\newpage\n\nmore\n");
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].notes, "");
+        assert!(!d[0].body.contains("pagebreak") && !d[0].body.contains("newpage"), "{:?}", d[0].body);
+        assert!(d[0].body.contains("shown") && d[0].body.contains("more"));
     }
 
     #[test]
