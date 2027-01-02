@@ -18,6 +18,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 fn kind_of(p: &Path) -> &'static str {
     match &*p.extension().unwrap_or_default().to_string_lossy().to_lowercase() {
@@ -403,6 +404,77 @@ impl Page {
         // SAFETY: no properties are passed.
         let d = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) };
         Ok(d.ok_or_else(|| io::Error::other("the picture can’t be made"))?.to_vec())
+    }
+
+    /// Asks where, then saves the diagram whose menu was opened, as SVG or as PNG.
+    pub fn save_diagram(&self, png: bool) {
+        let Some((lang, src)) = self.diagram.borrow().clone() else { return };
+        let end = if png { "png" } else { "svg" };
+        let panel = NSSavePanel::savePanel(self.view.mtm());
+        let own = self.path();
+        let stem = if self.is_draft() { "Diagram".to_owned() } else { format!("{} diagram", own.file_stem().unwrap_or_default().to_string_lossy()) };
+        panel.setNameFieldStringValue(&NSString::from_str(&format!("{stem}.{end}")));
+        panel.setCanCreateDirectories(true);
+        panel.setExtensionHidden(false);
+        if !self.is_draft()
+            && let Some(d) = own.parent()
+        {
+            panel.setDirectoryURL(Some(&NSURL::fileURLWithPath(&NSString::from_str(&d.to_string_lossy()))));
+        }
+        if panel.runModal() != NSModalResponseOK {
+            return;
+        }
+        let Some(to) = panel.URL().and_then(|u| u.path()) else { return };
+        if let Err(e) = self.diagram_to(&lang, &src, Path::new(&to.to_string()), png) {
+            app::alert("The diagram can’t be saved.", &format!("{e}."));
+        }
+    }
+
+    /// A diagram as an SVG file or a PNG one, in the colours of the light look, the file replaced if it is there.
+    pub fn diagram_to(&self, lang: &Rc<str>, src: &Rc<str>, to: &Path, png: bool) -> io::Result<()> {
+        if !png {
+            let (svg, ..) = catchword::diagram::svg(lang, src, &crate::theme::look(), false).map_err(io::Error::other)?;
+            return doc::write_new(to, svg.as_bytes(), true);
+        }
+        let d = draw::diagram(lang, src, false).map_err(io::Error::other)?;
+        doc::write_new(to, &Self::diagram_png(&d)?, true)
+    }
+
+    /// A diagram as a PNG, twice as sharp as its own points, on the paper of the light look.
+    fn diagram_png(d: &draw::Diagram) -> io::Result<Vec<u8>> {
+        let size = d.size;
+        // SAFETY: no planes are passed, so the bitmap makes its own.
+        let rep = unsafe {
+            NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+                NSBitmapImageRep::alloc(),
+                std::ptr::null_mut(),
+                (size.width * SHARP).ceil() as isize,
+                (size.height * SHARP).ceil() as isize,
+                8,
+                4,
+                true,
+                false,
+                NSDeviceRGBColorSpace,
+                0,
+                0,
+            )
+        }
+        .ok_or_else(|| io::Error::other("there is not enough memory"))?;
+        rep.setSize(size);
+        let c = NSGraphicsContext::graphicsContextWithBitmapImageRep(&rep).ok_or_else(|| io::Error::other("the picture can’t be drawn"))?;
+        NSGraphicsContext::saveGraphicsState_class();
+        NSGraphicsContext::setCurrentContext(Some(&c));
+        let hex = look().paper[0].0;
+        let part = |shift: u32| f64::from((hex >> shift) & 0xFF) / 255.0;
+        NSColor::colorWithSRGBRed_green_blue_alpha(part(16), part(8), part(0), 1.0).setFill();
+        let all = NSRect::new(NSPoint::ZERO, size);
+        NSRectFill(all);
+        // SAFETY: no hints are passed.
+        unsafe { d.image.drawInRect_fromRect_operation_fraction_respectFlipped_hints(all, NSRect::ZERO, NSCompositingOperation::SourceOver, 1.0, true, None) };
+        NSGraphicsContext::restoreGraphicsState_class();
+        // SAFETY: no properties are passed.
+        let out = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) };
+        Ok(out.ok_or_else(|| io::Error::other("the picture can’t be made"))?.to_vec())
     }
 
     /// Asks where, then exports. `what` is an ending, or `html-plain`.

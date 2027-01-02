@@ -502,6 +502,41 @@ fn step(cmd: &str, rest: &str) -> f64 {
                 v.mouseDown(&down(NSEventType::LeftMouseDown));
             }
         }
+        "rclickat" => {
+            // Right-clicks a point of the view, and says the items of the menu that comes.
+            let q = v.convertPoint_toView(NSPoint::new(n()[0], n()[1]), None);
+            let e = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                NSEventType::RightMouseDown,
+                q,
+                NSEventModifierFlags::empty(),
+                NSProcessInfo::processInfo().systemUptime(),
+                w.windowNumber(),
+                None,
+                0,
+                1,
+                1.0,
+            )
+            .unwrap();
+            match v.menuForEvent(&e) {
+                Some(m) => {
+                    m.update();
+                    let items: Vec<String> = m.itemArray().iter().map(|i| i.title().to_string()).collect();
+                    println!("menu at {:?}: {items:?}", n());
+                }
+                None => println!("no menu"),
+            }
+        }
+        "savediagram" => {
+            // Saves the first diagram of the file as `svg` or `png` to a path, as the menu would.
+            let (kind, to) = rest.split_once(' ').unwrap();
+            let all = v.whole().whole();
+            let parsed = catchword::markdown::parse(&all);
+            let found = parsed.lines.iter().flat_map(|l| &l.objects).find_map(|o| if let catchword::markdown::What::Diagram(l, s) = &o.what { Some((l.clone(), s.clone())) } else { None });
+            match found {
+                Some((l, s)) => println!("saved diagram {:?}", p.diagram_to(&l, &s, Path::new(to), kind == "png").map_err(|e| e.to_string())),
+                None => println!("no diagram"),
+            }
+        }
         "corner" => println!("corner {:?}", v.corner_at().map(|(p, size)| ((p.x.round(), p.y.round()), size))),
         "hoveron" => {
             let t = v.text();
