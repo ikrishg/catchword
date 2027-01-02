@@ -87,17 +87,45 @@ pub fn join(all: &mut Vec<Range<usize>>) {
 }
 
 /// Moves places after a change: `at..at + old` became `new` units long. A
-/// place inside what was taken out goes to where the change starts.
-pub fn shift(places: &mut Vec<usize>, at: usize, old: usize, new: usize) {
+/// place in what was taken out goes with it, so a fold never moves on to the
+/// line after a closed one that was cut. True if one went.
+pub fn shift(places: &mut Vec<usize>, at: usize, old: usize, new: usize) -> bool {
+    let n = places.len();
+    places.retain(|p| old == 0 || !(at..at + old).contains(p));
     for p in places.iter_mut() {
+        // Typing at the place itself moves it on with its line.
         if *p >= at + old {
             *p = *p + new - old;
-        } else if *p > at {
-            *p = at;
         }
     }
     places.sort_unstable();
     places.dedup();
+    places.len() != n
+}
+
+/// Whether a change of the characters `edit` reaches what a fold hides.
+/// `span` runs from the line break that ends the closed line to the end of
+/// the last hidden line, with its line break; `head` is where the closed line
+/// starts. A change that takes the closed line from its start as well takes
+/// the whole, and needs nothing opened; typing at the end of the closed line
+/// does not reach in.
+pub fn edit_reaches(head: usize, span: Range<usize>, edit: Range<usize>) -> bool {
+    let reaches = if edit.is_empty() { span.start < edit.start && edit.start < span.end } else { edit.start < span.end && edit.end > span.start };
+    reaches && !(edit.start <= head && edit.end >= span.end)
+}
+
+/// For headings of these levels in order: the index of the next one as high
+/// or higher, which ends its section, or the count when none does.
+pub fn section_ends(levels: &[u8]) -> Vec<usize> {
+    let mut ends = vec![levels.len(); levels.len()];
+    let mut open: Vec<usize> = Vec::new();
+    for (k, &l) in levels.iter().enumerate() {
+        while open.last().is_some_and(|&o| levels[o] >= l) {
+            ends[open.pop().expect("not empty")] = k;
+        }
+        open.push(k);
+    }
+    ends
 }
 
 #[cfg(test)]
@@ -176,9 +204,48 @@ mod tests {
     #[test]
     fn places_follow_changes() {
         let mut v = vec![0, 10, 20, 30];
-        shift(&mut v, 12, 10, 2);
-        assert_eq!(v, vec![0, 10, 12, 22]);
-        shift(&mut v, 0, 0, 5);
-        assert_eq!(v, vec![5, 15, 17, 27]);
+        // 20 was in what was cut, and goes with it.
+        assert!(shift(&mut v, 12, 10, 2));
+        assert_eq!(v, vec![0, 10, 22]);
+        assert!(!shift(&mut v, 0, 0, 5));
+        assert_eq!(v, vec![5, 15, 27]);
+        // Typing at the place itself moves it on with its line.
+        assert!(!shift(&mut v, 15, 0, 1));
+        assert_eq!(v, vec![5, 16, 28]);
+    }
+
+    #[test]
+    fn cutting_a_closed_section_leaves_the_next_heading_open() {
+        // "## B\nb1\nb2\n## C\n": B at 0, C at 11. Cut of 0..11 with B closed.
+        let mut v = vec![0];
+        assert!(shift(&mut v, 0, 11, 0));
+        assert!(v.is_empty());
+    }
+
+    #[test]
+    fn edits_that_reach_hidden_text() {
+        // "## B\nb1\nb2\n## C": B closed; its line break at 4, hidden up to 11.
+        let (head, span) = (0, 4..11);
+        // Typing at the end of the closed line, or after the hidden lines.
+        assert!(!edit_reaches(head, span.clone(), 4..4));
+        assert!(!edit_reaches(head, span.clone(), 11..11));
+        assert!(!edit_reaches(head, span.clone(), 2..3));
+        // Forward delete at the end of the heading, a backspace after the fold,
+        // typing in a hidden line, a selection from outside into it.
+        assert!(edit_reaches(head, span.clone(), 4..5));
+        assert!(edit_reaches(head, span.clone(), 10..11));
+        assert!(edit_reaches(head, span.clone(), 6..6));
+        assert!(edit_reaches(head, span.clone(), 2..6));
+        assert!(edit_reaches(head, span.clone(), 7..13));
+        // The whole closed section, from the start of its heading.
+        assert!(!edit_reaches(head, span.clone(), 0..11));
+        assert!(!edit_reaches(head, span, 0..14));
+    }
+
+    #[test]
+    fn sections_end_at_the_next_heading_as_high() {
+        // # a, ## b, ### c, ## d, # e
+        assert_eq!(section_ends(&[1, 2, 3, 2, 1]), vec![4, 3, 3, 4, 5]);
+        assert_eq!(section_ends(&[]), Vec::<usize>::new());
     }
 }

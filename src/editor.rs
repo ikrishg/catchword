@@ -304,6 +304,8 @@ pub struct Core {
     shut: RefCell<folds::Shut>,
     /// The line whose fold mark shows because the pointer is near it.
     hover_fold: Cell<Option<usize>>,
+    /// A fold let go of its line after a change: what it hid must be laid out again.
+    fold_lost: Cell<bool>,
 }
 
 /// Something drawn in the text, at its size on the page.
@@ -3183,6 +3185,8 @@ define_class!(
             if core.tick_ok.get() {
                 return true.into();
             }
+            // Nothing a fold hides is changed while it cannot be seen.
+            self.open_for_edit(r);
             let lost = core.wide.get().is_some() && !core.placed.get();
             let lost = lost && !self.take_named(r);
             if lost {

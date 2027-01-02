@@ -310,29 +310,32 @@ fn steps(list: &[(Range<usize>, String)], old: &[u16], base: usize) -> Vec<Edit>
 }
 
 /// The part around a byte, and all of each closed heading it reaches into, so
-/// that what comes after a fold is in the view with the heading above it.
+/// that what comes after a fold is in the view with the heading above it. It
+/// grows to no more than twice a part: past a larger closed section, the
+/// text after it is reached by going there.
 fn around_folds(b: &Book, folds: &[usize], byte: usize) -> Range<usize> {
     let mut r = b.around(byte, PART);
     if folds.is_empty() {
         return r;
     }
-    let heads = b.heads();
-    let closed: Vec<Range<usize>> = folds
-        .iter()
-        .filter_map(|&a| {
-            let n = heads.iter().position(|h| h.at == a)?;
-            let end = heads[n + 1..].iter().find(|h| h.level <= heads[n].level).map_or(b.text.len(), |h| b.text.byte_of(h.at));
-            Some(b.text.byte_of(a)..end)
-        })
-        .collect();
+    let closed: Vec<Range<usize>> =
+        crate::editor::folds::closed_sections(b, folds).into_iter().map(|(a, end)| b.text.byte_of(a)..if end == usize::MAX { b.text.len() } else { b.text.byte_of(end) }).collect();
+    // No more than twice a part: each change copies what is in the view.
+    let fits = |x: &Range<usize>| x.len() <= 2 * PART;
     loop {
         let was = r.clone();
         for c in &closed {
             if c.start < r.end && c.end > r.end {
-                r.end = r.end.max(b.around(c.end, PART).end);
+                let wider = r.start..r.end.max(b.around(c.end, PART).end);
+                if fits(&wider) {
+                    r = wider;
+                }
             }
             if c.start < r.start && c.end > r.start {
-                r.start = r.start.min(b.around(c.start, PART).start);
+                let wider = r.start.min(b.around(c.start, PART).start)..r.end;
+                if fits(&wider) {
+                    r = wider;
+                }
             }
         }
         if r == was {
@@ -760,6 +763,13 @@ impl TextView {
         scroll.reflectScrolledClipView(&scroll.contentView());
         core.shifting.set(moving);
         self.redraw();
+    }
+
+    /// The folds changed: the part in view is chosen again around what is at
+    /// the top, with what is on screen where it was.
+    pub fn refit(&self) {
+        let (at, offset) = self.top();
+        self.jump(self.unit() + at, offset, None);
     }
 
     /// Goes to a line, which ends up `offset` under the top edge.
