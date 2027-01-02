@@ -210,4 +210,24 @@ mod big {
         assert_eq!(c.len(), 400);
         assert!(took < Duration::from_millis(1500), "{took:?}");
     }
+
+    /// About 1 MB of which every line differs: the worst case. It gives up its
+    /// search for small changes after a moment and still returns changes that put
+    /// the earlier copy back.
+    #[test]
+    fn a_large_file_that_is_all_different_still_stops_in_time() {
+        let base: String = (0..20_000).map(|i| format!("Line {i} has some ordinary words in it, and a few more.\n")).collect();
+        let now: String = (0..20_000).map(|i| format!("Paragraph {} says other things entirely about item {i}; nothing alike!\n", i * 7 % 20_011)).collect();
+        assert!(base.len() > 1_000_000 && now.len() > 1_000_000);
+        let t = Instant::now();
+        let c = between(&base, &now);
+        let took = t.elapsed();
+        println!("all different: {} changes in {took:?}", c.len());
+        assert!(took < Duration::from_millis(2500), "{took:?}");
+        let mut u: Vec<u16> = now.encode_utf16().collect();
+        for ch in c.into_iter().rev() {
+            u.splice(ch.now, ch.was.encode_utf16());
+        }
+        assert_eq!(String::from_utf16_lossy(&u), base);
+    }
 }

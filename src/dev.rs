@@ -1379,6 +1379,40 @@ fn step(cmd: &str, rest: &str) -> f64 {
             }
             println!("changes {rest} in {:.0?}", t.elapsed());
         }
+        // `pick View/Show Changes/Hide Changes` says whether the item is enabled and
+        // ticked, then chooses it when it is, as a click would. `pick View/Show Changes`
+        // lists a menu.
+        "pick" => {
+            let mut at = app.mainMenu().unwrap();
+            let mut item = None;
+            for name in rest.split('/') {
+                at.update();
+                let found = at.itemArray().iter().find(|i| i.title().to_string() == name);
+                let Some(i) = found else {
+                    println!("pick: no {name:?} in {:?}", at.itemArray().iter().map(|i| i.title().to_string()).collect::<Vec<_>>());
+                    return 0.02;
+                };
+                if let Some(sub) = i.submenu() {
+                    at = sub;
+                }
+                item = Some(i);
+            }
+            let i = item.unwrap();
+            if i.submenu().is_some() {
+                at.update();
+                for j in at.itemArray().iter().filter(|j| !j.isSeparatorItem()) {
+                    println!("  {:?} enabled={} on={} key={:?}", j.title().to_string(), j.isEnabled(), j.state() == NSControlStateValueOn, j.keyEquivalent().to_string());
+                }
+            } else {
+                println!("pick {rest}: enabled={} on={}", i.isEnabled(), i.state() == NSControlStateValueOn);
+                if i.isEnabled() {
+                    let t = Instant::now();
+                    // SAFETY: a menu item's target and action are what a click sends.
+                    let sent = unsafe { app.sendAction_to_from(i.action().unwrap(), i.target().as_deref(), Some(&i)) };
+                    println!("  sent={sent} in {:.0?}", t.elapsed());
+                }
+            }
+        }
         "nextchange" | "prevchange" | "takeback" => {
             let t = Instant::now();
             match cmd {
