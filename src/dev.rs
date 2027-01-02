@@ -255,6 +255,11 @@ fn step(cmd: &str, rest: &str) -> f64 {
             println!("opened in {:.0?}", t.elapsed());
             return 0.1;
         }
+        "help" => {
+            // Help > Markdown Sample, or one of its sections by name.
+            app::open_sample((!rest.is_empty()).then_some(rest));
+            return 0.4;
+        }
         "openurl" => {
             crate::fromweb::open_pasted(rest);
             return 0.1;
@@ -1559,6 +1564,51 @@ fn step(cmd: &str, rest: &str) -> f64 {
             // SAFETY: no properties are passed.
             let d = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) }.unwrap();
             d.writeToFile_atomically(&NSString::from_str(rest), true);
+        }
+        "settingshelp" => {
+            // Presses the ? beside the setting whose title starts with the words given.
+            fn find(v: &NSView, words: &str, found: &mut Option<Retained<NSButton>>) {
+                for s in v.subviews() {
+                    if let Some(b) = s.downcast_ref::<NSButton>()
+                        && b.title().to_string().starts_with(words)
+                    {
+                        *found = Some(b.retain());
+                    }
+                    find(&s, words, found);
+                }
+            }
+            fn helper(v: &NSView, tag: isize, found: &mut Option<Retained<NSButton>>) {
+                for s in v.subviews() {
+                    if let Some(b) = s.downcast_ref::<NSButton>()
+                        && b.bezelStyle() == NSBezelStyle::HelpButton
+                        && b.tag() == tag
+                    {
+                        *found = Some(b.retain());
+                    }
+                    helper(&s, tag, found);
+                }
+            }
+            let Some(sw) = app.windows().iter().find(|w| w.title().to_string() == "Settings") else {
+                println!("no settings window");
+                return 0.02;
+            };
+            let root = sw.contentView().unwrap();
+            let (mut check, mut help) = (None, None);
+            find(&root, rest, &mut check);
+            let Some(check) = check else {
+                println!("no setting {rest}");
+                return 0.02;
+            };
+            helper(&root, check.tag(), &mut help);
+            match help {
+                Some(h) => {
+                    println!("pressing ? of {:?}: {:?}", check.title(), h.toolTip());
+                    // SAFETY: a click with no sender.
+                    unsafe { h.performClick(None) };
+                }
+                None => println!("{rest} has no ?"),
+            }
+            return 0.4;
         }
         "shotsettings" => {
             let Some(sw) = app.windows().iter().find(|w| w.title().to_string() == "Settings") else {

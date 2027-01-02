@@ -216,7 +216,7 @@ A note written where it is meant^[Like this one, on one line, with its brackets 
 Words between two percent signs %% are for the writer: this sentence is dimmed here, and left out of PDF, HTML and the word count. %% A comment can also hold several lines:
 
 %%
-This whole paragraph is a comment, from the line with `%%` alone to the next one.
+This whole paragraph is a comment, from the line that has only percent signs to the next one like it.
 %%
 
 `<!-- … -->` is not this: it is still a note for the speaker while presenting. GitHub shows `%%` as plain text. Settings > Not on GitHub > Comments turns it off.
