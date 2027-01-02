@@ -197,6 +197,57 @@ fn own_find_board() {
     }
 }
 
+thread_local! {
+    /// Answers for the asks still to come: a button, from 1, and words for its field.
+    static ANSWERS: RefCell<VecDeque<(isize, String)>> = RefCell::default();
+    /// Where to keep a picture of the next ask.
+    static ASK_SHOT: RefCell<Option<String>> = RefCell::default();
+}
+
+/// Answers an ask from the script: says what it asks, keeps a picture of it
+/// if one was asked for, and presses the button the script names.
+pub fn answer_ask(a: &NSAlert) -> Option<NSModalResponse> {
+    std::env::var_os("CATCHWORD_SCRIPT")?;
+    let buttons: Vec<String> = a.buttons().iter().map(|b| b.title().to_string()).collect();
+    println!("ASK {:?} | {:?} | {buttons:?}", a.messageText().to_string(), a.informativeText().to_string());
+    let (n, words) = ANSWERS.with_borrow_mut(VecDeque::pop_front).unwrap_or_else(|| {
+        println!("no answer: the last button");
+        (buttons.len().max(1) as isize, String::new())
+    });
+    if let Some(f) = a.accessoryView().and_then(|v| v.downcast::<NSTextField>().ok())
+        && !words.is_empty()
+    {
+        f.setStringValue(&NSString::from_str(&words));
+    }
+    if let Some(path) = ASK_SHOT.take() {
+        a.layout();
+        let win = a.window();
+        win.display();
+        if let Some(c) = win.contentView() {
+            // SAFETY: the frame view is only read.
+            let f = unsafe { c.superview() }.unwrap_or(c);
+            let r = f.bounds();
+            if let Some(rep) = f.bitmapImageRepForCachingDisplayInRect(r) {
+                f.cacheDisplayInRect_toBitmapImageRep(r, &rep);
+                // SAFETY: no properties are passed.
+                if let Some(d) = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) } {
+                    d.writeToFile_atomically(&NSString::from_str(&path), true);
+                }
+            }
+        }
+    }
+    println!("answered {n}");
+    Some(NSAlertFirstButtonReturn + n - 1)
+}
+
+/// A folder the script chose, in place of the panel.
+pub fn answer_folder(prompt: &str) -> Option<Option<std::path::PathBuf>> {
+    std::env::var_os("CATCHWORD_SCRIPT")?;
+    let (n, words) = ANSWERS.with_borrow_mut(VecDeque::pop_front).unwrap_or((2, String::new()));
+    println!("FOLDER {prompt:?} -> {}", if n == 1 { &words } else { "cancelled" });
+    Some((n == 1).then(|| words.into()))
+}
+
 pub fn start() -> bool {
     tell_exceptions();
     own_find_board();
@@ -272,6 +323,7 @@ fn step(cmd: &str, rest: &str) -> f64 {
             crate::fromweb::answer(false);
             return 0.05;
         }
+        "uploadwith" => crate::settings::type_command(rest),
         "askshot" => {
             crate::fromweb::shot(rest);
             return 0.05;
@@ -537,6 +589,82 @@ fn step(cmd: &str, rest: &str) -> f64 {
                 };
                 app.postEvent_atStart(&down(NSEventType::LeftMouseUp), false);
                 v.mouseDown(&down(NSEventType::LeftMouseDown));
+            }
+        }
+        "answer" => {
+            // The button of the next ask, from 1, and words for its field: `answer 1 new name.png`.
+            let (b, words) = rest.split_once(' ').unwrap_or((rest, ""));
+            ANSWERS.with_borrow_mut(|a| a.push_back((b.parse().unwrap(), words.to_owned())));
+        }
+        "uploadwith" => crate::settings::type_command(rest),
+        "askshot" => {
+            ASK_SHOT.replace(Some(rest.to_owned()));
+        }
+        "still" => {
+            // Reduce Motion for pictures: `on`, `off`, or `mac` to follow the Mac again.
+            crate::pictures::set_still(match rest {
+                "on" => Some(true),
+                "off" => Some(false),
+                _ => None,
+            });
+            crate::pictures::motion_changed();
+            println!("pictures may move: {}", crate::pictures::may_move());
+        }
+        "moving" => {
+            // Which pictures of the page move, and whether they are moving now.
+            let all = v.whole().whole();
+            let dir = v.core().folder.borrow().clone();
+            for l in catchword::markdown::parse(&all).lines {
+                for o in l.objects {
+                    if let catchword::markdown::What::Picture(q) = &o.what
+                        && let Some(place) = crate::pictures::place(&q.src, &dir, None)
+                    {
+                        println!("picture {} moves={} moving={}", q.src, crate::pictures::moves(&place), crate::pictures::moving(&place));
+                    }
+                }
+            }
+        }
+        "appearance" => {
+            // The app's look: `dark`, `light`, or `mac`.
+            let name = match rest {
+                "dark" => Some(unsafe { NSAppearanceNameDarkAqua }),
+                "light" => Some(unsafe { NSAppearanceNameAqua }),
+                _ => None,
+            };
+            app.setAppearance(name.and_then(NSAppearance::appearanceNamed).as_deref());
+            return 0.3;
+        }
+        "rclickpick" => {
+            // Right-clicks a point of the view and chooses the item of that menu with the title given: `rclickpick 100 80 Rename Picture File…`.
+            let mut parts = rest.splitn(3, ' ');
+            let (x, y, title) = (parts.next().unwrap().parse::<f64>().unwrap(), parts.next().unwrap().parse::<f64>().unwrap(), parts.next().unwrap_or(""));
+            let q = v.convertPoint_toView(NSPoint::new(x, y), None);
+            let e = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                NSEventType::RightMouseDown,
+                q,
+                NSEventModifierFlags::empty(),
+                NSProcessInfo::processInfo().systemUptime(),
+                w.windowNumber(),
+                None,
+                0,
+                1,
+                1.0,
+            )
+            .unwrap();
+            match v.menuForEvent(&e) {
+                Some(m) => {
+                    m.update();
+                    let items: Vec<String> = m.itemArray().iter().map(|i| i.title().to_string()).collect();
+                    println!("menu at {x} {y}: {items:?}");
+                    match items.iter().position(|t| t == title) {
+                        Some(i) if m.itemAtIndex(i as isize).is_some_and(|i| i.isEnabled()) => {
+                            println!("chose {title:?}");
+                            m.performActionForItemAtIndex(i as isize);
+                        }
+                        _ => println!("no item {title:?} to choose"),
+                    }
+                }
+                None => println!("no menu"),
             }
         }
         "rclickat" => {
