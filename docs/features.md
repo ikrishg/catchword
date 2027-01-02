@@ -79,7 +79,7 @@
 |  | Folder sidebar with tree and list | no | Files open from File > Open, Open Quickly, or a folder chosen with Open Folder |
 |  | Search in a folder | yes | Find > Search in Folder (Shift-Command-F); matching files and lines, without a sidebar. Case, Whole Words and Regex are switches; a pattern that is not valid is told in words |
 |  | Open quickly | yes | Shift-Command-O; Catchword's type and colours |
-|  | Open from an address | yes | File > Open from Address… (Option-Command-L). Asks first, and says from where. Only `https:` addresses are fetched; `http:` is refused. A GitHub page becomes the raw file. It opens for reading; Save As keeps a copy. The file on the web is not changed |
+|  | Open from an address | yes | File > Open from Address… (Option-Command-L). Asks first, and says from where. Only `https:` addresses are fetched; `http:` is refused. A GitHub page becomes the raw file. It opens for reading, and after a restart it comes back for reading, not as an unnamed draft; Save As keeps a copy. The file on the web is not changed |
 |  | Several encodings | yes | UTF-8, UTF-16, Windows-1252, Shift JIS, GB18030, Big5 and EUC-KR, found by themselves and saved in their own bytes; File > Reopen with Encoding when the guess is wrong. A letter the encoding can't hold stops the save and is named. Files no encoding reads exactly open read only |
 | **Views** |  |  |  |
 |  | Outline | yes | A heading popover from the outline button, View > Outline, Go to Heading, or a click on Contents |

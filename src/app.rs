@@ -97,6 +97,12 @@ pub fn drafts() -> PathBuf {
     support().join("Drafts")
 }
 
+/// Files fetched from a web address live here. They are not drafts, so they
+/// never come back as unnamed files.
+pub fn fetched() -> PathBuf {
+    support().join("Fetched")
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum Place {
     /// A window of its own.
@@ -363,8 +369,21 @@ pub fn remember() {
 
 pub fn restore() {
     let files: Vec<PathBuf> = settings().stringArrayForKey(ns_string!("Open")).map(|a| a.iter().map(|s| PathBuf::from(s.to_string())).collect()).unwrap_or_default();
+    let kept = fetched();
     for p in files.into_iter().filter(|p| p.is_file()) {
         open_at(&p, Place::Window);
+        // A file from the web comes back for reading, as it first opened.
+        if catchword::remote::is_inside(&kept, &p) {
+            read_only(&p);
+        }
+    }
+}
+
+/// Puts the window of an open file in Reading Mode.
+pub fn read_only(path: &Path) {
+    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    if let Some(page) = pages().into_iter().find(|page| page.path() == real) {
+        page.set_reading(true);
     }
 }
 

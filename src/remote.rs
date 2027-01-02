@@ -28,6 +28,12 @@ pub fn address(pasted: &str) -> Result<String, String> {
     Ok(rewrite_github(&with))
 }
 
+/// Whether `file` is directly in `dir`, wherever either is reached through a link.
+pub fn is_inside(dir: &std::path::Path, file: &std::path::Path) -> bool {
+    let real = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_owned());
+    real(file).parent().is_some_and(|p| p == real(dir))
+}
+
 /// The site a fetch goes to, as the ask names it.
 pub fn from_where(url: &str) -> &str {
     let a = url.split_once("://").map_or(url, |(_, r)| r);
@@ -143,6 +149,20 @@ mod tests {
         assert_eq!(file_name("https://example.com/notes"), "notes.md");
         assert_eq!(file_name("https://example.com/a%20b.md"), "a b.md");
         assert_eq!(file_name("https://example.com/"), "Note.md");
+    }
+
+    #[test]
+    fn a_fetched_file_is_known_by_its_folder() {
+        let d = std::env::temp_dir().join(format!("catchword-fetched-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("Fetched")).unwrap();
+        std::fs::create_dir_all(d.join("Drafts")).unwrap();
+        std::fs::write(d.join("Fetched/a.md"), "x").unwrap();
+        std::fs::write(d.join("Drafts/a.md"), "x").unwrap();
+        assert!(is_inside(&d.join("Fetched"), &d.join("Fetched/a.md")));
+        assert!(!is_inside(&d.join("Fetched"), &d.join("Drafts/a.md")));
+        assert!(!is_inside(&d.join("Fetched"), &d.join("Fetched")));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

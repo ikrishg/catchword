@@ -149,16 +149,15 @@ fn open_bytes(url: &str, bytes: &[u8]) {
     match place_for(&name).and_then(|p| catchword::doc::write_new(&p, bytes, false).map(|()| p)) {
         Ok(p) => {
             crate::app::open(&p);
-            if let Some(page) = crate::app::pages().into_iter().find(|page| page.path() == std::fs::canonicalize(&p).unwrap_or(p.clone())) {
-                page.set_reading(true);
-            }
+            crate::app::read_only(&p);
         }
         Err(e) => crate::app::alert("The file can’t be opened.", &format!("{}.", crate::window::explain(&e))),
     }
 }
 
 fn place_for(name: &str) -> std::io::Result<PathBuf> {
-    let dir = crate::app::drafts();
+    // Not Drafts: those come back at every start, as files to write in.
+    let dir = crate::app::fetched();
     std::fs::create_dir_all(&dir)?;
     let n = Path::new(name);
     let (stem, ext) = (n.file_stem().unwrap_or_default().to_string_lossy(), n.extension().unwrap_or_default().to_string_lossy());

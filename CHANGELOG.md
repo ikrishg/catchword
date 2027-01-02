@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A file opened from File > Open from Address… is kept in its own folder and not in Drafts, so after a restart it comes back for reading, and not as an unnamed file to write in
 - A link to an `.html`, `.htm` or `.svg` file asks first and says what it is, as a script does, because the browser runs the scripts in it
 - Only `https:` addresses are fetched. A picture at an `http:` address says so, and File > Open from Address… refuses one, because the app cannot fetch plain `http:`
 - A table heading that stays at the top of the view no longer cuts through the row under it: the row shows whole, or not at all until it has passed. The heading still leaves with the table, and keeps the line under it while it stays (#168)
