@@ -786,6 +786,10 @@ impl Core {
             return look(0.82, MONO, 1.5, 0.0, 0.0);
         }
         let sliver = Look { size: 1.0, face: TEXT, height: 1.0, before: 0.0, after: 0.0 };
+        // On paper a line that is all comment is not there, and takes no room.
+        if self.paper.get() && l.kind == Kind::Para && l.len > l.prefix && l.runs.iter().all(|r| r.flags == COMMENT) && l.runs.first().is_some_and(|r| r.range == (l.prefix..l.len)) {
+            return sliver;
+        }
         match l.kind {
             _ if l.part == Part::First && !active => look(1.0, TEXT, 1.58, 0.0, 0.0),
             _ if l.part != Part::None && !active => sliver,
@@ -915,7 +919,11 @@ impl Core {
             }
             let face = Face { mono: k.face.mono || r.flags & (CODE | HTML) != 0, bold: (k.face.bold || r.flags & (BOLD | WORD | TERM) != 0) && !mark, italic: r.flags & ITALIC != 0 && !mark };
             let raised = r.flags & (SUP | SUB) != 0 && !mark;
-            let size = k.size * if face.mono && !k.face.mono { 0.86 } else { 1.0 } * if raised { 0.72 } else { 1.0 } * if r.flags & KEY != 0 { 0.8 } else { 1.0 } * if r.flags & INOTE != 0 { 0.88 } else { 1.0 };
+            let size = k.size
+                * if face.mono && !k.face.mono { 0.86 } else { 1.0 }
+                * if raised { 0.72 } else { 1.0 }
+                * if r.flags & KEY != 0 { 0.8 } else { 1.0 }
+                * if r.flags & INOTE != 0 { 0.88 } else { 1.0 };
             if face != k.face || size != k.size {
                 set(kfont, &font(size, face), &r.range);
             }

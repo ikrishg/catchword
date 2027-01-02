@@ -253,4 +253,15 @@ mod tests {
         assert_eq!(section_ends(&[1, 2, 3, 2, 1]), vec![4, 3, 3, 4, 5]);
         assert_eq!(section_ends(&[]), Vec::<usize>::new());
     }
+
+    #[test]
+    fn a_callout_that_folds_hides_the_lines_under_its_title() {
+        let t = "> [!NOTE]-\n> one\n>\n> two\n\n> [!TIP]\n> plain\n\n> [!TIP]+\n> a\n> [!NOTE]-\n> b\n";
+        let p = parse(t);
+        assert_eq!((what(&p, 0), reach(&p, 0)), (Some(What::Callout), Some(1..4)));
+        // One that does not fold is a quote, and closes nothing.
+        assert_eq!(what(&p, 5), None);
+        assert_eq!((what(&p, 8), reach(&p, 8)), (Some(What::Callout), Some(9..10)));
+        assert_eq!(holder(&p, 3), Some(0));
+    }
 }
