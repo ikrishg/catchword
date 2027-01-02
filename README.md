@@ -37,7 +37,7 @@ There is no download yet. The first signed release is on its way; until then, [b
 - **Speaks and listens.** VoiceOver, input methods, and text that runs from right to left.
 - **Two looks.** Rose Pine Dawn in light appearance, Ayu Dark in dark, following the Mac or the Appearance menu.
 
-It makes no network calls, with two exceptions: a Markdown file you ask it to open from an address, and pictures from the web, in a file where you allow them. HTML in a file is never run.
+It makes no network calls, with two exceptions: a Markdown file you ask it to open from an address, and pictures and video from the web, in a file where you allow them. HTML in a file is never run: common tags such as `<details>`, centred blocks and local video are drawn natively, and an embedded page is a link to it.
 
 <p align="center"><img src="docs/assets/dark.webp" width="720" alt="A note on sound in dark mode, with formulas, a flow chart and a block of Python"></p>
 

@@ -8,6 +8,7 @@ use objc2::rc::Allocated;
 use objc2::runtime::AnyClass;
 
 #[link(name = "AVKit", kind = "framework")]
+unsafe extern "C" {}
 #[link(name = "AVFoundation", kind = "framework")]
 unsafe extern "C" {}
 
