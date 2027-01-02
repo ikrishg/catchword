@@ -138,6 +138,10 @@ impl TextView {
     /// A callout written `> [!NOTE]-` starts shut, when a file is first shown.
     /// Only the view is shut: the text is as it was, and is saved and exported whole.
     pub fn close_callouts(&self) {
+        // On paper nothing can be opened, so all of it is printed.
+        if self.ivars().paper.get() {
+            return;
+        }
         let p = self.ivars().parsed();
         let shut: Vec<usize> = (0..p.lines.len()).filter(|&i| p.lines[i].callout == Some(false) && fold::reach(&p, i).is_some()).map(|i| p.starts[i]).collect();
         if !shut.is_empty() {
